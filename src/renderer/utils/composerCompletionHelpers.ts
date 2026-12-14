@@ -1,14 +1,17 @@
 import type { EngineId } from '@shared/events'
+import { SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
 import {
   buildPromptTemplatePreview,
   normalizePromptTemplateTrigger,
   type PromptTemplate
 } from '@shared/promptTemplates'
 import type {
+  ChatSessionReference,
   ComposerCatalogResult,
   ComposerCommandEntry,
   ComposerRuleEntry,
   FileSearchMatch,
+  Session,
   VcsFileStatus
 } from '@shared/types'
 
@@ -168,7 +171,15 @@ export function scoreTextMatch(
   return 0
 }
 
-export type AtMentionKind = 'vcs-all' | 'vcs-file' | 'open-file' | 'rule' | 'folder' | 'file' | 'skill'
+export type AtMentionKind =
+  | 'vcs-all'
+  | 'vcs-file'
+  | 'open-file'
+  | 'session'
+  | 'rule'
+  | 'folder'
+  | 'file'
+  | 'skill'
 
 export interface AtMentionItem {
   id: string
@@ -180,6 +191,8 @@ export interface AtMentionItem {
   badge?: string
   badgeTone?: 'info' | 'warn' | 'success' | 'danger' | 'neutral'
   insertText: string
+  /** Structured session reference payload when `kind === 'session'`. */
+  sessionRef?: ChatSessionReference
   disabled?: boolean
 }
 
@@ -210,6 +223,11 @@ export interface BuildAtMentionItemsInput {
   vcsFiles?: readonly VcsFileStatus[]
   rules?: readonly ComposerRuleEntry[]
   skills?: readonly ComposerCommandEntry[]
+  sessions?: readonly Session[]
+  currentSessionId?: string | null
+  currentProjectId?: string | null
+  projectNameById?: ReadonlyMap<string, string>
+  alreadyReferencedSessionIds?: ReadonlySet<string>
 }
 
 /**
@@ -226,6 +244,11 @@ export function buildAtMentionItems(input: BuildAtMentionItemsInput): AtMentionI
   const openTabPaths = input.openTabPaths ?? []
   const rules = input.rules ?? []
   const skills = input.skills ?? []
+  const sessions = input.sessions ?? []
+  const currentSessionId = input.currentSessionId ?? null
+  const currentProjectId = input.currentProjectId ?? null
+  const projectNameById = input.projectNameById
+  const alreadyReferencedSessionIds = input.alreadyReferencedSessionIds
 
   // 1. Uncommitted VCS changes (with batch shortcut when > 1 file)
   if (vcsFiles.length > 0) {
@@ -325,6 +348,92 @@ export function buildAtMentionItems(input: BuildAtMentionItemsInput): AtMentionI
     tabItems.sort((a, b) => b.score - a.score)
     for (const entry of tabItems.slice(0, q ? 6 : 4)) {
       out.push(entry.item)
+    }
+  }
+
+  // 2.5. Referenceable Sessions (current project recent chats by default; cross-project when searching)
+  const sessionSectionItems: Array<{ item: AtMentionItem; score: number; lastActiveAt: number }> = []
+  const isExplicitSessionQuery =
+    q === 'chat' ||
+    q === 'chats' ||
+    q === 'session' ||
+    q === 'sessions' ||
+    q === 'thread' ||
+    q === 'threads' ||
+    q === '对话' ||
+    q === '会话' ||
+    q === '历史'
+  if (sessions.length > 0) {
+    for (const s of sessions) {
+      if (s.id === currentSessionId) continue
+      const tags = Array.isArray(s.tags) ? s.tags : []
+      if (tags.includes(SIDE_CHAT_INTERNAL_TAG)) continue
+      if (alreadyReferencedSessionIds?.has(s.id)) continue
+      const isSameProject = Boolean(currentProjectId && s.projectId === currentProjectId)
+      const isArchived = s.archivedAt !== null && s.archivedAt !== undefined
+      // Browse mode (empty query): keep the popup concise with recent active sessions in current project
+      if (!q && (!isSameProject || isArchived)) continue
+      const projectName = projectNameById?.get(s.projectId)
+      const visibleTags = tags.filter((t) => t !== SIDE_CHAT_INTERNAL_TAG)
+      const engLabel = s.engine === 'agy' ? 'AGY' : 'Codex'
+      const title = s.title?.trim() || `${engLabel} 会话`
+      const keywords = [
+        'chat',
+        'chats',
+        'session',
+        'sessions',
+        'thread',
+        'threads',
+        '对话',
+        '会话',
+        '历史',
+        s.engine,
+        engLabel,
+        ...(projectName ? [projectName] : []),
+        ...visibleTags
+      ]
+      const baseScore = q ? scoreTextMatch(q, title, projectName ?? '', keywords) : 50
+      if (q && baseScore === 0) continue
+      const boost = (isSameProject ? 18 : 0) + (isArchived ? -12 : 0) + (s.pinned ? 4 : 0)
+      const subtitleParts: string[] = []
+      if (!isSameProject && projectName) subtitleParts.push(projectName)
+      if (visibleTags.length > 0) subtitleParts.push(visibleTags.slice(0, 2).map((t) => `#${t}`).join(' '))
+      if (s.status === 'running') subtitleParts.push('运行中')
+      else if (isArchived) subtitleParts.push('已归档')
+      else if (isSameProject && subtitleParts.length === 0) subtitleParts.push('当前项目')
+
+      sessionSectionItems.push({
+        score: baseScore + boost,
+        lastActiveAt: s.lastActiveAt,
+        item: {
+          id: `at:session:${s.id}`,
+          kind: 'session',
+          sectionId: 'sessions',
+          sectionLabel: q ? '历史对话' : '最近对话',
+          title,
+          subtitle: subtitleParts.join(' · '),
+          badge: engLabel,
+          badgeTone: s.engine === 'agy' ? 'info' : 'success',
+          insertText: '',
+          sessionRef: {
+            sessionId: s.id,
+            title,
+            engine: s.engine,
+            projectId: s.projectId,
+            ...(projectName ? { projectName } : {})
+          }
+        }
+      })
+    }
+    sessionSectionItems.sort((a, b) =>
+      b.score !== a.score ? b.score - a.score : b.lastActiveAt - a.lastActiveAt
+    )
+    const maxSessions = q ? 8 : 4
+    const pickedSessions = sessionSectionItems.slice(0, maxSessions).map((entry) => entry.item)
+    if (isExplicitSessionQuery) {
+      out.unshift(...pickedSessions)
+    } else {
+      out.push(...pickedSessions)
     }
   }
 

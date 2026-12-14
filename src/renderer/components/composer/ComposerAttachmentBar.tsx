@@ -10,11 +10,12 @@ import {
   FileCode2,
   ImagePlus,
   Loader2,
+  MessageSquare,
   Paperclip,
   Trash2,
   X
 } from 'lucide-react'
-import type { StagedAttachment } from '@shared/types'
+import type { ChatSessionReference, StagedAttachment } from '@shared/types'
 import { pushToast } from '../../stores/toastStore'
 import { copyImageToClipboard } from '../../utils/clipboard'
 import {
@@ -228,11 +229,14 @@ export interface ComposerAttachmentBarProps {
   previewUrls: Record<string, string>
   stagingCount: number
   referencedFiles: string[]
+  referencedSessions?: readonly ChatSessionReference[]
   value: string
   onChange: (next: string) => void
   onRemoveAttachment: (id: string) => void
   onOpenLightbox: (id: string) => void
   onOpenFilePreview?: (relPath: string) => void
+  onRemoveReferencedSession?: (sessionId: string) => void
+  onOpenReferencedSession?: (sessionId: string) => void
 }
 
 export const ComposerAttachmentBar: React.FC<ComposerAttachmentBarProps> = ({
@@ -240,13 +244,21 @@ export const ComposerAttachmentBar: React.FC<ComposerAttachmentBarProps> = ({
   previewUrls,
   stagingCount,
   referencedFiles,
+  referencedSessions = [],
   value,
   onChange,
   onRemoveAttachment,
   onOpenLightbox,
-  onOpenFilePreview
+  onOpenFilePreview,
+  onRemoveReferencedSession,
+  onOpenReferencedSession
 }) => {
-  if (attachments.length === 0 && stagingCount === 0 && referencedFiles.length === 0) {
+  if (
+    attachments.length === 0 &&
+    stagingCount === 0 &&
+    referencedFiles.length === 0 &&
+    referencedSessions.length === 0
+  ) {
     return null
   }
 
@@ -320,6 +332,38 @@ export const ComposerAttachmentBar: React.FC<ComposerAttachmentBarProps> = ({
             >
               <X size={compactThumbOnly ? 11 : 12} strokeWidth={compactThumbOnly ? 2.4 : 2} />
             </button>
+          </div>
+        )
+      })}
+
+      {referencedSessions.map((ref) => {
+        const engLabel = ref.engine === 'agy' ? 'AGY' : 'Codex'
+        const metaTip = ref.projectName
+          ? `${ref.title}（${ref.projectName} · ${engLabel}）`
+          : `${ref.title}（${engLabel}）`
+        return (
+          <div key={ref.sessionId} className="composer-session-chip-wrap" title={metaTip}>
+            <button
+              type="button"
+              className="composer-session-chip"
+              title={`点击跳转至引用对话：${metaTip}`}
+              onClick={() => onOpenReferencedSession?.(ref.sessionId)}
+            >
+              <MessageSquare size={12} />
+              <span className="composer-session-chip-title ellipsis">{ref.title}</span>
+              <span className={`composer-session-chip-engine is-${ref.engine}`}>{engLabel}</span>
+            </button>
+            {onRemoveReferencedSession && (
+              <button
+                type="button"
+                className="composer-session-chip-remove"
+                title={`移除引用对话「${ref.title}」`}
+                aria-label={`移除引用对话 ${ref.title}`}
+                onClick={() => onRemoveReferencedSession(ref.sessionId)}
+              >
+                <X size={11} />
+              </button>
+            )}
           </div>
         )
       })}

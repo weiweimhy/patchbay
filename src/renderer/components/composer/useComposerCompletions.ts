@@ -3,12 +3,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { EngineId } from '@shared/events'
 import type {
+  ChatSessionReference,
   FileSearchMatch,
   PinnedSkillBinding,
   PromptTemplate
 } from '@shared/types'
 import { useComposerCatalog } from '../../hooks/useComposerCatalog'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
+import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { transport } from '../../transport/ElectronIpcTransport'
 import { buildPinnedSkillBinding } from '../../utils/collaborationModes'
 import {
@@ -195,8 +197,11 @@ export function buildWorkbenchSlashCommands(params: {
 }
 
 export interface UseComposerCompletionsParams {
+  sessionId: string
   engine: EngineId
   projectId: string | null
+  referencedSessions?: readonly ChatSessionReference[]
+  onAddSessionReference?: (ref: ChatSessionReference) => boolean | void
   vcsBranch?: string | null
   value: string
   normalizedPromptValue: string
@@ -223,8 +228,11 @@ export interface UseComposerCompletionsParams {
 
 export function useComposerCompletions(params: UseComposerCompletionsParams) {
   const {
+    sessionId,
     engine,
     projectId,
+    referencedSessions,
+    onAddSessionReference,
     vcsBranch,
     value,
     normalizedPromptValue,
@@ -275,6 +283,26 @@ export function useComposerCompletions(params: UseComposerCompletionsParams) {
         projectVcsBranch: proj?.vcsBranch ?? null
       }
     })
+  )
+
+  const { workspaceSessions, workspaceProjects } = useWorkspaceStore(
+    useShallow((s) => ({
+      workspaceSessions: s.sessions,
+      workspaceProjects: s.projects
+    }))
+  )
+
+  const projectNameById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const p of workspaceProjects) {
+      map.set(p.id, p.name)
+    }
+    return map
+  }, [workspaceProjects])
+
+  const alreadyReferencedSessionIds = useMemo(
+    () => new Set((referencedSessions ?? []).map((ref) => ref.sessionId)),
+    [referencedSessions]
   )
 
   const openTabPaths = useMemo(() => {
@@ -350,9 +378,26 @@ export function useComposerCompletions(params: UseComposerCompletionsParams) {
       openTabPaths,
       vcsFiles,
       rules: composerCatalog?.rules ?? [],
-      skills: composerCatalog?.skills ?? []
+      skills: composerCatalog?.skills ?? [],
+      sessions: workspaceSessions,
+      currentSessionId: sessionId,
+      currentProjectId: projectId,
+      projectNameById,
+      alreadyReferencedSessionIds
     })
-  }, [activeToken, engine, atMatches, openTabPaths, vcsFiles, composerCatalog])
+  }, [
+    activeToken,
+    engine,
+    atMatches,
+    openTabPaths,
+    vcsFiles,
+    composerCatalog,
+    workspaceSessions,
+    sessionId,
+    projectId,
+    projectNameById,
+    alreadyReferencedSessionIds
+  ])
 
   // Debounced @file + @folder fuzzy search with monotonic sequence guard against stale responses
   useEffect(() => {
@@ -466,6 +511,29 @@ export function useComposerCompletions(params: UseComposerCompletionsParams) {
   const applyAtItemSelection = useCallback(
     (item: AtMentionItem) => {
       if (!activeToken || activeToken.kind !== '@') return
+      if (item.kind === 'session' && item.sessionRef && onAddSessionReference) {
+        const accepted = onAddSessionReference(item.sessionRef)
+        if (accepted === false) {
+          setActiveToken(null)
+          setAtLoading(false)
+          setAtMatches([])
+          return
+        }
+        const normalizedText = normalizeTextareaLineEndings(value)
+        const safeStart = Math.max(0, Math.min(activeToken.start, normalizedText.length))
+        const safeEnd = Math.max(safeStart, Math.min(activeToken.end, normalizedText.length))
+        const before = normalizedText.slice(0, safeStart)
+        const after = normalizedText.slice(safeEnd)
+        const trimOverlapSpace =
+          before.endsWith(' ') && after.startsWith(' ') ? after.slice(1) : after
+        const nextText = before + trimOverlapSpace
+        scheduleCaretRestore(safeStart, nextText, true)
+        onChange(nextText)
+        setActiveToken(null)
+        setAtLoading(false)
+        setAtMatches([])
+        return
+      }
       const { nextText, nextCaret } = applyComposerTokenReplacement(
         value,
         activeToken,
@@ -477,7 +545,7 @@ export function useComposerCompletions(params: UseComposerCompletionsParams) {
       setAtLoading(false)
       setAtMatches([])
     },
-    [activeToken, value, scheduleCaretRestore, onChange]
+    [activeToken, value, scheduleCaretRestore, onChange, onAddSessionReference]
   )
 
   const applySlashPaletteSelection = useCallback(

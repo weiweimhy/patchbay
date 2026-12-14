@@ -655,6 +655,61 @@ export function parseExternalLocalFileHref(
   }
 }
 
+/**
+ * Parses a literal OS absolute path (or `~/...`) without Markdown href preprocessing
+ * (no `#` fragment stripping, no `%XX` URI decoding, no trailing `:line` stripping).
+ * Still strictly rejects UNC paths, control chars, NUL bytes, drive-relative paths,
+ * and Windows NTFS Alternate Data Streams.
+ */
+export function parseLiteralLocalFilePath(
+  rawPath: string,
+  homeDir?: string | null
+): ParsedExternalLocalFileTarget | null {
+  const trimmed = rawPath.trim()
+  const controls = /[\u0000-\u001f\u007f]/
+  if (!trimmed || controls.test(rawPath)) return null
+
+  let candidate = stripLocalNamespace(trimmed).trim()
+  if (!candidate || controls.test(candidate)) return null
+
+  const normalizedSlashes = candidate.replace(/\\/g, '/')
+  // Reject UNC / network share prefixes (//server/share, \\server\share)
+  if (normalizedSlashes.startsWith('//')) return null
+
+  if (normalizedSlashes === '~' || normalizedSlashes.startsWith('~/')) {
+    const resolvedHome = (homeDir ?? (() => {
+      try {
+        return os.homedir()
+      } catch {
+        return ''
+      }
+    })())?.trim()
+    if (!resolvedHome) return null
+    const tail = normalizedSlashes.slice(1).replace(/^\/+/, '')
+    candidate = tail ? path.join(resolvedHome, tail) : resolvedHome
+  } else {
+    const isWinDrive = /^[a-z]:\//i.test(normalizedSlashes)
+    const isPosixAbs = normalizedSlashes.startsWith('/')
+    if (!isWinDrive && !isPosixAbs) return null
+    if (process.platform !== 'win32' && isWinDrive) return null
+    candidate = normalizedSlashes
+  }
+
+  // Reject bare drive-relative forms (e.g. C:foo) and Windows NTFS Alternate Data Streams
+  if (/^[a-z]:(?![\\/])/i.test(candidate)) return null
+  if (process.platform === 'win32' || /^[a-z]:[\\/]/i.test(candidate)) {
+    const checkAfterDrive = candidate.replace(/^[a-z]:/i, '')
+    if (checkAfterDrive.includes(':')) return null
+  }
+
+  const absPath = path.resolve(candidate)
+  const normalizedPath = absPath.replace(/\\/g, '/')
+  return {
+    absPath,
+    normalizedPath
+  }
+}
+
 export function parseWorkspaceLink(projectRoot: string, rawHref: string): ResolvedWorkspaceLink {
   const denied = { isWorkspaceFile: false }
   const extracted = extractNormalizedLinkTarget(rawHref)

@@ -52,6 +52,7 @@ import { deriveSessionTitleFromPrompt, isDefaultSessionTitle } from '../utils/se
 import type { ApprovalPolicyService } from './ApprovalPolicyService'
 import type { ComposerCatalogService } from './ComposerCatalogService'
 import type { SessionMessageStore } from './SessionMessageStore'
+import type { SessionReferenceService } from './SessionReferenceService'
 import type { TurnWatchdog } from './TurnWatchdog'
 
 const MODE_PRIVILEGE_RANK: Record<UnifiedMode, number> = {
@@ -61,7 +62,7 @@ const MODE_PRIVILEGE_RANK: Record<UnifiedMode, number> = {
   turbo: 3
 }
 
-export interface SendPromptInput {
+export type SendPromptInput = {
   sessionId: string
   text: string
   mode?: UnifiedMode
@@ -70,6 +71,7 @@ export interface SendPromptInput {
   serviceTier?: string | null
   reasoningSummary?: ReasoningSummaryLevel | null
   attachments?: StagedAttachment[]
+  referencedSessionIds?: string[]
   rewindFromMessageId?: string
   retryMessageId?: string
 }
@@ -116,6 +118,7 @@ export interface TurnExecutionServiceDeps {
   settings: SettingsStore
   adapters: Record<EngineId, IAgentAdapter>
   messageStore: SessionMessageStore
+  sessionReference?: SessionReferenceService
   handoffPack: HandoffPackService
   autoCompact: AutoCompactService
   diff: DiffService
@@ -879,6 +882,7 @@ export class TurnExecutionService {
     }
     let rewindPrefixMessages: ChatMessage[] | null = null
     let retryPrefixMessages: ChatMessage[] | null = null
+    let retriedUserMessage: ChatMessage | null = null
     if (rewindFromMessageId) {
       const existingMessages = this.deps.messageStore.readMessages(session.id)
       const rewindIndex = existingMessages.findIndex((m) => m.id === rewindFromMessageId)
@@ -895,6 +899,7 @@ export class TurnExecutionService {
       const prevMsg = existingMessages[existingMessages.length - 2]
       if (trailingMsg && trailingMsg.id === retryMessageId && trailingMsg.role === 'user') {
         retryPrefixMessages = existingMessages.slice(0, -1)
+        retriedUserMessage = trailingMsg
       } else if (
         prevMsg &&
         prevMsg.id === retryMessageId &&
@@ -903,6 +908,7 @@ export class TurnExecutionService {
         trailingMsg.role === 'assistant'
       ) {
         retryPrefixMessages = existingMessages.slice(0, -2)
+        retriedUserMessage = prevMsg
       }
     }
 
@@ -937,12 +943,31 @@ export class TurnExecutionService {
     try {
       let effectiveMode = input.mode ?? session.mode
       const initialModeVersion = this.modeVersionBySession.get(session.id) ?? 0
+      const effectiveReferencedSessionIds =
+        input.referencedSessionIds !== undefined
+          ? input.referencedSessionIds
+          : retriedUserMessage?.referencedSessions?.map((ref) => ref.sessionId)
+      const resolvedSessionRefs =
+        effectiveReferencedSessionIds &&
+        effectiveReferencedSessionIds.length > 0 &&
+        this.deps.sessionReference
+          ? await this.deps.sessionReference.resolvePromptWithReferences({
+              currentSessionId: session.id,
+              referencedSessionIds: effectiveReferencedSessionIds,
+              promptText: input.text
+            })
+          : { references: [], promptText: input.text }
+      if (cancelled()) return
+
       const newUserMessage: ChatMessage = {
         id: crypto.randomUUID(),
         sessionId: session.id,
         role: 'user',
         content: input.text,
         attachments: input.attachments,
+        ...(resolvedSessionRefs.references.length > 0
+          ? { referencedSessions: resolvedSessionRefs.references }
+          : {}),
         createdAt: Date.now()
       }
 
@@ -985,7 +1010,7 @@ export class TurnExecutionService {
               projectRootPath: project.rootPath,
               session: resetSession,
               prefixMessages: rewindPrefixMessages,
-              userPrompt: input.text
+              userPrompt: resolvedSessionRefs.promptText
             }),
             injected: false
           }
@@ -995,7 +1020,10 @@ export class TurnExecutionService {
             resetSession.handoffPath ? { handoffInjected: false } : undefined
           )
           if (cancelled()) return
-          resolvedPrompt = this.deps.handoffPack.resolveFirstTurnPrompt(resetSession, input.text)
+          resolvedPrompt = this.deps.handoffPack.resolveFirstTurnPrompt(
+            resetSession,
+            resolvedSessionRefs.promptText
+          )
         }
         await this.deps.messageStore.saveMessagesAsync(session.id, [
           ...rewindPrefixMessages,
@@ -1005,7 +1033,10 @@ export class TurnExecutionService {
         this.deps.emitSessionEvent(session.id, { type: 'session.meta', messagesRewound: true })
       } else {
         // Resolve first-turn switch-engine handoff injection BEFORE appending the user message
-        resolvedPrompt = this.deps.handoffPack.resolveFirstTurnPrompt(session, input.text)
+        resolvedPrompt = this.deps.handoffPack.resolveFirstTurnPrompt(
+          session,
+          resolvedSessionRefs.promptText
+        )
 
         // Persist clean user message immediately (replacing trailing unanswered user bubble on retry)
         if (retryPrefixMessages !== null) {

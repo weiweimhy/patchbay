@@ -641,6 +641,10 @@ export function formatPatchbayHostMcpSummary(
   if (toolName === 'update_session') {
     return 'Patchbay：更新会话元数据'
   }
+  if (toolName === 'get_session_messages') {
+    const query = typeof args.query === 'string' && args.query.trim() ? args.query.trim() : null
+    return query ? `Patchbay：检索对话消息「${query}」` : 'Patchbay：读取引用对话消息'
+  }
   return `Patchbay：${toolName}`
 }
 

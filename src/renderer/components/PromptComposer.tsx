@@ -8,6 +8,7 @@ import type {
   UnifiedMode
 } from '@shared/events'
 import type {
+  ChatSessionReference,
   PinnedSkillBinding,
   Project,
   Session,
@@ -92,6 +93,10 @@ export interface PromptComposerProps {
   quotes?: ChatQuoteItem[]
   onRemoveQuote?: (quoteId: string) => void
   onClearQuotes?: () => void
+  referencedSessions?: ChatSessionReference[]
+  onAddReferencedSession?: (ref: ChatSessionReference) => boolean | void
+  onRemoveReferencedSession?: (sessionId: string) => void
+  onOpenReferencedSession?: (sessionId: string) => void
   diffReviewCommentCount?: number
   onInsertDiffReviewComments?: () => void
   onSendDiffReviewComments?: () => void
@@ -193,6 +198,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   quotes = [],
   onRemoveQuote,
   onClearQuotes,
+  referencedSessions = [],
+  onAddReferencedSession,
+  onRemoveReferencedSession,
+  onOpenReferencedSession,
   diffReviewCommentCount = 0,
   onInsertDiffReviewComments,
   onSendDiffReviewComments,
@@ -311,6 +320,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     attachments,
     stagingCount,
     quotes,
+    referencedSessionsCount: referencedSessions.length,
     onStageFiles,
     isSending,
     isCompacting,
@@ -332,8 +342,11 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   })
 
   const completions = useComposerCompletions({
+    sessionId: session.id,
     engine: session.engine,
     projectId,
+    referencedSessions,
+    onAddSessionReference: onAddReferencedSession,
     vcsBranch,
     value,
     normalizedPromptValue: draft.normalizedPromptValue,
@@ -743,17 +756,20 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               onClearQuotes={onClearQuotes}
             />
 
-            {/* Staged Image Thumbnails & Referenced @file Chips */}
+            {/* Staged Image Thumbnails, Referenced @session & @file Chips */}
             <ComposerAttachmentBar
               attachments={attachments}
               previewUrls={previewUrls}
               stagingCount={stagingCount}
               referencedFiles={draft.referencedFiles}
+              referencedSessions={referencedSessions}
               value={value}
               onChange={onChange}
               onRemoveAttachment={onRemoveAttachment}
               onOpenLightbox={lightbox.openLightbox}
               onOpenFilePreview={onOpenFilePreview}
+              onRemoveReferencedSession={onRemoveReferencedSession}
+              onOpenReferencedSession={onOpenReferencedSession}
             />
 
             {/* Auto-growing Borderless Textarea with Antigravity-style inline token highlight overlay */}

@@ -1314,3 +1314,71 @@ export function parseCsvPreview(
     omittedRowCount: Math.max(0, parsed.totalDataRows - parsed.rows.length)
   }
 }
+
+/**
+ * Resolves a platform-consistent absolute file path for a workbench tab or file entry.
+ * Prefers an explicit `absPath` when available; handles workspace-external paths directly;
+ * otherwise joins `projectRootPath` and `relPath` using the root path's native separator.
+ */
+export function resolveWorkbenchAbsolutePath(
+  projectRootPath: string | null | undefined,
+  relPath: string | null | undefined,
+  opts?: { absPath?: string | null; isExternal?: boolean }
+): string | null {
+  const explicitAbs = opts?.absPath?.trim()
+  if (explicitAbs) return explicitAbs
+
+  const rawRel = (relPath ?? '').trim()
+  if (!rawRel) return null
+
+  const root = (projectRootPath ?? '').trim()
+
+  // Already an absolute Windows drive path (e.g. C:/foo or C:\foo)
+  if (/^[a-zA-Z]:[\\/]/.test(rawRel)) {
+    return rawRel.replace(/\//g, '\\')
+  }
+  // Already a UNC path
+  if (/^(?:\\\\|\/\/)/.test(rawRel)) {
+    return rawRel
+  }
+  // Treat leading "/" as a POSIX absolute path only for external files or when no project root is provided
+  if (rawRel.startsWith('/') && (opts?.isExternal || !root)) {
+    return rawRel.replace(/\\/g, '/')
+  }
+  if (opts?.isExternal) {
+    return rawRel
+  }
+
+  if (!root) return null
+
+  const isUncRoot = /^(?:\\\\|\/\/)/.test(root)
+  const useBackslash = isUncRoot
+    ? root.startsWith('\\\\')
+    : root.includes('\\') || /^[a-zA-Z]:/.test(root)
+  const sep = useBackslash ? '\\' : '/'
+  let normalizedRoot: string
+  if (isUncRoot) {
+    const uncPrefix = sep + sep
+    const rest = root
+      .replace(/^(?:\\\\|\/\/)+/, '')
+      .replace(/[\\/]+/g, sep)
+      .replace(useBackslash ? /\\+$/ : /\/+$/, '')
+    normalizedRoot = rest ? `${uncPrefix}${rest}` : uncPrefix
+  } else {
+    normalizedRoot = root.replace(/[\\/]+/g, sep)
+    if (useBackslash) {
+      normalizedRoot = normalizedRoot.replace(/\\+$/, '')
+      if (/^[a-zA-Z]:$/.test(normalizedRoot)) {
+        normalizedRoot += '\\'
+      }
+    } else {
+      normalizedRoot = normalizedRoot.replace(/\/+$/, '') || '/'
+    }
+  }
+
+  const normalizedRel = rawRel.replace(/^[\\/]+/, '').replace(/[\\/]+/g, sep)
+  if (!normalizedRel) return normalizedRoot
+  return normalizedRoot.endsWith(sep)
+    ? `${normalizedRoot}${normalizedRel}`
+    : `${normalizedRoot}${sep}${normalizedRel}`
+}

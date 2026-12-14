@@ -3,8 +3,7 @@ import { AlertTriangle, Lock, RefreshCw, Search, X } from 'lucide-react'
 import type { VcsFileStatus, VcsKind } from '@shared/types'
 import { useFixedVirtualList } from '../../hooks/useVirtualList'
 import { useContextMenuStore } from '../../stores/contextMenuStore'
-import { pushToast } from '../../stores/toastStore'
-import { copyToClipboard } from '../../utils/clipboard'
+import { transport } from '../../transport/ElectronIpcTransport'
 import { formatExternalIdeMenuLabel } from '../../utils/externalIdeHelpers'
 import {
   formatVcsDisplayPath,
@@ -13,11 +12,14 @@ import {
   type VcsStatusDisplayRow,
   type VcsStatusGroupKey
 } from '../../utils/vcsUiHelpers'
+import { resolveWorkbenchAbsolutePath } from '../../utils/workbenchHelpers'
+import { buildFilePathContextMenuItems } from '../workbench/workbenchFileMenu'
 
 const VCS_STATUS_ROW_HEIGHT = 30
 
 interface VirtualizedStatusListProps {
   projectId: string
+  projectRootPath: string
   rows: VcsStatusDisplayRow[]
   selectedFiles: string[]
   onToggleSelect: (relPath: string) => void
@@ -39,6 +41,7 @@ interface VirtualizedStatusListProps {
 
 const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
   projectId,
+  projectRootPath,
   rows,
   selectedFiles,
   onToggleSelect,
@@ -178,19 +181,13 @@ const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
                     label: '查看单文件历史 / Blame',
                     onSelect: () => onOpenBlame(item.relPath)
                   },
-                  {
-                    id: 'vcs-copy-path',
-                    label: '复制相对路径',
-                    onSelect: () => {
-                      void copyToClipboard(item.relPath).then((ok) => {
-                        pushToast({
-                          message: ok ? `已复制路径：${item.relPath}` : '复制路径失败',
-                          tone: ok ? 'success' : 'error',
-                          durationMs: 2000
-                        })
-                      })
-                    }
-                  },
+                  ...buildFilePathContextMenuItems({
+                    relPath: item.relPath,
+                    absPath: resolveWorkbenchAbsolutePath(projectRootPath, item.relPath),
+                    dividerBefore: true,
+                    canRevealInFolder: typeof transport.openLocalPath === 'function',
+                    idPrefix: 'vcs-'
+                  }),
                   {
                     id: 'vcs-discard',
                     label: '安全 Discard',
@@ -296,6 +293,7 @@ const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
 
 export interface VcsChangesSectionProps {
   projectId: string
+  projectRootPath: string
   vcsKind: VcsKind
   vcsError: string | null
   statusItems: VcsFileStatus[]
@@ -341,6 +339,7 @@ export interface VcsChangesSectionProps {
 
 export const VcsChangesSection: React.FC<VcsChangesSectionProps> = ({
   projectId,
+  projectRootPath,
   vcsKind,
   vcsError,
   statusItems,
@@ -496,6 +495,7 @@ export const VcsChangesSection: React.FC<VcsChangesSectionProps> = ({
       ) : (
         <VirtualizedStatusList
           projectId={projectId}
+          projectRootPath={projectRootPath}
           rows={displayStatusRows}
           selectedFiles={selectedFiles}
           onToggleSelect={onToggleSelect}

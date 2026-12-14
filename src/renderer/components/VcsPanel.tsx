@@ -46,6 +46,9 @@ const VCS_AUTO_REFRESH_TTL_MS = 15_000
 const lastVcsAutoRefreshAtByProject = new Map<string, number>()
 
 export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
+  const projectRootPath = useWorkspaceStore(
+    (s) => s.projects.find((item) => item.id === projectId)?.rootPath ?? ''
+  )
   const projectScopedSessionId = useWorkspaceStore(
     (s) =>
       s.sessions.find((item) => item.id === s.activeSessionId && item.projectId === projectId)
@@ -777,6 +780,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
       {subTab === 'status' && (
         <VcsChangesSection
           projectId={projectId}
+          projectRootPath={projectRootPath}
           vcsKind={vcsKind}
           vcsError={vcsError}
           statusItems={statusItems}
@@ -831,6 +835,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
       {subTab === 'log' && (
         <VcsCommitLogSection
           projectId={projectId}
+          projectRootPath={projectRootPath}
           logItems={filteredLogItems}
           totalLoadedCount={logItems.length}
           searchQuery={logSearch}
@@ -853,6 +858,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
       {subTab === 'history' && (
         <VcsHistorySection
           projectId={projectId}
+          projectRootPath={projectRootPath}
           fileHistory={fileHistory}
           fileHistoryLoading={fileHistoryLoading}
           fileHistoryError={fileHistoryError}

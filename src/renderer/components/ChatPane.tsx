@@ -743,6 +743,7 @@ export const ChatPane: React.FC = () => {
                         onInspectSubagent={subagentActivity.handleInspectSubagent}
                         onInspectBackgroundTask={subagentActivity.handleInspectBackgroundTask}
                         onOpenAttachmentLightbox={streamingRender.handleOpenAttachmentLightbox}
+                        onOpenReferencedSession={msgActions.handleOpenReferencedSession}
                       />
                     </div>
                   )}
@@ -1454,6 +1455,10 @@ export const ChatPane: React.FC = () => {
             quotes={msgActions.activeQuotes}
             onRemoveQuote={msgActions.handleRemoveMainQuote}
             onClearQuotes={msgActions.handleClearMainQuotes}
+            referencedSessions={msgActions.activeReferencedSessions}
+            onAddReferencedSession={msgActions.handleAddReferencedSession}
+            onRemoveReferencedSession={msgActions.handleRemoveReferencedSession}
+            onOpenReferencedSession={msgActions.handleOpenReferencedSession}
             diffReviewCommentCount={shortcuts.activeProjectReviewComments.length}
             onInsertDiffReviewComments={shortcuts.handleInsertProjectDiffReviewComments}
             onSendDiffReviewComments={shortcuts.handleSendProjectDiffReviewComments}

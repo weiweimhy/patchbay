@@ -13,6 +13,7 @@ import {
   GitFork,
   Hand,
   Loader2,
+  MessageSquare,
   Minimize2,
   Pin,
   Plus,
@@ -38,6 +39,8 @@ function renderAtItemIcon(kind: AtMentionItem['kind']): React.ReactNode {
       return <GitBranch size={13} />
     case 'open-file':
       return <FileCode2 size={13} />
+    case 'session':
+      return <MessageSquare size={13} />
     case 'rule':
       return <BookOpen size={13} />
     case 'folder':
@@ -130,13 +133,15 @@ export const ComposerCompletionPopup: React.FC<ComposerCompletionPopupProps> = (
         <div className="composer-popup-header">
           <span className="composer-popup-header-title">
             引用上下文 ·{' '}
-            {activeToken.query ? `匹配 "${activeToken.query}"` : '变更 / 已打开 / 规则 / 文件与目录'}
+            {activeToken.query
+              ? `匹配 "${activeToken.query}"`
+              : '变更 / 已打开 / 对话 / 规则 / 文件与目录'}
             {atLoading && <Loader2 size={11} className="spin" style={{ marginLeft: 6 }} />}
           </span>
           <span>↑↓ 选择 · ↵/Tab 插入</span>
         </div>
 
-        {!hasProject ? (
+        {!hasProject && atItems.length === 0 ? (
           <div className="composer-popup-empty">当前会话未绑定工作区项目</div>
         ) : atItems.length === 0 ? (
           atLoading ? (

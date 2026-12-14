@@ -133,6 +133,8 @@ export function openWorkbenchTabContextMenu({
   }
 
   const relPath = tab.relPath
+  const isExternal = Boolean(tab.isExternal)
+  const cachedAbsPath = projectState?.fileContentByPath?.[relPath]?.absPath
   let targetLine = tab.startLine ?? 1
   if (tab.kind === 'diff') {
     const key = resolveTabDiffCacheKey(tab)
@@ -142,8 +144,19 @@ export function openWorkbenchTabContextMenu({
     }
   }
 
+  if (isExternal) {
+    openFileIdeContextMenu(e, relPath, {
+      line: targetLine,
+      isExternal: true,
+      absPath: cachedAbsPath,
+      extraItems: batchCloseItems
+    })
+    return
+  }
+
   openFileIdeContextMenu(e, relPath, {
     line: targetLine,
+    absPath: cachedAbsPath,
     extraItems: [
       ...(tab.kind === 'diff'
         ? [
@@ -637,6 +650,10 @@ export const WorkbenchDocTabBar: React.FC<WorkbenchDocTabBarProps> = ({
                   <div
                     key={`all-tab:${tab.id}`}
                     className={`tab-bar-all-menu-item ${isActive ? 'active' : ''}`}
+                    onContextMenu={(e) => {
+                      setAllTabsMenuOpen(false)
+                      onTabContextMenu(e, tab)
+                    }}
                   >
                     <button
                       type="button"

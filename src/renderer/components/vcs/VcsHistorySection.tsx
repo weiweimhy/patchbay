@@ -4,6 +4,7 @@ import type { VcsBlameLine, VcsCommit, VcsFileDiff } from '@shared/types'
 import { useFixedVirtualList, useVariableVirtualList } from '../../hooks/useVirtualList'
 import { useContextMenuStore } from '../../stores/contextMenuStore'
 import { pushToast } from '../../stores/toastStore'
+import { transport } from '../../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../../utils/clipboard'
 import { formatExternalIdeMenuLabel } from '../../utils/externalIdeHelpers'
 import {
@@ -11,12 +12,15 @@ import {
   getVcsStatusBadge,
   isUncommittedBlameRev
 } from '../../utils/vcsUiHelpers'
+import { resolveWorkbenchAbsolutePath } from '../../utils/workbenchHelpers'
+import { buildFilePathContextMenuItems } from '../workbench/workbenchFileMenu'
 
 const VCS_BLAME_ROW_HEIGHT = 22
 const VCS_LOG_ROW_GAP = 6
 
 export interface VcsCommitLogSectionProps {
   projectId: string
+  projectRootPath: string
   logItems: VcsCommit[]
   totalLoadedCount: number
   searchQuery: string
@@ -36,6 +40,7 @@ export interface VcsCommitLogSectionProps {
 
 export const VcsCommitLogSection: React.FC<VcsCommitLogSectionProps> = ({
   projectId,
+  projectRootPath,
   logItems,
   totalLoadedCount,
   searchQuery,
@@ -303,22 +308,17 @@ export const VcsCommitLogSection: React.FC<VcsCommitLogSectionProps> = ({
                                           })
                                         }
                                       },
-                                      {
-                                        id: 'commit-diff-copy-path',
-                                        label: '复制相对路径',
+                                      ...buildFilePathContextMenuItems({
+                                        relPath: d.relPath,
+                                        absPath: resolveWorkbenchAbsolutePath(
+                                          projectRootPath,
+                                          d.relPath
+                                        ),
                                         dividerBefore: true,
-                                        onSelect: () => {
-                                          void copyToClipboard(d.relPath).then((ok) => {
-                                            pushToast({
-                                              message: ok
-                                                ? `已复制路径：${d.relPath}`
-                                                : '复制路径失败',
-                                              tone: ok ? 'success' : 'error',
-                                              durationMs: 2000
-                                            })
-                                          })
-                                        }
-                                      }
+                                        canRevealInFolder:
+                                          typeof transport.openLocalPath === 'function',
+                                        idPrefix: 'commit-diff-'
+                                      })
                                     ]
                                   })
                                 }}
@@ -368,6 +368,7 @@ export const VcsCommitLogSection: React.FC<VcsCommitLogSectionProps> = ({
 
 interface VirtualizedBlameViewProps {
   projectId: string
+  projectRootPath: string
   relPath: string
   blame: VcsBlameLine[]
   canOpenExternalIde: boolean
@@ -377,6 +378,7 @@ interface VirtualizedBlameViewProps {
 
 const VirtualizedBlameView: React.FC<VirtualizedBlameViewProps> = ({
   projectId,
+  projectRootPath,
   relPath,
   blame,
   canOpenExternalIde,
@@ -461,7 +463,14 @@ const VirtualizedBlameView: React.FC<VirtualizedBlameViewProps> = ({
                               })
                             }
                           }
-                        ])
+                        ]),
+                    ...buildFilePathContextMenuItems({
+                      relPath,
+                      absPath: resolveWorkbenchAbsolutePath(projectRootPath, relPath),
+                      dividerBefore: true,
+                      canRevealInFolder: typeof transport.openLocalPath === 'function',
+                      idPrefix: 'blame-'
+                    })
                   ]
                 })
               }}
@@ -513,6 +522,7 @@ export interface VcsFileHistoryData {
 
 export interface VcsHistorySectionProps {
   projectId: string
+  projectRootPath: string
   fileHistory: VcsFileHistoryData | null
   fileHistoryLoading: boolean
   fileHistoryError: string | null
@@ -527,6 +537,7 @@ export interface VcsHistorySectionProps {
 
 export const VcsHistorySection: React.FC<VcsHistorySectionProps> = ({
   projectId,
+  projectRootPath,
   fileHistory,
   fileHistoryLoading,
   fileHistoryError,
@@ -630,6 +641,7 @@ export const VcsHistorySection: React.FC<VcsHistorySectionProps> = ({
             <VirtualizedBlameView
               key={fileHistory.relPath}
               projectId={projectId}
+              projectRootPath={projectRootPath}
               relPath={fileHistory.relPath}
               blame={fileHistory.blame}
               canOpenExternalIde={canOpenExternalIde}

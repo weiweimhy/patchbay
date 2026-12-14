@@ -216,6 +216,7 @@ export interface IPatchbayTransport {
     serviceTier?: string | null
     reasoningSummary?: ReasoningSummaryLevel | null
     attachments?: StagedAttachment[]
+    referencedSessionIds?: string[]
     rewindFromMessageId?: string
     retryMessageId?: string
   }): Promise<void>
@@ -285,7 +286,7 @@ export interface IPatchbayTransport {
   /** Host-only local desktop helper: opens a local file/dir in OS default app or reveals it in file manager. */
   openLocalPath?(
     rawPath: string,
-    opts?: { revealInFolder?: boolean }
+    opts?: { revealInFolder?: boolean; literalPath?: boolean }
   ): Promise<OpenLocalPathResult>
 
   // Full-File Inline Diff & Baseline Engine

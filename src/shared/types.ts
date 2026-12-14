@@ -218,6 +218,14 @@ export interface ChatCheckpointItem {
 
 export type ChatMessageFeedback = 'up' | 'down'
 
+export interface ChatSessionReference {
+  sessionId: string
+  title: string
+  engine: EngineId
+  projectId: string
+  projectName?: string
+}
+
 export interface ChatMessage {
   id: string
   sessionId: string
@@ -230,6 +238,8 @@ export interface ChatMessage {
   toolCalls?: ChatToolCallItem[]
   warnings?: string[]
   attachments?: StagedAttachment[]
+  /** Other Patchbay sessions referenced via `@` in this user turn (persisted metadata for UI & reuse). */
+  referencedSessions?: ChatSessionReference[]
   usage?: UnifiedUsage
   durationMs?: number
   checkpoint?: ChatCheckpointItem

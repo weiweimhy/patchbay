@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { EventEnvelope } from '@shared/events'
-import type { StagedAttachment } from '@shared/types'
+import type { ChatSessionReference, StagedAttachment } from '@shared/types'
 import { resolveBrowserStorage } from './browserStorage'
 import {
   extractReferencedFiles,
@@ -16,6 +16,7 @@ export const MAX_QUEUED_PROMPTS_PER_SESSION = 20
 export const MAX_PERSISTED_QUEUE_SESSIONS = 30
 const MAX_PERSISTED_QUEUE_FILE_REFS = 16
 const MAX_QUEUE_FILE_REF_LENGTH = 300
+const MAX_QUEUE_SESSION_REFS = 6
 
 export const QUEUEABLE_WORKBENCH_SLASH_COMMANDS = new Set([
   'compact',
@@ -61,6 +62,7 @@ export interface QueuedPromptItem {
   text: string
   attachments?: StagedAttachment[]
   fileRefs?: string[]
+  referencedSessions?: ChatSessionReference[]
   model?: string
   thoughtLevel?: string
   isSlashCommand?: boolean
@@ -78,6 +80,7 @@ export interface PersistedQueuedPromptItem {
   id: string
   text: string
   fileRefs?: string[]
+  referencedSessions?: ChatSessionReference[]
   model?: string
   thoughtLevel?: string
   isSlashCommand?: boolean
@@ -104,6 +107,7 @@ export interface FollowUpQueueState {
       text: string
       attachments?: StagedAttachment[]
       fileRefs?: string[]
+      referencedSessions?: ChatSessionReference[]
       model?: string | null
       thoughtLevel?: string | null
       isSlashCommand?: boolean
@@ -198,6 +202,39 @@ function collectQueueFileRefs(
   return sanitizeQueueFileRefs(candidates)
 }
 
+function sanitizeQueueSessionRefs(
+  rawRefs: readonly unknown[] | undefined
+): ChatSessionReference[] {
+  if (!rawRefs || rawRefs.length === 0) return []
+  const seen = new Set<string>()
+  const out: ChatSessionReference[] = []
+  for (const entry of rawRefs) {
+    if (!entry || typeof entry !== 'object') continue
+    const rec = entry as Record<string, unknown>
+    const sessionId = typeof rec.sessionId === 'string' ? rec.sessionId.trim() : ''
+    const title = typeof rec.title === 'string' ? rec.title.trim() : ''
+    const engine = rec.engine === 'agy' || rec.engine === 'codex' ? rec.engine : null
+    const projectId = typeof rec.projectId === 'string' ? rec.projectId.trim() : ''
+    const projectName =
+      typeof rec.projectName === 'string' && rec.projectName.trim()
+        ? rec.projectName.trim().slice(0, 120)
+        : undefined
+    if (!sessionId || sessionId.length > 128 || !engine || !projectId || seen.has(sessionId)) {
+      continue
+    }
+    seen.add(sessionId)
+    out.push({
+      sessionId,
+      title: (title || (engine === 'agy' ? 'AGY 会话' : 'Codex 会话')).slice(0, 200),
+      engine,
+      projectId,
+      ...(projectName ? { projectName } : {})
+    })
+    if (out.length >= MAX_QUEUE_SESSION_REFS) break
+  }
+  return out
+}
+
 function normalizeOptionalString(val: unknown): string | undefined {
   if (typeof val !== 'string') return undefined
   const clean = val.trim()
@@ -238,6 +275,9 @@ export function readPersistedFollowUpQueues(
         const rec = rawItem as Record<string, unknown>
         const text = typeof rec.text === 'string' ? rec.text.trim() : ''
         const fileRefs = sanitizeQueueFileRefs(Array.isArray(rec.fileRefs) ? rec.fileRefs : undefined)
+        const referencedSessions = sanitizeQueueSessionRefs(
+          Array.isArray(rec.referencedSessions) ? rec.referencedSessions : undefined
+        )
         const lostImageCount =
           typeof rec.lostImageCount === 'number' &&
           Number.isFinite(rec.lostImageCount) &&
@@ -247,7 +287,9 @@ export function readPersistedFollowUpQueues(
         const lostImageNames = sanitizeQueueImageNames(
           Array.isArray(rec.lostImageNames) ? rec.lostImageNames : undefined
         )
-        if (!text && fileRefs.length === 0 && lostImageCount === 0) continue
+        if (!text && fileRefs.length === 0 && referencedSessions.length === 0 && lostImageCount === 0) {
+          continue
+        }
 
         const rawId = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : defaultCreateQueueItemId()
         const id = seenIds.has(rawId) ? defaultCreateQueueItemId() : rawId
@@ -262,6 +304,7 @@ export function readPersistedFollowUpQueues(
 
         const item: QueuedPromptItem = { id, text, createdAt }
         if (fileRefs.length > 0) item.fileRefs = fileRefs
+        if (referencedSessions.length > 0) item.referencedSessions = referencedSessions
         if (model) item.model = model
         if (thoughtLevel) item.thoughtLevel = thoughtLevel
         if (isSlashCommand) item.isSlashCommand = true
@@ -310,6 +353,7 @@ export function writePersistedFollowUpQueues(
       for (const item of list) {
         const text = item.text.trim()
         const fileRefs = sanitizeQueueFileRefs(item.fileRefs)
+        const referencedSessions = sanitizeQueueSessionRefs(item.referencedSessions)
         const liveImages = (item.attachments ?? []).filter((att) =>
           (att.mimeType || '').toLowerCase().startsWith('image/')
         )
@@ -320,7 +364,9 @@ export function writePersistedFollowUpQueues(
             ? sanitizeQueueImageNames(liveImages.map((att) => att.fileName || 'image'))
             : sanitizeQueueImageNames(item.lostImageNames)
 
-        if (!text && fileRefs.length === 0 && lostImageCount === 0) continue
+        if (!text && fileRefs.length === 0 && referencedSessions.length === 0 && lostImageCount === 0) {
+          continue
+        }
 
         const persisted: PersistedQueuedPromptItem = {
           id: item.id,
@@ -328,6 +374,7 @@ export function writePersistedFollowUpQueues(
           createdAt: item.createdAt
         }
         if (fileRefs.length > 0) persisted.fileRefs = fileRefs
+        if (referencedSessions.length > 0) persisted.referencedSessions = referencedSessions
         if (item.model) persisted.model = item.model
         if (item.thoughtLevel) persisted.thoughtLevel = item.thoughtLevel
         if (item.isSlashCommand || parseQueuedSlashCommand(text)) {
@@ -386,7 +433,8 @@ export function createFollowUpQueueStore(options: FollowUpQueueStoreOptions = {}
       const cleanAttachments =
         input.attachments && input.attachments.length > 0 ? [...input.attachments] : undefined
       const fileRefs = collectQueueFileRefs(trimmedText, input.fileRefs, cleanAttachments)
-      if (!trimmedText && !cleanAttachments && fileRefs.length === 0) {
+      const referencedSessions = sanitizeQueueSessionRefs(input.referencedSessions)
+      if (!trimmedText && !cleanAttachments && fileRefs.length === 0 && referencedSessions.length === 0) {
         return { item: null, trimmedCount: 0 }
       }
       const model = normalizeOptionalString(input.model)
@@ -401,6 +449,7 @@ export function createFollowUpQueueStore(options: FollowUpQueueStoreOptions = {}
       }
       if (cleanAttachments) item.attachments = cleanAttachments
       if (fileRefs.length > 0) item.fileRefs = fileRefs
+      if (referencedSessions.length > 0) item.referencedSessions = referencedSessions
       if (model) item.model = model
       if (thoughtLevel) item.thoughtLevel = thoughtLevel
       if (isSlashCommand) item.isSlashCommand = true
@@ -455,8 +504,9 @@ export function createFollowUpQueueStore(options: FollowUpQueueStoreOptions = {}
       const nextText = hasTextPatch ? patch.text!.trim() : target.text
       const hasLiveAttachments = Boolean(target.attachments && target.attachments.length > 0)
       const hasFileRefs = Boolean(target.fileRefs && target.fileRefs.length > 0)
+      const hasSessionRefs = Boolean(target.referencedSessions && target.referencedSessions.length > 0)
       const hasLostImages = Boolean(target.lostImageCount && target.lostImageCount > 0)
-      if (!nextText && !hasLiveAttachments && !hasFileRefs && !hasLostImages) {
+      if (!nextText && !hasLiveAttachments && !hasFileRefs && !hasSessionRefs && !hasLostImages) {
         return false
       }
 
@@ -486,6 +536,9 @@ export function createFollowUpQueueStore(options: FollowUpQueueStoreOptions = {}
           }
           if (nextFileRefs.length > 0) {
             updated.fileRefs = nextFileRefs
+          }
+          if (entry.referencedSessions && entry.referencedSessions.length > 0) {
+            updated.referencedSessions = [...entry.referencedSessions]
           }
           if (nextModel) updated.model = nextModel
           if (nextThoughtLevel) updated.thoughtLevel = nextThoughtLevel

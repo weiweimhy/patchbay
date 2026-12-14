@@ -232,7 +232,10 @@ export class ElectronIpcTransport implements IPatchbayTransport {
       'readExternalFile',
       rawHref
     )
-  openLocalPath = (rawPath: string, opts?: { revealInFolder?: boolean }) =>
+  openLocalPath = (
+    rawPath: string,
+    opts?: { revealInFolder?: boolean; literalPath?: boolean }
+  ) =>
     invoke<Awaited<ReturnType<NonNullable<IPatchbayTransport['openLocalPath']>>>>(
       'openLocalPath',
       rawPath,

@@ -313,6 +313,10 @@ body.app-window-hidden *::after {
   color: #0284c7;
 }
 
+:root[data-theme='light'] .composer-popup-accent-icon.kind-session {
+  color: #7c3aed;
+}
+
 :root[data-theme='light'] .composer-popup-accent-icon.kind-skill,
 :root[data-theme='light'] .composer-popup-accent-icon.section-skill {
   color: #7c3aed;

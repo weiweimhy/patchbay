@@ -55,6 +55,7 @@ export interface ImagePreviewCanvasProps {
   absPath?: string
   imagePreview: FileImagePreview
   onOpenLocalPath?: (absPath: string, opts?: { revealInFolder?: boolean }) => void
+  onContextMenu?: (e: React.MouseEvent) => void
   extraFallbackActions?: React.ReactNode
 }
 
@@ -63,6 +64,7 @@ export const ImagePreviewCanvas: React.FC<ImagePreviewCanvasProps> = ({
   absPath,
   imagePreview,
   onOpenLocalPath,
+  onContextMenu,
   extraFallbackActions
 }) => {
   const [zoomMode, setZoomMode] = useState<ImagePreviewZoomMode>('fit')
@@ -117,7 +119,11 @@ export const ImagePreviewCanvas: React.FC<ImagePreviewCanvasProps> = ({
   })()
 
   return (
-    <div className="preview-image-canvas" data-testid="preview-image-canvas">
+    <div
+      className="preview-image-canvas"
+      data-testid="preview-image-canvas"
+      onContextMenu={onContextMenu}
+    >
       <div className="preview-image-toolbar">
         <div className="preview-image-meta">
           <ImageIcon size={13} />
@@ -386,8 +392,10 @@ export const ImageFilePreview: React.FC<ImageFilePreviewProps> = ({
       <div
         className="workbench-subbar"
         onContextMenu={(e) => {
-          if (isExternalFile) return
-          onOpenFileMenu(e, file.relPath)
+          onOpenFileMenu(e, file.relPath, {
+            isExternal: isExternalFile,
+            absPath: file.absPath
+          })
         }}
       >
         <span
@@ -476,6 +484,12 @@ export const ImageFilePreview: React.FC<ImageFilePreviewProps> = ({
         absPath={file.absPath}
         imagePreview={imagePreview}
         onOpenLocalPath={onOpenLocalPath}
+        onContextMenu={(e) => {
+          onOpenFileMenu(e, file.relPath, {
+            isExternal: isExternalFile,
+            absPath: file.absPath
+          })
+        }}
       />
     </div>
   )

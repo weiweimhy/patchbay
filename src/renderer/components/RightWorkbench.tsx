@@ -60,6 +60,7 @@ import { ImageFilePreview } from './workbench/ImageFilePreview'
 import type { OpenFileMenuFn } from './workbench/types'
 import { useWorkbenchSync } from './workbench/useWorkbenchSync'
 import { VirtualizedFileTree } from './workbench/VirtualizedFileTree'
+import { buildWorkbenchFileContextMenu } from './workbench/workbenchFileMenu'
 import {
   openWorkbenchTabContextMenu,
   WorkbenchDocTabBar,
@@ -519,50 +520,28 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     )
   }
 
-  const copyRelativePath = (relPath: string) => {
-    void navigator.clipboard
-      .writeText(relPath)
-      .then(() => {
-        pushToast({ message: `已复制相对路径：${relPath}`, tone: 'success', durationMs: 2000 })
-      })
-      .catch(() => {
-        pushToast({ message: '复制相对路径失败', tone: 'error', durationMs: 2400 })
-      })
-  }
-
   const openFileIdeContextMenu: OpenFileMenuFn = (e, relPath, opts) => {
     e.preventDefault()
     e.stopPropagation()
-    const line = opts?.line ?? 1
-    const isDirectory = Boolean(opts?.isDirectory)
+    const menu = buildWorkbenchFileContextMenu({
+      projectId: selectedProject.id,
+      projectRootPath: selectedProject.rootPath,
+      relPath,
+      line: opts?.line ?? 1,
+      isDirectory: Boolean(opts?.isDirectory),
+      isExternal: Boolean(opts?.isExternal),
+      absPath: opts?.absPath ?? projectState?.fileContentByPath[relPath]?.absPath ?? null,
+      extraItems: opts?.extraItems,
+      canOpenExternalIde: caps.canOpenExternalIde,
+      canRevealInFolder: typeof transport.openLocalPath === 'function',
+      launchExternalIde,
+      onRevealInFolder: (absPath) => handleOpenLocalPath(absPath, { revealInFolder: true })
+    })
     openMenu({
       x: e.clientX,
       y: e.clientY,
-      title: isDirectory ? relPath : `${relPath}:${line}`,
-      items: [
-        {
-          id: 'open-external-ide',
-          label: formatExternalIdeMenuLabel(relPath, isDirectory ? null : line, isDirectory),
-          hint: caps.canOpenExternalIde ? (isDirectory ? '目录' : `L${line}`) : '远端策略禁用',
-          disabled: !caps.canOpenExternalIde,
-          onSelect: () => {
-            if (!caps.canOpenExternalIde) return
-            void launchExternalIde({
-              projectId: selectedProject.id,
-              relPath,
-              line: isDirectory ? undefined : line,
-              column: isDirectory ? undefined : 1
-            })
-          }
-        },
-        ...(opts?.extraItems ?? []),
-        {
-          id: 'copy-rel-path',
-          label: '复制相对路径',
-          dividerBefore: true,
-          onSelect: () => copyRelativePath(relPath)
-        }
-      ]
+      title: menu.title,
+      items: menu.items
     })
   }
 
@@ -887,6 +866,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                         type="button"
                         className="diff-empty-session-row"
                         title={`打开 ${item.relPath} 的内联 Diff`}
+                        onContextMenu={(e) => openFileIdeContextMenu(e, item.relPath, { line: 1 })}
                         onClick={() =>
                           void safeOpenDiffTab(selectedProject.id, item.relPath, {
                             sessionId: projectScopedSessionId,
@@ -988,7 +968,15 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
         }
         const canOpenNative = Boolean(file.absPath && typeof transport.openLocalPath === 'function')
         return (
-          <div className="workbench-rehydrate-state">
+          <div
+            className="workbench-rehydrate-state"
+            onContextMenu={(e) =>
+              openFileIdeContextMenu(e, file.relPath, {
+                isExternal: Boolean(activeTab.isExternal || file.isExternal),
+                absPath: file.absPath
+              })
+            }
+          >
             <div className="workbench-rehydrate-card workbench-rehydrate-card--binary">
               <span>二进制文件（{file.isExternal ? file.absPath : file.relPath}），不支持文本预览。</span>
               {canOpenNative && (

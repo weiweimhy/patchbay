@@ -6,7 +6,6 @@ import type {
   EventReplayResult,
   ModelOption,
   RateLimitInfo,
-  ReasoningSummaryLevel,
   TerminalEvent,
   UnifiedEvent,
   UnifiedMode
@@ -27,6 +26,7 @@ import { DevicePairingService } from '../gateway/DevicePairingService'
 import { RemotePolicyGuard } from '../gateway/RemotePolicyGuard'
 import { LocalGatewayServer } from '../gateway/LocalGatewayServer'
 import { PatchbayHostMcpServer } from '../mcp/PatchbayHostMcpServer'
+import { SessionReferenceService } from './SessionReferenceService'
 import type {
   AddApprovalRuleInput,
   ApprovalAuditEntry,
@@ -172,6 +172,8 @@ import { SubagentInspectorService } from './SubagentInspectorService'
 import {
   normalizeSessionReasoningSummary,
   normalizeSessionServiceTier,
+  type SendPromptInput,
+  type SendPromptOptions,
   TurnExecutionService
 } from './TurnExecutionService'
 import { TurnWatchdog } from './TurnWatchdog'
@@ -452,6 +454,7 @@ export class PatchbayCore {
             lastPreview: last?.content ? last.content.slice(0, 300) : null
           }
         },
+        readSessionMessages: (sessionId) => this.messageStore.readMessagesAsync(sessionId),
         getCachedEngineModels: (engine) => this.modelsByEngine.get(engine) ?? [],
         getTurnSecurityContext: (sessionId) => this.turnExecution.getTurnSecurityContext(sessionId),
         resolveProjectDefaultMode: (projectId) => {
@@ -529,12 +532,20 @@ export class PatchbayCore {
 
     registerCoreAsyncHooks(this, { search: (i) => (this.assertNotClosing(), this.sessionSearch.searchAsync(i)), listDiffs: (s) => this.sessionDiffCoordinator.listSessionDiffsAsync(s), getMessages: (s) => (this.assertNotClosing(), this.messageStore.readMessagesAsync(s)) })
 
+    const sessionReference = new SessionReferenceService({
+      repo: this.repo,
+      messageStore: this.messageStore,
+      diff: this.diff,
+      hasActiveTurn: (sessionId) => this.turnExecution.hasActiveTurn(sessionId)
+    })
+
     this.turnExecution = new TurnExecutionService({
       paths: this.paths,
       repo: this.repo,
       settings: this.settings,
       adapters: this.adapters,
       messageStore: this.messageStore,
+      sessionReference,
       handoffPack: this.handoffPack,
       autoCompact: this.autoCompact,
       diff: this.diff,
@@ -1023,28 +1034,11 @@ export class PatchbayCore {
     return this.turnExecution.steerSession(input)
   }
 
-  async sendPrompt(
-    input: {
-      sessionId: string
-      text: string
-      mode?: UnifiedMode
-      model?: string | null
-      thoughtLevel?: string | null
-      serviceTier?: string | null
-      reasoningSummary?: ReasoningSummaryLevel | null
-      attachments?: StagedAttachment[]
-      rewindFromMessageId?: string
-      retryMessageId?: string
-    },
-    opts?: { isRemoteTriggered?: boolean; forceApproval?: boolean }
-  ): Promise<void> {
+  async sendPrompt(input: SendPromptInput, opts?: SendPromptOptions): Promise<void> {
     return this.turnExecution.sendPrompt(input, opts)
   }
 
-  startPromptAsync(
-    input: Parameters<PatchbayCore['sendPrompt']>[0],
-    opts?: { isRemoteTriggered?: boolean; forceApproval?: boolean }
-  ): Promise<void> {
+  startPromptAsync(input: SendPromptInput, opts?: SendPromptOptions): Promise<void> {
     return this.turnExecution.startPromptAsync(input, opts)
   }
 

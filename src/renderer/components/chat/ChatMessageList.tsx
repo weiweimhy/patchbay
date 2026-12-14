@@ -47,6 +47,7 @@ export interface ChatMessageListProps {
   onInspectSubagent: (callId: string) => void
   onInspectBackgroundTask: (callId: string) => void
   onOpenAttachmentLightbox: (items: MessageLightboxItem[], index: number) => void
+  onOpenReferencedSession?: (sessionId: string) => void
 }
 
 export const ChatMessageList: React.FC<ChatMessageListProps> = memo(
@@ -87,7 +88,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = memo(
     onOpenWorkspacePath,
     onInspectSubagent,
     onInspectBackgroundTask,
-    onOpenAttachmentLightbox
+    onOpenAttachmentLightbox,
+    onOpenReferencedSession
   }) => {
     return (
       <>
@@ -138,6 +140,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = memo(
                 visibleBackgroundTaskCallIds={visibleBackgroundTaskCallIds}
                 focusedToolCall={focusedToolCall}
                 onOpenAttachmentLightbox={onOpenAttachmentLightbox}
+                onOpenReferencedSession={onOpenReferencedSession}
               />
             </div>
           )

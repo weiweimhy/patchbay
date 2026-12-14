@@ -1484,16 +1484,24 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
           hasExternalIdeHandler={Boolean(onOpenInExternalIde)}
           onOpenInExternalIde={handleOpenInExternalIde}
           onRefresh={onRefresh ? () => void runAction(onRefresh) : undefined}
+          onContextMenu={
+            onHeaderContextMenu ? (e) => onHeaderContextMenu(e, targetIdeLine) : undefined
+          }
         />
       ) : (
         <div
           ref={hostRef}
           className="diff-cm-host"
           onContextMenu={(e) => {
-            if (!onHeaderContextMenuRef.current || !editorViewRef.current) return
-            const pos = editorViewRef.current.posAtCoords({ x: e.clientX, y: e.clientY })
-            if (pos === null) return
-            const lineNo = editorViewRef.current.state.doc.lineAt(pos).number
+            if (!onHeaderContextMenuRef.current) return
+            const editorView = editorViewRef.current
+            let lineNo = targetIdeLine
+            if (editorView) {
+              const pos = editorView.posAtCoords({ x: e.clientX, y: e.clientY })
+              if (pos !== null) {
+                lineNo = editorView.state.doc.lineAt(pos).number
+              }
+            }
             onHeaderContextMenuRef.current(e, lineNo)
           }}
         />

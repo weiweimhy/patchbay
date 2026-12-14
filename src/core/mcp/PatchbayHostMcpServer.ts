@@ -4,7 +4,14 @@ import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
 import { normalizeModelId, normalizeNullableUnifiedMode } from '@shared/sessionDefaults'
 import { asRecord } from '@shared/runtimeGuards'
 import { SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
-import type { Project, Session, SessionGroup, SessionRuntimeInfo } from '@shared/types'
+import type { ChatMessage, Project, Session, SessionGroup, SessionRuntimeInfo } from '@shared/types'
+import {
+  MCP_MESSAGES_DEFAULT_LIMIT,
+  MCP_MESSAGES_DEFAULT_MAX_CHARS,
+  MCP_MESSAGES_MAX_CHARS,
+  MCP_MESSAGES_MAX_LIMIT,
+  querySessionMessagesForMcp
+} from '../services/SessionReferenceService'
 
 export const PATCHBAY_HOST_MCP_SERVER_NAME = 'patchbay'
 export const PATCHBAY_HOST_MCP_TOKEN_ENV_VAR = 'PATCHBAY_HOST_MCP_TOKEN'
@@ -12,6 +19,7 @@ export const PATCHBAY_HOST_MCP_TOKEN_ENV_VAR = 'PATCHBAY_HOST_MCP_TOKEN'
 export const PATCHBAY_HOST_MCP_READ_ONLY_TOOLS = new Set<string>([
   'list_sessions',
   'get_session',
+  'get_session_messages',
   'list_projects'
 ])
 
@@ -53,6 +61,7 @@ export interface PatchbayHostMcpCore {
     lastRole: string | null
     lastPreview: string | null
   }
+  readSessionMessages?(sessionId: string): Promise<ChatMessage[]> | ChatMessage[]
   getCachedEngineModels(engine: EngineId): ModelOption[]
   getTurnSecurityContext(sessionId: string): HostMcpTurnSecurityContext
   resolveProjectDefaultMode?(projectId: string): UnifiedMode
@@ -99,6 +108,7 @@ export const PATCHBAY_HOST_SYSTEM_INSTRUCTION = [
   '  - `create_session`: create a new independent top-level Patchbay session (defaults to the current project) and optionally submit an initial `prompt` immediately (starts asynchronously in the background).',
   '  - `list_sessions`: list sessions in the current project or across all projects.',
   '  - `get_session`: inspect a session\'s metadata and live run state (defaults to the current session).',
+  '  - `get_session_messages`: read paginated or keyword-filtered dialogue messages from a session (for deep-reading omitted/truncated turns of referenced sessions).',
   '  - `update_session`: update a session\'s title, pinned state, tags, groupId, or archived state.',
   '  - `list_projects`: list available Patchbay projects to locate a `projectId`.',
   '- Keep using in-turn subagent tools (`invoke_subagent`) for subagents inside the current turn; use `patchbay` `create_session` when the user wants a separate top-level session.'
@@ -341,6 +351,53 @@ const MCP_TOOL_DEFINITIONS = [
         sessionId: {
           type: 'string',
           description: 'Target Patchbay session ID (defaults to current session).'
+        }
+      },
+      additionalProperties: false
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    }
+  },
+  {
+    name: 'get_session_messages',
+    title: 'Get Patchbay Session Messages',
+    description:
+      'Read canonical dialogue messages (user, assistant, checkpoint) from a Patchbay session with 0-based offset/limit pagination or keyword search. Use this to inspect omitted or truncated turns of referenced sessions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: {
+          type: 'string',
+          description: 'Target Patchbay session ID (defaults to current session).'
+        },
+        offset: {
+          type: 'integer',
+          minimum: 0,
+          description: '0-based message offset (matches <omitted_turns_index> offsets, default 0).'
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MCP_MESSAGES_MAX_LIMIT,
+          description: `Maximum number of messages to return (default ${MCP_MESSAGES_DEFAULT_LIMIT}, max ${MCP_MESSAGES_MAX_LIMIT}).`
+        },
+        query: {
+          type: 'string',
+          description: 'Optional case-insensitive space-separated AND keywords to filter matching messages.'
+        },
+        includeToolSummaries: {
+          type: 'boolean',
+          description: 'If true, include compact tool call names, args, and output previews (default false).'
+        },
+        maxCharsPerMessage: {
+          type: 'integer',
+          minimum: 200,
+          maximum: MCP_MESSAGES_MAX_CHARS,
+          description: `Maximum characters per message body (default ${MCP_MESSAGES_DEFAULT_MAX_CHARS}, max ${MCP_MESSAGES_MAX_CHARS}).`
         }
       },
       additionalProperties: false
@@ -833,6 +890,8 @@ export class PatchbayHostMcpServer {
         return this.handleListSessions(callingSessionId, args)
       case 'get_session':
         return this.handleGetSession(callingSessionId, args)
+      case 'get_session_messages':
+        return this.handleGetSessionMessages(callingSessionId, args)
       case 'update_session':
         return this.handleUpdateSession(callingSessionId, args)
       case 'list_projects':
@@ -1076,6 +1135,38 @@ export class PatchbayHostMcpServer {
         recoverableError: runtime.recoverableError?.message ?? null
       },
       messages: stats
+    }
+  }
+
+  private async handleGetSessionMessages(
+    callingSessionId: string,
+    args: Record<string, unknown>
+  ): Promise<unknown> {
+    const targetId =
+      typeof args.sessionId === 'string' && args.sessionId.trim()
+        ? args.sessionId.trim()
+        : callingSessionId
+    const session = this.core.getSession(targetId)
+    if (!session || session.tags.includes(SIDE_CHAT_INTERNAL_TAG)) {
+      throw new Error(`Session not found: ${targetId}`)
+    }
+    const project = this.core.getProject(session.projectId)
+    const rawMessages = this.core.readSessionMessages
+      ? await this.core.readSessionMessages(session.id)
+      : []
+    const result = querySessionMessagesForMcp(rawMessages, {
+      offset: typeof args.offset === 'number' ? args.offset : undefined,
+      limit: typeof args.limit === 'number' ? args.limit : undefined,
+      query: typeof args.query === 'string' ? args.query : undefined,
+      includeToolSummaries: args.includeToolSummaries === true,
+      maxCharsPerMessage:
+        typeof args.maxCharsPerMessage === 'number' ? args.maxCharsPerMessage : undefined
+    })
+    return {
+      ok: true,
+      session: formatSessionSummary(session, project?.name),
+      hasActiveTurn: this.core.hasActiveTurn(session.id),
+      ...result
     }
   }
 

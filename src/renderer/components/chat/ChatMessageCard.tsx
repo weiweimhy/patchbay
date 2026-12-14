@@ -21,6 +21,7 @@ import {
   CornerUpLeft,
   FileText,
   Loader2,
+  MessageSquare,
   Minimize2,
   RotateCcw,
   ThumbsDown,
@@ -197,6 +198,7 @@ export interface ChatMessageCardProps {
   visibleBackgroundTaskCallIds?: ReadonlySet<string>
   focusedToolCall?: { callId: string; nonce: number } | null
   onOpenAttachmentLightbox?: (items: MessageLightboxItem[], index: number) => void
+  onOpenReferencedSession?: (sessionId: string) => void
 }
 
 export const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
@@ -235,7 +237,8 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     onInspectBackgroundTask,
     visibleBackgroundTaskCallIds,
     focusedToolCall,
-    onOpenAttachmentLightbox
+    onOpenAttachmentLightbox,
+    onOpenReferencedSession
   }) => {
     const [copied, setCopied] = useState(false)
     const [checkpointOpen, setCheckpointOpen] = useState(
@@ -491,6 +494,34 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
             }${isExpanded ? ' is-expanded' : ''}`}
             onClick={isCollapsed ? handleCollapsedUserBubbleClick : undefined}
           >
+            {msg.referencedSessions && msg.referencedSessions.length > 0 && (
+              <div className="msg-user-session-refs" aria-label="引用的历史对话">
+                {msg.referencedSessions.map((ref) => {
+                  const engLabel = ref.engine === 'agy' ? 'AGY' : 'Codex'
+                  const tip = ref.projectName
+                    ? `点击跳转至引用对话：${ref.title}（${ref.projectName} · ${engLabel}）`
+                    : `点击跳转至引用对话：${ref.title}（${engLabel}）`
+                  return (
+                    <button
+                      key={ref.sessionId}
+                      type="button"
+                      className="msg-user-session-ref-chip"
+                      title={tip}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onOpenReferencedSession?.(ref.sessionId)
+                      }}
+                    >
+                      <MessageSquare size={11} />
+                      <span className="ellipsis">{ref.title}</span>
+                      <span className={`msg-user-session-ref-engine is-${ref.engine}`}>
+                        {engLabel}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
             {msg.attachments && msg.attachments.length > 0 && (
               <MessageAttachmentsGallery
                 sessionId={msg.sessionId}

@@ -106,7 +106,10 @@ export interface UseWorkbenchSyncResult {
     relPath: string,
     range?: { startLine?: number; endLine?: number }
   ) => void
-  handleOpenLocalPath: (absPath: string, opts?: { revealInFolder?: boolean }) => void
+  handleOpenLocalPath: (
+    absPath: string,
+    opts?: { revealInFolder?: boolean; literalPath?: boolean }
+  ) => void
   safeOpenExternalFilePreview: (projectId: string, rawHref: string) => Promise<void>
   safeOpenDiffTab: (
     projectId: string,
@@ -303,7 +306,7 @@ export function useWorkbenchSync({
   )
 
   const handleOpenLocalPath = useCallback(
-    (absPath: string, opts?: { revealInFolder?: boolean }) => {
+    (absPath: string, opts?: { revealInFolder?: boolean; literalPath?: boolean }) => {
       if (typeof transport.openLocalPath !== 'function') {
         pushToast({
           message: '当前环境不支持直接打开宿主机本地文件',
@@ -313,7 +316,7 @@ export function useWorkbenchSync({
         return
       }
       void transport
-        .openLocalPath(absPath, opts)
+        .openLocalPath(absPath, { ...opts, literalPath: opts?.literalPath ?? true })
         .then((res) => {
           if (res.mode === 'reveal') {
             pushToast({

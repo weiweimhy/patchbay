@@ -14,7 +14,7 @@ import {
   type IpcInvokePayload,
   type IpcInvokeResponse
 } from '@shared/ipc'
-import { parseExternalLocalFileHref } from '@core/files/FileTreeService'
+import { parseExternalLocalFileHref, parseLiteralLocalFilePath } from '@core/files/FileTreeService'
 import {
   getSessionMessagesAsync,
   listSessionDiffsAsync,
@@ -877,8 +877,10 @@ export function registerIpcBridge(
 
         if (method === 'openLocalPath') {
           const rawTarget = String(args[0] ?? '')
-          const opts = (args[1] ?? {}) as { revealInFolder?: boolean }
-          const parsed = parseExternalLocalFileHref(rawTarget)
+          const opts = (args[1] ?? {}) as { revealInFolder?: boolean; literalPath?: boolean }
+          const parsed = opts.literalPath
+            ? parseLiteralLocalFilePath(rawTarget)
+            : parseExternalLocalFileHref(rawTarget)
           if (!parsed) {
             return { ok: false, error: `无效的本地路径：${rawTarget}` }
           }

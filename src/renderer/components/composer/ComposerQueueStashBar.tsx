@@ -227,9 +227,14 @@ export const ComposerQueueBar: React.FC<ComposerQueueBarProps> = ({
             const isModelEditing = modelEditingQueueItemId === item.id
             const isInterrupting = interruptingQueueItemId === item.id
             const attCount = item.attachments?.length ?? 0
+            const refSessionCount = item.referencedSessions?.length ?? 0
             const lostImgCount = attCount === 0 ? (item.lostImageCount ?? 0) : 0
             const attTitle =
               attCount > 0 ? item.attachments!.map((a) => a.fileName).join('、') : undefined
+            const refSessionTitle =
+              refSessionCount > 0
+                ? item.referencedSessions!.map((r) => r.title).join('、')
+                : undefined
             const lostImgTitle =
               lostImgCount > 0
                 ? `刷新前曾附带 ${lostImgCount} 张图片（${(item.lostImageNames ?? []).join('、') || '内存图片'}），刷新后已失活`
@@ -310,7 +315,7 @@ export const ComposerQueueBar: React.FC<ComposerQueueBarProps> = ({
                     <>
                       <div
                         className="composer-queue-item-body"
-                        title={item.text || attTitle || lostImgTitle || ''}
+                        title={item.text || refSessionTitle || attTitle || lostImgTitle || ''}
                         onDoubleClick={() => startEditingQueueItem(item)}
                       >
                         {item.isSlashCommand && (
@@ -323,11 +328,13 @@ export const ComposerQueueBar: React.FC<ComposerQueueBarProps> = ({
                         )}
                         <span className="composer-queue-item-text">
                           {item.text ||
-                            (attCount > 0
-                              ? '（仅图片附件）'
-                              : lostImgCount > 0
-                                ? '（原图片附件刷新后已失活）'
-                                : '（文件路径引用）')}
+                            (refSessionCount > 0 && attCount === 0
+                              ? '（引用历史对话）'
+                              : attCount > 0
+                                ? '（仅图片附件）'
+                                : lostImgCount > 0
+                                  ? '（原图片附件刷新后已失活）'
+                                  : '（文件路径引用）')}
                         </span>
                         {!item.isSlashCommand && queueOverrideSummary && (
                           <span
@@ -336,6 +343,14 @@ export const ComposerQueueBar: React.FC<ComposerQueueBarProps> = ({
                           >
                             <Sparkles size={9} />
                             <span>{queueOverrideSummary}</span>
+                          </span>
+                        )}
+                        {refSessionCount > 0 && (
+                          <span
+                            className="composer-queue-att-badge"
+                            title={`引用对话：${refSessionTitle}`}
+                          >
+                            <span>@{refSessionCount} 对话</span>
                           </span>
                         )}
                         {attCount > 0 && (

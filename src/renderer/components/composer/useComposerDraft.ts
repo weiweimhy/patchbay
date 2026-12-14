@@ -63,6 +63,7 @@ export interface UseComposerDraftParams {
   attachments: StagedAttachment[]
   stagingCount: number
   quotes: ChatQuoteItem[]
+  referencedSessionsCount?: number
   onStageFiles: (files: File[]) => void
   isSending: boolean
   isCompacting: boolean
@@ -93,6 +94,7 @@ export function useComposerDraft(params: UseComposerDraftParams) {
     attachments,
     stagingCount,
     quotes,
+    referencedSessionsCount = 0,
     onStageFiles,
     isSending,
     isCompacting,
@@ -445,7 +447,8 @@ export function useComposerDraft(params: UseComposerDraftParams) {
       ? 'steer'
       : 'enqueue'
 
-  const hasQueueableContent = Boolean(value.trim()) || attachments.length > 0 || quotes.length > 0
+  const hasQueueableContent =
+    Boolean(value.trim()) || attachments.length > 0 || quotes.length > 0 || referencedSessionsCount > 0
   const hasStashableContent = Boolean(value.trim()) || attachments.length > 0
 
   const canSteer =
@@ -507,7 +510,11 @@ export function useComposerDraft(params: UseComposerDraftParams) {
         return
       }
 
-      const hasQueueContent = Boolean(value.trim()) || attachments.length > 0 || quotes.length > 0
+      const hasQueueContent =
+        Boolean(value.trim()) ||
+        attachments.length > 0 ||
+        quotes.length > 0 ||
+        referencedSessionsCount > 0
       const preferSteerWhileRunning = effectiveRunningMode === 'steer' && canUseSteerAction
 
       // Alt+Enter explicitly triggers the opposite running mode when both are available (or the sole available one)
@@ -712,6 +719,7 @@ export function useComposerDraft(params: UseComposerDraftParams) {
       value,
       attachments.length,
       quotes.length,
+      referencedSessionsCount,
       effectiveRunningMode,
       canUseSteerAction,
       isSending,

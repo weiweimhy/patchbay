@@ -733,8 +733,11 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
       <div
         className="workbench-subbar"
         onContextMenu={(e) => {
-          if (isExternalFile) return
-          onOpenFileMenu(e, file.relPath, { line: resolveIdeTargetLine() })
+          onOpenFileMenu(e, file.relPath, {
+            line: resolveIdeTargetLine(),
+            isExternal: isExternalFile,
+            absPath: file.absPath
+          })
         }}
       >
         <span className="ellipsis" style={{ fontFamily: 'var(--mono)', fontSize: 12 }} title={displayPath}>
@@ -980,7 +983,36 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
       )}
 
       {isShowingCsvTable && csvData && (
-        <div className="preview-csv-root">
+        <div
+          className="preview-csv-root"
+          onContextMenu={(e) => {
+            const selectedText = window.getSelection?.()?.toString() ?? ''
+            onOpenFileMenu(e, file.relPath, {
+              line: 1,
+              isExternal: isExternalFile,
+              absPath: file.absPath,
+              extraItems: selectedText
+                ? [
+                    {
+                      id: 'preview-copy-selection',
+                      label: '复制选中文本',
+                      onSelect: () => {
+                        void copyToClipboard(selectedText).then((ok) => {
+                          if (!ok) {
+                            pushToast({
+                              message: '复制选中文本失败',
+                              tone: 'error',
+                              durationMs: 2200
+                            })
+                          }
+                        })
+                      }
+                    }
+                  ]
+                : undefined
+            })
+          }}
+        >
           {csvData.truncated && (
             <div className="preview-csv-pagination-bar" role="status">
               <span className="preview-csv-pagination-info">
@@ -1073,6 +1105,33 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
         <div
           className="preview-markdown-scroll scroll-area"
           onClick={(e) => void handlePreviewMarkdownClick(e)}
+          onContextMenu={(e) => {
+            const selectedText = window.getSelection?.()?.toString() ?? ''
+            onOpenFileMenu(e, file.relPath, {
+              line: resolveIdeTargetLine(),
+              isExternal: isExternalFile,
+              absPath: file.absPath,
+              extraItems: selectedText
+                ? [
+                    {
+                      id: 'preview-copy-selection',
+                      label: '复制选中文本',
+                      onSelect: () => {
+                        void copyToClipboard(selectedText).then((ok) => {
+                          if (!ok) {
+                            pushToast({
+                              message: '复制选中文本失败',
+                              tone: 'error',
+                              durationMs: 2200
+                            })
+                          }
+                        })
+                      }
+                    }
+                  ]
+                : undefined
+            })
+          }}
         >
           <div
             ref={mdBodyRef}
@@ -1088,6 +1147,13 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
           absPath={file.absPath}
           imagePreview={file.imagePreview}
           onOpenLocalPath={onOpenLocalPath}
+          onContextMenu={(e) => {
+            onOpenFileMenu(e, file.relPath, {
+              line: resolveIdeTargetLine(),
+              isExternal: isExternalFile,
+              absPath: file.absPath
+            })
+          }}
           extraFallbackActions={
             <button type="button" className="primary" onClick={() => setSvgViewMode('source')}>
               <Code2 size={13} />
@@ -1110,7 +1176,11 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
               lineNo = editorView.state.doc.lineAt(pos).number
             }
           }
-          onOpenFileMenuRef.current(e, file.relPath, { line: lineNo })
+          onOpenFileMenuRef.current(e, file.relPath, {
+            line: lineNo,
+            isExternal: isExternalFile,
+            absPath: file.absPath
+          })
         }}
       />
     </div>

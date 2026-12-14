@@ -7,6 +7,8 @@ export type OpenFileMenuFn = (
   opts?: {
     line?: number
     isDirectory?: boolean
+    isExternal?: boolean
+    absPath?: string
     extraItems?: Parameters<ReturnType<typeof useContextMenuStore.getState>['openMenu']>[0]['items']
   }
 ) => void

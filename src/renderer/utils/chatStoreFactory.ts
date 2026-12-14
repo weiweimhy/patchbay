@@ -13,6 +13,7 @@ import type {
   ChatMessage,
   ChatMessageFeedback,
   ChatQuestionItem,
+  ChatSessionReference,
   ChatStepItem,
   ChatToolCallItem,
   PendingApproval,
@@ -246,6 +247,9 @@ export interface ChatState {
     serviceTier?: string | null
     reasoningSummary?: ReasoningSummaryLevel | null
     attachments?: StagedAttachment[]
+    referencedSessionIds?: string[]
+    /** Optional UI snapshot for immediate optimistic rendering (not sent over transport). */
+    referencedSessions?: ChatSessionReference[]
     rewindFromMessageId?: string
     retryMessageId?: string
   }): Promise<boolean>
@@ -1565,6 +1569,9 @@ export function createChatStore(deps: ChatStoreDeps) {
         role: 'user',
         content: input.text,
         attachments: input.attachments,
+        ...(input.referencedSessions && input.referencedSessions.length > 0
+          ? { referencedSessions: input.referencedSessions }
+          : {}),
         createdAt: Date.now()
       }
       const sentAt = Date.now()
@@ -1648,12 +1655,13 @@ export function createChatStore(deps: ChatStoreDeps) {
       const request = generation
       const loadSeqBeforeSend = loadSeqBySession.get(input.sessionId) ?? 0
       try {
+        const { referencedSessions: _optimisticRefs, ...transportInput } = input
         await transport.sendPrompt(
           rewindFromMessageId
-            ? { ...input, rewindFromMessageId, retryMessageId: undefined }
+            ? { ...transportInput, rewindFromMessageId, retryMessageId: undefined }
             : retryMessageId
-              ? { ...input, retryMessageId }
-              : input
+              ? { ...transportInput, retryMessageId }
+              : transportInput
         )
       } catch (err) {
         if (generation !== request) return false

@@ -364,6 +364,17 @@ export class RemotePolicyGuard {
           return deny('L1')
         }
         if (
+          method === 'sendPrompt' &&
+          input.referencedSessionIds !== undefined &&
+          (!Array.isArray(input.referencedSessionIds) ||
+            input.referencedSessionIds.length > 6 ||
+            input.referencedSessionIds.some(
+              (id) => typeof id !== 'string' || !id.trim() || id.length > 128
+            ))
+        ) {
+          return deny('L1')
+        }
+        if (
           method === 'forkSessionFromMessage' &&
           (typeof input.sourceSessionId !== 'string' ||
             typeof input.upToMessageId !== 'string' ||

@@ -26,6 +26,7 @@ export interface DiffFallbackSurfaceProps {
   hasExternalIdeHandler: boolean
   onOpenInExternalIde: (line?: number) => void
   onRefresh?: () => void
+  onContextMenu?: (e: React.MouseEvent) => void
 }
 
 export const DiffFallbackSurface: React.FC<DiffFallbackSurfaceProps> = ({
@@ -49,11 +50,16 @@ export const DiffFallbackSurface: React.FC<DiffFallbackSurfaceProps> = ({
   externalIdeDisabledReason,
   hasExternalIdeHandler,
   onOpenInExternalIde,
-  onRefresh
+  onRefresh,
+  onContextMenu
 }) => {
   if (showVisualImageDiff && view.imageDiff) {
     return (
-      <div className="diff-image-compare" data-testid="diff-image-compare">
+      <div
+        className="diff-image-compare"
+        data-testid="diff-image-compare"
+        onContextMenu={onContextMenu}
+      >
         <div className="diff-image-compare-bar">
           <div className="diff-image-compare-meta">
             <ImageIcon size={13} />
@@ -229,7 +235,7 @@ export const DiffFallbackSurface: React.FC<DiffFallbackSurfaceProps> = ({
 
   if (isBinary) {
     return (
-      <div className="diff-omitted-wrap">
+      <div className="diff-omitted-wrap" onContextMenu={onContextMenu}>
         <div className="diff-omitted-card">
           <div className="diff-omitted-icon">
             <FileWarning size={26} />
@@ -281,7 +287,7 @@ export const DiffFallbackSurface: React.FC<DiffFallbackSurfaceProps> = ({
 
   if (isContentOmitted) {
     return (
-      <div className="diff-omitted-wrap">
+      <div className="diff-omitted-wrap" onContextMenu={onContextMenu}>
         <div className="diff-omitted-card">
           <div className="diff-omitted-icon">
             <FileWarning size={26} />

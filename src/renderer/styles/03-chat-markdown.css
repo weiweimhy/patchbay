@@ -312,6 +312,59 @@
   border-color: var(--border-strong);
 }
 
+.msg-user-session-refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.msg-user-session-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--purple) 30%, transparent);
+  background: color-mix(in srgb, var(--purple) 10%, transparent);
+  color: var(--text-1);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.msg-user-session-ref-chip svg {
+  color: var(--purple);
+  flex-shrink: 0;
+}
+
+.msg-user-session-ref-chip:hover {
+  border-color: var(--purple);
+  background: color-mix(in srgb, var(--purple) 18%, transparent);
+  color: var(--text-0);
+}
+
+.msg-user-session-ref-engine {
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 14px;
+  padding: 0 4px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.msg-user-session-ref-engine.is-agy {
+  background: var(--tone-info-bg);
+  color: var(--tone-info-text);
+}
+
+.msg-user-session-ref-engine.is-codex {
+  background: var(--tone-success-bg);
+  color: var(--tone-success-text);
+}
+
 .msg-user-content {
   position: relative;
 }

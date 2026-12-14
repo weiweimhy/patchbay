@@ -11,6 +11,7 @@ import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type {
   ChatMessage,
   ChatMessageFeedback,
+  ChatSessionReference,
   PatchbaySettings,
   PinnedSkillBinding,
   Project,
@@ -117,6 +118,7 @@ export interface EditResendSessionState {
   snapshotDraft: string
   snapshotAttachments: StagedAttachment[]
   snapshotPreviewUrls: Record<string, string>
+  snapshotReferencedSessions: ChatSessionReference[]
   optimisticFallback?: EditResendOptimisticFallback
 }
 
@@ -254,6 +256,13 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
   const quotesBySessionRef = useRef<Record<string, ChatQuoteItem[]>>({})
   quotesBySessionRef.current = quotesBySession
 
+  // Per-session @referenced conversations (bound to real sessionIds)
+  const [referencedSessionsBySession, setReferencedSessionsBySession] = useState<
+    Record<string, ChatSessionReference[]>
+  >({})
+  const referencedSessionsBySessionRef = useRef<Record<string, ChatSessionReference[]>>({})
+  referencedSessionsBySessionRef.current = referencedSessionsBySession
+
   const isPointerSelectingRef = useRef(false)
   const selectionCopyTimerRef = useRef<number | null>(null)
   const [selectionCopied, setSelectionCopied] = useState(false)
@@ -271,6 +280,76 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
   const activeQuotes = useMemo(
     () => (activeSessionId ? quotesBySession[activeSessionId] ?? [] : []),
     [activeSessionId, quotesBySession]
+  )
+
+  const activeReferencedSessions = useMemo(
+    () => (activeSessionId ? referencedSessionsBySession[activeSessionId] ?? [] : []),
+    [activeSessionId, referencedSessionsBySession]
+  )
+
+  const handleAddReferencedSession = useCallback(
+    (ref: ChatSessionReference): boolean => {
+      if (!activeSessionId || ref.sessionId === activeSessionId) return false
+      const current = referencedSessionsBySessionRef.current[activeSessionId] ?? []
+      if (current.some((item) => item.sessionId === ref.sessionId)) {
+        bumpFocusSignal()
+        return true
+      }
+      if (current.length >= 6) {
+        pushToast({
+          id: 'session-ref-limit',
+          tone: 'warn',
+          message: '单条消息最多同时引用 6 个历史对话',
+          durationMs: 2400
+        })
+        bumpFocusSignal()
+        return false
+      }
+      const nextList = [...current, ref]
+      referencedSessionsBySessionRef.current = {
+        ...referencedSessionsBySessionRef.current,
+        [activeSessionId]: nextList
+      }
+      setReferencedSessionsBySession((prev) => {
+        const cur = prev[activeSessionId] ?? []
+        if (cur.some((item) => item.sessionId === ref.sessionId) || cur.length >= 6) return prev
+        return { ...prev, [activeSessionId]: [...cur, ref] }
+      })
+      bumpFocusSignal()
+      return true
+    },
+    [activeSessionId, bumpFocusSignal]
+  )
+
+  const handleRemoveReferencedSession = useCallback(
+    (targetSessionId: string) => {
+      if (!activeSessionId) return
+      setReferencedSessionsBySession((prev) => {
+        const cur = prev[activeSessionId]
+        if (!cur) return prev
+        const next = cur.filter((item) => item.sessionId !== targetSessionId)
+        if (next.length === cur.length) return prev
+        return { ...prev, [activeSessionId]: next }
+      })
+    },
+    [activeSessionId]
+  )
+
+  const handleOpenReferencedSession = useCallback(
+    (targetSessionId: string) => {
+      const target = useWorkspaceStore.getState().sessions.find((s) => s.id === targetSessionId)
+      if (!target) {
+        pushToast({
+          id: `session-ref-missing-${targetSessionId}`,
+          tone: 'warn',
+          message: '被引用的历史对话已被删除或不可访问',
+          durationMs: 2600
+        })
+        return
+      }
+      void selectSession(targetSessionId)
+    },
+    [selectSession]
   )
 
   const handleAddQuoteToMainChat = useCallback(
@@ -697,7 +776,14 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
       sendQueuedPrompt: async (sid, item: QueuedPromptItem) => {
         const session = useWorkspaceStore.getState().sessions.find((s) => s.id === sid)
         if (!session) return false
-        const textToSend = item.text.trim() || (item.attachments?.length ? '请查看附带的图片' : '')
+        const queuedRefs = item.referencedSessions?.length ? item.referencedSessions : undefined
+        const textToSend =
+          item.text.trim() ||
+          (queuedRefs && !item.attachments?.length
+            ? '请结合引用的历史对话上下文协助处理'
+            : item.attachments?.length
+              ? '请查看附带的图片'
+              : '')
         if (!textToSend) return false
         if (sid === activeSessionIdRef.current) {
           isNearBottomRef.current = true
@@ -709,7 +795,9 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
           mode: session.mode,
           model: item.model ?? session.model,
           ...(item.thoughtLevel ? { thoughtLevel: item.thoughtLevel } : {}),
-          attachments: item.attachments && item.attachments.length > 0 ? item.attachments : undefined
+          attachments: item.attachments && item.attachments.length > 0 ? item.attachments : undefined,
+          referencedSessionIds: queuedRefs ? queuedRefs.map((ref) => ref.sessionId) : undefined,
+          referencedSessions: queuedRefs
         })
       },
       abortTurn: (sid) => useChatStore.getState().abortTurn(sid),
@@ -1004,6 +1092,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
       attachmentsOverride?: StagedAttachment[]
       previewUrlsOverride?: Record<string, string>
       quotesOverride?: ChatQuoteItem[]
+      referencedSessionsOverride?: ChatSessionReference[]
       collaborationModeOverride?: ReturnType<typeof resolveCollaborationMode>
       allowDuringCompactAndSend?: boolean
     }
@@ -1015,6 +1104,9 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     const sessionQuotes =
       opts?.quotesOverride ??
       (targetSession ? quotesBySessionRef.current[targetSession.id] ?? [] : [])
+    const sessionRefs =
+      opts?.referencedSessionsOverride ??
+      (targetSession ? referencedSessionsBySessionRef.current[targetSession.id] ?? [] : [])
     const targetIsSending = targetSession
       ? Boolean(useChatStore.getState().sendingBySession[targetSession.id])
       : isSending
@@ -1024,7 +1116,10 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     if (
       !targetSession ||
       (!opts?.allowDuringCompactAndSend && compactAndSendingRef.current) ||
-      (!rawDraft.trim() && targetAttachments.length === 0 && sessionQuotes.length === 0) ||
+      (!rawDraft.trim() &&
+        targetAttachments.length === 0 &&
+        sessionQuotes.length === 0 &&
+        sessionRefs.length === 0) ||
       targetIsSending ||
       targetStagingCount > 0
     ) {
@@ -1033,6 +1128,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     const sessionId = targetSession.id
     const submittedRaw = rawDraft
     const submittedQuotes = [...sessionQuotes]
+    const submittedRefs = [...sessionRefs]
     const prevCollabMode =
       opts?.collaborationModeOverride ??
       resolveCollaborationMode(targetSession.engine, collaborationModeBySession[sessionId])
@@ -1065,7 +1161,10 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     const baseText =
       submittedQuotes.length > 0
         ? composePromptWithQuotes(submittedQuotes, submittedRaw)
-        : submittedRaw.trim() || '请查看附带的图片'
+        : submittedRaw.trim() ||
+          (submittedRefs.length > 0 && targetAttachments.length === 0
+            ? '请结合引用的历史对话上下文协助处理'
+            : '请查看附带的图片')
     const collabApplied = applyCollaborationModeToPrompt(baseText, prevCollabMode)
     const text = applyPinnedSkillToPrompt(collabApplied, {
       engine: targetSession.engine,
@@ -1098,6 +1197,14 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
         return next
       })
     }
+    if (submittedRefs.length > 0) {
+      setReferencedSessionsBySession((prev) => {
+        if (!prev[sessionId]?.length) return prev
+        const next = { ...prev }
+        delete next[sessionId]
+        return next
+      })
+    }
     setAttachments((prev) => prev.filter((a) => !submittedIds.has(a.id)), sessionId)
     if (prevEditResend) {
       setEditResendBySession((prev) => {
@@ -1117,6 +1224,9 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
       mode: targetSession.mode,
       model: targetSession.model,
       attachments: currentAttachments.length > 0 ? currentAttachments : undefined,
+      referencedSessionIds:
+        submittedRefs.length > 0 ? submittedRefs.map((ref) => ref.sessionId) : undefined,
+      referencedSessions: submittedRefs.length > 0 ? submittedRefs : undefined,
       rewindFromMessageId
     })
     if (!ok) {
@@ -1126,6 +1236,14 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
           ...prev,
           [sessionId]: [...submittedQuotes, ...(prev[sessionId] ?? [])]
         }))
+      }
+      if (submittedRefs.length > 0) {
+        setReferencedSessionsBySession((prev) => {
+          const existing = prev[sessionId] ?? []
+          const seen = new Set(existing.map((r) => r.sessionId))
+          const merged = [...submittedRefs.filter((r) => !seen.has(r.sessionId)), ...existing]
+          return { ...prev, [sessionId]: merged.slice(0, 6) }
+        })
       }
       if (prevEditResend) {
         setEditResendBySession((prev) => ({ ...prev, [sessionId]: prevEditResend }))
@@ -1250,10 +1368,12 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     const sessionId = activeSession.id
     if (editResendBySessionRef.current[sessionId]) return
     const currentQuotes = quotesBySessionRef.current[sessionId] ?? []
+    const currentRefs = referencedSessionsBySessionRef.current[sessionId] ?? []
     if (
       !promptTextRef.current.trim() &&
       attachmentsRef.current.length === 0 &&
-      currentQuotes.length === 0
+      currentQuotes.length === 0 &&
+      currentRefs.length === 0
     ) {
       return
     }
@@ -1266,6 +1386,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
       if (url) capturedPreviewUrls[att.id] = url
     }
     const capturedQuotes = [...currentQuotes]
+    const capturedRefs = [...currentRefs]
     const capturedCollabMode = activeCollaborationMode
 
     compactAndSendingRef.current = true
@@ -1287,6 +1408,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
             attachmentsOverride: capturedAttachments,
             previewUrlsOverride: capturedPreviewUrls,
             quotesOverride: capturedQuotes,
+            referencedSessionsOverride: capturedRefs,
             collaborationModeOverride: capturedCollabMode,
             allowDuringCompactAndSend: true
           })
@@ -1330,8 +1452,16 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     const submittedRaw = promptText
     const rawTrimmed = submittedRaw.trim()
     const submittedQuotes = [...(quotesBySessionRef.current[sessionId] ?? [])]
+    const submittedRefs = [...(referencedSessionsBySessionRef.current[sessionId] ?? [])]
     const currentAttachments = [...attachments]
-    if (!rawTrimmed && currentAttachments.length === 0 && submittedQuotes.length === 0) return
+    if (
+      !rawTrimmed &&
+      currentAttachments.length === 0 &&
+      submittedQuotes.length === 0 &&
+      submittedRefs.length === 0
+    ) {
+      return
+    }
     if (parseBtwCommand(submittedRaw)) {
       handleBtwSubmit({
         sessionOverride: activeSession,
@@ -1354,7 +1484,9 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
             permissionMode: activeSession.mode
           }
         )
-      : '请查看附带的图片'
+      : submittedRefs.length > 0 && currentAttachments.length === 0
+        ? '请结合引用的历史对话上下文协助处理'
+        : '请查看附带的图片'
     const submittedIds = new Set(currentAttachments.map((a) => a.id))
     const previewSnapshot: Record<string, string> = {}
     for (const att of currentAttachments) {
@@ -1376,6 +1508,14 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
           return next
         })
       }
+      if (submittedRefs.length > 0) {
+        setReferencedSessionsBySession((prev) => {
+          if (!prev[sessionId]?.length) return prev
+          const next = { ...prev }
+          delete next[sessionId]
+          return next
+        })
+      }
       if (activeCollaborationMode.id !== SINGLE_AGENT_MODE.id) {
         setCollaborationModeBySession((prev) => ({ ...prev, [sessionId]: SINGLE_AGENT_MODE.id }))
       }
@@ -1384,18 +1524,23 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
       }
     }
 
-    if (isCompacting) {
+    if (isCompacting || submittedRefs.length > 0) {
       const { item } = useFollowUpQueueStore.getState().enqueue(sessionId, {
         text,
-        attachments: currentAttachments.length > 0 ? currentAttachments : undefined
+        attachments: currentAttachments.length > 0 ? currentAttachments : undefined,
+        referencedSessions: submittedRefs.length > 0 ? submittedRefs : undefined
       })
       if (item) {
         clearComposerDraft()
       }
       pushToast({
-        id: `turn-steer-compacting-${sessionId}`,
+        id: isCompacting
+          ? `turn-steer-compacting-${sessionId}`
+          : `turn-steer-session-refs-queued-${sessionId}`,
         tone: 'info',
-        message: COMPACTING_STEER_QUEUE_TOAST,
+        message: isCompacting
+          ? COMPACTING_STEER_QUEUE_TOAST
+          : '包含引用对话的追问已加入待发队列，当前轮完成后将完整注入上下文发送',
         durationMs: 3000
       })
       return
@@ -1542,18 +1687,68 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
         })
         return
       }
+      const existingItem = (useFollowUpQueueStore.getState().itemsBySession[sessionId] ?? []).find(
+        (item) => item.id === itemId
+      )
+      if (!existingItem) return
+      const existingRefs = existingItem.referencedSessions?.length
+        ? existingItem.referencedSessions
+        : undefined
+      if (existingRefs) {
+        const latestChatState = useChatStore.getState()
+        if (
+          latestChatState.sendingBySession[sessionId] ||
+          latestChatState.compactingBySession[sessionId]
+        ) {
+          pushToast({
+            id: `queue-steer-session-refs-${sessionId}`,
+            tone: 'info',
+            message: '该排队消息包含引用对话上下文，暂不支持运行中补充，将在当前轮完成后自动发送',
+            durationMs: 3000
+          })
+          return
+        }
+      }
       const removed = useFollowUpQueueStore.getState().removeItem(sessionId, itemId)
       if (!removed) return
+      const removedRefs = removed.referencedSessions?.length ? removed.referencedSessions : undefined
+      const fallbackText =
+        removed.text ||
+        (removedRefs && !removed.attachments?.length
+          ? '请结合引用的历史对话上下文协助处理'
+          : '请查看附带的图片')
+      if (removedRefs) {
+        setSteeringQueueItemId(itemId)
+        try {
+          drainControllerRef.current?.markSessionRunning(sessionId)
+          const ok = await sendPrompt({
+            sessionId,
+            text: fallbackText,
+            mode: activeSession.mode,
+            model: removed.model ?? activeSession.model,
+            ...(removed.thoughtLevel ? { thoughtLevel: removed.thoughtLevel } : {}),
+            attachments: removed.attachments,
+            referencedSessionIds: removedRefs.map((ref) => ref.sessionId),
+            referencedSessions: removedRefs
+          })
+          if (!ok) {
+            useFollowUpQueueStore.getState().prependItem(sessionId, removed)
+          }
+        } finally {
+          setSteeringQueueItemId((cur) => (cur === itemId ? null : cur))
+        }
+        return
+      }
       setSteeringQueueItemId(itemId)
       try {
         const res = await steerTurn({
           sessionId,
-          text: removed.text || '请查看附带的图片',
+          text: fallbackText,
           attachments: removed.attachments
         })
         if (res.accepted) {
           isNearBottomRef.current = true
-          pushHistory(removed.text || '请查看附带的图片', sessionId)
+          pushHistory(fallbackText, sessionId)
           pushToast({
             id: `queue-steer-${sessionId}`,
             tone: 'success',
@@ -1580,7 +1775,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
           drainControllerRef.current?.markSessionRunning(sessionId)
           const ok = await sendPrompt({
             sessionId,
-            text: removed.text || '请查看附带的图片',
+            text: fallbackText,
             mode: activeSession.mode,
             model: removed.model ?? activeSession.model,
             ...(removed.thoughtLevel ? { thoughtLevel: removed.thoughtLevel } : {}),
@@ -1634,8 +1829,16 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     const submittedRaw = promptText
     const rawTrimmed = submittedRaw.trim()
     const submittedQuotes = [...(quotesBySessionRef.current[sessionId] ?? [])]
+    const submittedRefs = [...(referencedSessionsBySessionRef.current[sessionId] ?? [])]
     const currentAttachments = [...attachments]
-    if (!rawTrimmed && currentAttachments.length === 0 && submittedQuotes.length === 0) return
+    if (
+      !rawTrimmed &&
+      currentAttachments.length === 0 &&
+      submittedQuotes.length === 0 &&
+      submittedRefs.length === 0
+    ) {
+      return
+    }
     if (parseBtwCommand(submittedRaw)) {
       handleBtwSubmit({
         sessionOverride: activeSession,
@@ -1661,13 +1864,22 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
 
     const { item, trimmedCount } = useFollowUpQueueStore.getState().enqueue(sessionId, {
       text,
-      attachments: currentAttachments.length > 0 ? currentAttachments : undefined
+      attachments: currentAttachments.length > 0 ? currentAttachments : undefined,
+      referencedSessions: submittedRefs.length > 0 ? submittedRefs : undefined
     })
     if (!item) return
 
     setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
     if (submittedQuotes.length > 0) {
       setQuotesBySession((prev) => {
+        if (!prev[sessionId]?.length) return prev
+        const next = { ...prev }
+        delete next[sessionId]
+        return next
+      })
+    }
+    if (submittedRefs.length > 0) {
+      setReferencedSessionsBySession((prev) => {
         if (!prev[sessionId]?.length) return prev
         const next = { ...prev }
         delete next[sessionId]
@@ -2224,6 +2436,19 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
       existing.snapshotAttachments,
       existing.snapshotPreviewUrls
     )
+    if (existing.snapshotReferencedSessions.length > 0) {
+      setReferencedSessionsBySession((prev) => ({
+        ...prev,
+        [activeSessionId]: existing.snapshotReferencedSessions
+      }))
+    } else {
+      setReferencedSessionsBySession((prev) => {
+        if (!prev[activeSessionId]?.length) return prev
+        const next = { ...prev }
+        delete next[activeSessionId]
+        return next
+      })
+    }
     bumpFocusSignal()
   }, [activeSessionId, bumpFocusSignal, replaceAttachments, setPromptText])
 
@@ -2239,15 +2464,23 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
       void (async () => {
         const currentText = promptTextRef.current.trim()
         const currentAtts = attachmentsRef.current
+        const currentRefs = referencedSessionsBySessionRef.current[targetSessionId] ?? []
         const nextText = msg.content
         const nextAttPaths = (msg.attachments ?? []).map((a) => a.absPath)
         const currentAttPaths = currentAtts.map((a) => a.absPath)
         const attachmentsDiffer =
           currentAttPaths.length !== nextAttPaths.length ||
           currentAttPaths.some((p, i) => p !== nextAttPaths[i])
+        const nextRefIds = (msg.referencedSessions ?? [])
+          .filter((r) => r.sessionId !== targetSessionId)
+          .map((r) => r.sessionId)
+        const currentRefIds = currentRefs.map((r) => r.sessionId)
+        const refsDiffer =
+          currentRefIds.length !== nextRefIds.length ||
+          currentRefIds.some((id, i) => id !== nextRefIds[i])
         const hasDraftToProtect =
-          (currentText.length > 0 || currentAtts.length > 0) &&
-          (currentText !== nextText.trim() || attachmentsDiffer)
+          (currentText.length > 0 || currentAtts.length > 0 || currentRefs.length > 0) &&
+          (currentText !== nextText.trim() || attachmentsDiffer || refsDiffer)
         if (hasDraftToProtect) {
           const confirmed = await confirmAction({
             title: '替换当前草稿？',
@@ -2274,6 +2507,9 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
               }
               return map
             })()
+        const snapshotReferencedSessions = existingEdit
+          ? existingEdit.snapshotReferencedSessions
+          : [...currentRefs]
 
         const reusedAttachments = cloneReusedAttachments(msg.attachments)
         const initialPreviews: Record<string, string> = {}
@@ -2314,6 +2550,19 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
 
         setPromptText(nextText, targetSessionId)
         replaceAttachments(targetSessionId, keptAttachments, initialPreviews)
+        if (msg.referencedSessions && msg.referencedSessions.length > 0) {
+          setReferencedSessionsBySession((prev) => ({
+            ...prev,
+            [targetSessionId]: msg.referencedSessions!.filter((r) => r.sessionId !== targetSessionId)
+          }))
+        } else {
+          setReferencedSessionsBySession((prev) => {
+            if (!prev[targetSessionId]?.length) return prev
+            const next = { ...prev }
+            delete next[targetSessionId]
+            return next
+          })
+        }
         setEditResendBySession((prev) => ({
           ...prev,
           [targetSessionId]: {
@@ -2322,6 +2571,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
             snapshotDraft,
             snapshotAttachments,
             snapshotPreviewUrls,
+            snapshotReferencedSessions,
             optimisticFallback
           }
         }))
@@ -2479,6 +2729,25 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
       return changed ? next : prev
     }
     setQuotesBySession(omitRemoved)
+    setReferencedSessionsBySession((prev) => {
+      const removedSet = new Set(removedIds)
+      let changed = false
+      const next: Record<string, ChatSessionReference[]> = {}
+      for (const [k, list] of Object.entries(prev)) {
+        if (removedSet.has(k)) {
+          changed = true
+          continue
+        }
+        const filtered = list.filter((ref) => !removedSet.has(ref.sessionId))
+        if (filtered.length !== list.length) {
+          changed = true
+          if (filtered.length > 0) next[k] = filtered
+        } else {
+          next[k] = list
+        }
+      }
+      return changed ? next : prev
+    })
     setEditResendBySession(omitRemoved)
     setCollaborationModeBySession(omitRemoved)
     setPendingNextTurnModelBySession(omitRemoved)
@@ -2501,6 +2770,10 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     cleanupRemovedSessions,
     // Selection & quotes
     activeQuotes,
+    activeReferencedSessions,
+    handleAddReferencedSession,
+    handleRemoveReferencedSession,
+    handleOpenReferencedSession,
     selectionToolbar,
     selectionCopied,
     isPointerSelectingRef,

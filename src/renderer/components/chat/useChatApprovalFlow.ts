@@ -648,6 +648,9 @@ export function useChatApprovalFlow(params: UseChatApprovalFlowParams) {
       if (activeSessionIdRef.current === sessionId) {
         isNearBottomRef.current = true
       }
+      const retryRefs = retryTarget.referencedSessions?.length
+        ? retryTarget.referencedSessions
+        : undefined
       drainControllerRef.current?.markSessionRunning(sessionId)
       const ok = await sendPrompt({
         sessionId,
@@ -655,6 +658,8 @@ export function useChatApprovalFlow(params: UseChatApprovalFlowParams) {
         mode: latestSession.mode,
         model: latestSession.model,
         attachments: retryTarget.attachments?.length ? retryTarget.attachments : undefined,
+        referencedSessionIds: retryRefs ? retryRefs.map((ref) => ref.sessionId) : undefined,
+        referencedSessions: retryRefs,
         retryMessageId: trailingRetry?.replaceTrailingInPlace
           ? trailingRetry.userMessage.id
           : undefined
@@ -725,6 +730,9 @@ export function useChatApprovalFlow(params: UseChatApprovalFlowParams) {
         if (activeSessionIdRef.current === sessionId) {
           isNearBottomRef.current = true
         }
+        const retryRefs = targetMsg.referencedSessions?.length
+          ? targetMsg.referencedSessions
+          : undefined
         drainControllerRef.current?.markSessionRunning(sessionId)
         await sendPrompt({
           sessionId,
@@ -732,6 +740,8 @@ export function useChatApprovalFlow(params: UseChatApprovalFlowParams) {
           mode: latestSession.mode,
           model: latestSession.model,
           attachments: targetMsg.attachments?.length ? targetMsg.attachments : undefined,
+          referencedSessionIds: retryRefs ? retryRefs.map((ref) => ref.sessionId) : undefined,
+          referencedSessions: retryRefs,
           retryMessageId: replaceInPlace ? targetMsg.id : undefined
         })
       } catch (err) {
