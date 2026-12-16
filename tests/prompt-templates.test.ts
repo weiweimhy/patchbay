@@ -7,8 +7,16 @@ import { createPatchbayPaths } from '@core/paths'
 import {
   arePromptTemplatesEqual,
   buildPromptTemplatePreview,
+  buildPromptTemplatesExportFileName,
+  MAX_PROMPT_TEMPLATE_CONTENT_LENGTH,
+  MAX_PROMPT_TEMPLATE_DESC_LENGTH,
+  MAX_PROMPT_TEMPLATES,
   normalizePromptTemplateTrigger,
+  parsePromptTemplatesImportJson,
+  planPromptTemplatesImport,
+  PROMPT_TEMPLATES_EXPORT_SCHEMA,
   sanitizePromptTemplates,
+  serializePromptTemplatesExport,
   validatePromptTemplateInput,
   validatePromptTemplateTrigger,
   type PromptTemplate
@@ -449,5 +457,200 @@ describe('insertPromptTemplateAtSelection', () => {
       '主模板第一行\n主模板第二行\n附加透镜：Web/Electron。 输出约束：结论先行。'
     )
     expect(third.nextCaret).toBe(third.nextText.length)
+  })
+})
+
+describe('shared/promptTemplates import & export', () => {
+  const sampleList: PromptTemplate[] = [
+    {
+      id: 'pt_1',
+      trigger: 'push',
+      description: '提交推送',
+      content: '提交并推送当前变更',
+      updatedAt: 1700000001000
+    },
+    {
+      id: 'pt_2',
+      trigger: 'rvd',
+      description: 'Diff 守门',
+      content: DIFF_GUARD_CONTENT,
+      updatedAt: 1700000002000
+    }
+  ]
+
+  it('builds deterministic export filename and round-trips standard export JSON cleanly', () => {
+    const fixedDate = new Date(2026, 11, 16, 9, 5, 7)
+    expect(buildPromptTemplatesExportFileName(fixedDate)).toBe(
+      'patchbay-prompt-templates-20261216-090507.json'
+    )
+
+    const exportedJson = serializePromptTemplatesExport(sampleList, fixedDate)
+    const rawObj = JSON.parse(exportedJson) as Record<string, unknown>
+    expect(rawObj.schema).toBe(PROMPT_TEMPLATES_EXPORT_SCHEMA)
+    expect(rawObj.count).toBe(2)
+    // Export payload omits internal local ids to prevent cross-machine id collisions
+    expect((rawObj.templates as Array<Record<string, unknown>>)[0]).not.toHaveProperty('id')
+
+    const parsed = parsePromptTemplatesImportJson(`\uFEFF${exportedJson}`)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.sourceFormat).toBe('patchbay-export')
+    expect(parsed.skippedInvalidCount).toBe(0)
+    expect(parsed.skippedDuplicateInFileCount).toBe(0)
+    expect(parsed.templates).toEqual([
+      {
+        trigger: 'push',
+        description: '提交推送',
+        content: '提交并推送当前变更',
+        updatedAt: 1700000001000
+      },
+      {
+        trigger: 'rvd',
+        description: 'Diff 守门',
+        content: DIFF_GUARD_CONTENT,
+        updatedAt: 1700000002000
+      }
+    ])
+  })
+
+  it('supports settings.json object and raw array formats while reporting skipped items', () => {
+    const fromSettings = parsePromptTemplatesImportJson(
+      JSON.stringify({
+        defaultEngine: 'codex',
+        promptTemplates: [
+          { trigger: '/CR', description: ' 代码审查 ', content: '第一行\r\n第二行' },
+          { trigger: 'cr', description: '重复触发词', content: 'should skip dup' },
+          { trigger: 'bad trigger', description: '含空格', content: 'invalid' },
+          { trigger: 'empty', description: '空内容', content: '   ' },
+          null
+        ]
+      })
+    )
+    expect(fromSettings.ok).toBe(true)
+    if (!fromSettings.ok) return
+    expect(fromSettings.sourceFormat).toBe('settings-object')
+    expect(fromSettings.templates).toEqual([
+      {
+        trigger: 'cr',
+        description: '代码审查',
+        content: '第一行\n第二行',
+        updatedAt: 0
+      }
+    ])
+    expect(fromSettings.skippedDuplicateInFileCount).toBe(1)
+    expect(fromSettings.skippedInvalidCount).toBe(3)
+
+    const fromRawArray = parsePromptTemplatesImportJson(
+      JSON.stringify([{ trigger: 'fix', description: '修 Bug', content: '定位根因并修复' }])
+    )
+    expect(fromRawArray.ok).toBe(true)
+    if (!fromRawArray.ok) return
+    expect(fromRawArray.sourceFormat).toBe('raw-array')
+    expect(fromRawArray.templates).toHaveLength(1)
+  })
+
+  it('rejects empty, malformed, unrecognized, or all-invalid JSON payloads with clear errors', () => {
+    expect(parsePromptTemplatesImportJson('   ').ok).toBe(false)
+    expect(parsePromptTemplatesImportJson('{broken').ok).toBe(false)
+    expect(parsePromptTemplatesImportJson(JSON.stringify({ hello: 'world' })).ok).toBe(false)
+    expect(parsePromptTemplatesImportJson(JSON.stringify({ templates: [] })).ok).toBe(false)
+    expect(
+      parsePromptTemplatesImportJson(
+        JSON.stringify([{ trigger: 'has space', content: 'x' }, { trigger: 'ok', content: '   ' }])
+      ).ok
+    ).toBe(false)
+  })
+
+  it('plans merge-skip, merge-overwrite (preserving id & order), and replace modes accurately', () => {
+    const incoming = [
+      { trigger: 'rvd', description: 'Diff 守门 v2', content: '新版 Diff 审查提示词', updatedAt: 300 },
+      { trigger: 'hb', description: '封板交接', content: '生成交接文档', updatedAt: 400 }
+    ]
+    let seq = 0
+    const nextId = () => `new_${++seq}`
+
+    // 1. merge-skip: keeps existing /rvd untouched, appends /hb
+    const skipPlan = planPromptTemplatesImport(sampleList, incoming, 'merge-skip', {
+      now: 500,
+      createId: nextId
+    })
+    expect(skipPlan.addedCount).toBe(1)
+    expect(skipPlan.overwrittenCount).toBe(0)
+    expect(skipPlan.skippedConflictCount).toBe(1)
+    expect(skipPlan.conflictTriggers).toEqual(['rvd'])
+    expect(skipPlan.nextTemplates.map((t) => t.trigger)).toEqual(['push', 'rvd', 'hb'])
+    expect(skipPlan.nextTemplates[1]?.content).toBe(DIFF_GUARD_CONTENT)
+    expect(skipPlan.nextTemplates[2]?.id).toBe('new_1')
+
+    // 2. merge-overwrite: updates /rvd in-place preserving original id & position, appends /hb
+    const overwritePlan = planPromptTemplatesImport(sampleList, incoming, 'merge-overwrite', {
+      now: 500,
+      createId: nextId
+    })
+    expect(overwritePlan.addedCount).toBe(1)
+    expect(overwritePlan.overwrittenCount).toBe(1)
+    expect(overwritePlan.skippedConflictCount).toBe(0)
+    expect(overwritePlan.nextTemplates.map((t) => t.trigger)).toEqual(['push', 'rvd', 'hb'])
+    expect(overwritePlan.nextTemplates[1]).toEqual({
+      id: 'pt_2',
+      trigger: 'rvd',
+      description: 'Diff 守门 v2',
+      content: '新版 Diff 审查提示词',
+      updatedAt: 300
+    })
+
+    // 3. replace: replaces entire list
+    const replacePlan = planPromptTemplatesImport(sampleList, incoming, 'replace', {
+      now: 500,
+      createId: nextId
+    })
+    expect(replacePlan.removedCount).toBe(2)
+    expect(replacePlan.addedCount).toBe(2)
+    expect(replacePlan.nextTemplates.map((t) => t.trigger)).toEqual(['rvd', 'hb'])
+  })
+
+  it('enforces MAX_PROMPT_TEMPLATES cap during merge and exposes import/export in settings search', () => {
+    const existing: PromptTemplate[] = Array.from({ length: MAX_PROMPT_TEMPLATES - 1 }, (_, i) => ({
+      id: `pt_${i}`,
+      trigger: `t${i}`,
+      description: '',
+      content: `正文 ${i}`,
+      updatedAt: i
+    }))
+    const incoming = [
+      { trigger: 'extra1', description: '', content: '新模板 1', updatedAt: 1 },
+      { trigger: 'extra2', description: '', content: '新模板 2', updatedAt: 2 }
+    ]
+    const plan = planPromptTemplatesImport(existing, incoming, 'merge-skip')
+    expect(plan.nextTemplates).toHaveLength(MAX_PROMPT_TEMPLATES)
+    expect(plan.addedCount).toBe(1)
+    expect(plan.truncatedCount).toBe(1)
+
+    expect(searchSettingsCatalog('提示词 导入').some((e) => e.tab === 'prompts')).toBe(true)
+    expect(searchSettingsCatalog('提示词 导出').some((e) => e.tab === 'prompts')).toBe(true)
+  })
+
+  it('rejects whitespace-prefix content that becomes blank after truncation and reports truncated fields', () => {
+    const leadingSpacesOnly = `${' '.repeat(MAX_PROMPT_TEMPLATE_CONTENT_LENGTH)}trailing`
+    expect(sanitizePromptTemplates([{ trigger: 'blank', content: leadingSpacesOnly }])).toEqual([])
+
+    const parsed = parsePromptTemplatesImportJson(
+      JSON.stringify([
+        { trigger: 'blank', content: leadingSpacesOnly },
+        {
+          trigger: 'long',
+          description: 'd'.repeat(MAX_PROMPT_TEMPLATE_DESC_LENGTH + 10),
+          content: 'x'.repeat(MAX_PROMPT_TEMPLATE_CONTENT_LENGTH + 20)
+        }
+      ])
+    )
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.skippedInvalidCount).toBe(1)
+    expect(parsed.truncatedFieldCount).toBe(1)
+    expect(parsed.templates).toHaveLength(1)
+    expect(parsed.templates[0]?.trigger).toBe('long')
+    expect(parsed.templates[0]?.description).toHaveLength(MAX_PROMPT_TEMPLATE_DESC_LENGTH)
+    expect(parsed.templates[0]?.content).toHaveLength(MAX_PROMPT_TEMPLATE_CONTENT_LENGTH)
   })
 })

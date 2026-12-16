@@ -1044,7 +1044,7 @@ export const SETTINGS_SEARCH_CATALOG: ReadonlyArray<SettingsSearchEntry> = [
     tabLabel: '快捷提示词',
     sectionId: 'section-prompt-templates',
     title: '全局快捷提示词模板（/短词自动填入）',
-    description: '配置常用提示词短词（如 /rvd、/push）与说明，在输入框输入 /短词 一键展开填入完整提示词',
+    description: '配置常用提示词短词（如 /rvd、/push）与说明，在输入框输入 /短词 一键展开填入完整提示词，支持 JSON 导入导出',
     keywords: [
       'prompt',
       'template',
@@ -1053,6 +1053,9 @@ export const SETTINGS_SEARCH_CATALOG: ReadonlyArray<SettingsSearchEntry> = [
       'quick',
       'command',
       'macro',
+      'import',
+      'export',
+      'json',
       '提示词',
       '模板',
       '快捷',
@@ -1060,7 +1063,9 @@ export const SETTINGS_SEARCH_CATALOG: ReadonlyArray<SettingsSearchEntry> = [
       '短语',
       '斜杠',
       '自动填入',
-      '常用'
+      '常用',
+      '导入',
+      '导出'
     ]
   },
   {

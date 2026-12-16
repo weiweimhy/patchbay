@@ -5,26 +5,37 @@ import {
   ArrowUp,
   Check,
   Copy,
+  Download,
   FileText,
   Pencil,
   Plus,
   Search,
   Sparkles,
   Trash2,
+  Upload,
   X
 } from 'lucide-react'
 import {
+  buildPromptTemplatesExportFileName,
   createPromptTemplateId,
   MAX_PROMPT_TEMPLATE_CONTENT_LENGTH,
   MAX_PROMPT_TEMPLATE_DESC_LENGTH,
   MAX_PROMPT_TEMPLATE_TRIGGER_LENGTH,
   MAX_PROMPT_TEMPLATES,
+  MAX_PROMPT_TEMPLATES_IMPORT_BYTES,
   normalizePromptTemplateTrigger,
+  parsePromptTemplatesImportJson,
+  planPromptTemplatesImport,
   SAMPLE_PROMPT_TEMPLATES,
+  serializePromptTemplatesExport,
   validatePromptTemplateInput,
-  type PromptTemplate
+  type PromptTemplate,
+  type PromptTemplatesImportMode,
+  type PromptTemplatesImportParseResult
 } from '@shared/promptTemplates'
+import { confirmAction } from '../stores/dialogStore'
 import { copyToClipboard } from '../utils/clipboard'
+import { triggerBrowserBlobDownload } from '../utils/usageReportHelpers'
 
 export interface PromptTemplatesSettingsSectionProps {
   templates: readonly PromptTemplate[]
@@ -53,6 +64,18 @@ interface EditorState {
   content: string
 }
 
+interface ImportDraftState {
+  fileName: string
+  parsed: Extract<PromptTemplatesImportParseResult, { ok: true }>
+}
+
+interface TransferFeedbackState {
+  tone: 'success' | 'warn' | 'error'
+  message: string
+}
+
+const IMPORT_PREVIEW_CHIP_LIMIT = 8
+
 export const PromptTemplatesSettingsSection: React.FC<PromptTemplatesSettingsSectionProps> = ({
   templates,
   onChange,
@@ -66,12 +89,20 @@ export const PromptTemplatesSettingsSection: React.FC<PromptTemplatesSettingsSec
   const [formError, setFormError] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [importDraft, setImportDraft] = useState<ImportDraftState | null>(null)
+  const [importMode, setImportMode] = useState<PromptTemplatesImportMode>('merge-skip')
+  const [transferFeedback, setTransferFeedback] = useState<TransferFeedbackState | null>(null)
 
   const triggerInputRef = useRef<HTMLInputElement | null>(null)
+  const importFileInputRef = useRef<HTMLInputElement | null>(null)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mountedRef = useRef(true)
+  const importReqSeqRef = useRef(0)
 
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current)
         copyTimerRef.current = null
@@ -204,6 +235,7 @@ export const PromptTemplatesSettingsSection: React.FC<PromptTemplatesSettingsSec
   const openCreateEditor = () => {
     if (readOnly) return
     setFormError(null)
+    setImportDraft(null)
     setEditor({
       mode: 'create',
       editingId: null,
@@ -217,6 +249,7 @@ export const PromptTemplatesSettingsSection: React.FC<PromptTemplatesSettingsSec
   const openEditEditor = (tpl: PromptTemplate) => {
     if (readOnly) return
     setFormError(null)
+    setImportDraft(null)
     setEditor({
       mode: 'edit',
       editingId: tpl.id,
@@ -225,6 +258,163 @@ export const PromptTemplatesSettingsSection: React.FC<PromptTemplatesSettingsSec
       content: tpl.content
     })
     window.requestAnimationFrame(() => triggerInputRef.current?.focus())
+  }
+
+  const handleExport = async () => {
+    if (templates.length === 0) return
+    const fileName = buildPromptTemplatesExportFileName()
+    const payloadJson = serializePromptTemplatesExport(templates)
+    const unsubmittedSuffix = editorHasUnsavedInput
+      ? '（当前编辑中尚未加入列表的内容未包含）'
+      : ''
+
+    const downloaded = triggerBrowserBlobDownload(
+      fileName,
+      payloadJson,
+      'application/json;charset=utf-8'
+    )
+    if (downloaded) {
+      setTransferFeedback({
+        tone: 'success',
+        message: `已导出 ${templates.length} 条快捷提示词（${fileName}）${unsubmittedSuffix}`
+      })
+      return
+    }
+
+    const copied = await copyToClipboard(payloadJson)
+    if (!mountedRef.current) return
+    if (copied) {
+      setTransferFeedback({
+        tone: 'warn',
+        message: `已将 ${templates.length} 条快捷提示词 JSON 复制到剪贴板（当前环境文件下载不可用时的降级方案）${unsubmittedSuffix}`
+      })
+    } else {
+      setTransferFeedback({
+        tone: 'error',
+        message: '导出失败：当前环境不支持文件下载且剪贴板写入受限。'
+      })
+    }
+  }
+
+  const handleTriggerImport = () => {
+    if (readOnly) return
+    setTransferFeedback(null)
+    importFileInputRef.current?.click()
+  }
+
+  const handleImportFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    // Reset input value so re-selecting the same file still fires onChange
+    e.target.value = ''
+    if (!file || readOnly) return
+
+    const reqSeq = ++importReqSeqRef.current
+    if (file.size > MAX_PROMPT_TEMPLATES_IMPORT_BYTES) {
+      setTransferFeedback({
+        tone: 'error',
+        message: `导入文件过大（超过 ${Math.round(MAX_PROMPT_TEMPLATES_IMPORT_BYTES / (1024 * 1024))} MB 限制），请选择正确的快捷提示词 JSON 文件。`
+      })
+      return
+    }
+
+    try {
+      const rawText = await file.text()
+      if (!mountedRef.current || importReqSeqRef.current !== reqSeq) return
+      const parsed = parsePromptTemplatesImportJson(rawText)
+      if (!parsed.ok) {
+        setImportDraft(null)
+        setTransferFeedback({
+          tone: 'error',
+          message: `解析 ${file.name} 失败：${parsed.error}`
+        })
+        return
+      }
+      if (editorHasUnsavedInput) {
+        const discardConfirmed = await confirmAction({
+          title: '放弃正在编辑的模板？',
+          message: '当前模板编辑器中有尚未加入列表的内容，继续预览导入文件将会关闭编辑器并丢弃未提交的编辑。',
+          confirmLabel: '放弃并预览导入',
+          cancelLabel: '继续编辑',
+          tone: 'danger'
+        })
+        if (!mountedRef.current || importReqSeqRef.current !== reqSeq) return
+        if (!discardConfirmed) return
+      }
+      setEditor(null)
+      setFormError(null)
+      setTransferFeedback(null)
+      setImportMode('merge-skip')
+      setImportDraft({
+        fileName: file.name,
+        parsed
+      })
+    } catch (err) {
+      if (!mountedRef.current || importReqSeqRef.current !== reqSeq) return
+      setImportDraft(null)
+      setTransferFeedback({
+        tone: 'error',
+        message: `读取导入文件失败：${err instanceof Error ? err.message : String(err)}`
+      })
+    }
+  }
+
+  const effectiveImportMode: PromptTemplatesImportMode =
+    templates.length === 0 ? 'merge-skip' : importMode
+
+  const importPlanPreview = useMemo(() => {
+    if (!importDraft) return null
+    let previewCounter = 0
+    return planPromptTemplatesImport(
+      templates,
+      importDraft.parsed.templates,
+      effectiveImportMode,
+      {
+        now: 0,
+        createId: () => `pt_preview_${previewCounter++}`
+      }
+    )
+  }, [importDraft, effectiveImportMode, templates])
+
+  const importConflictTriggerSet = useMemo(() => {
+    return new Set(importPlanPreview?.conflictTriggers ?? [])
+  }, [importPlanPreview])
+
+  const canConfirmImport = useMemo(() => {
+    if (!importPlanPreview) return false
+    if (effectiveImportMode === 'replace') return importPlanPreview.nextTemplates.length > 0
+    return importPlanPreview.addedCount > 0 || importPlanPreview.overwrittenCount > 0
+  }, [effectiveImportMode, importPlanPreview])
+
+  const handleConfirmImport = () => {
+    if (readOnly || !importDraft || !canConfirmImport) return
+    const plan = planPromptTemplatesImport(
+      templates,
+      importDraft.parsed.templates,
+      effectiveImportMode
+    )
+    onChange(plan.nextTemplates)
+    setImportDraft(null)
+    setEditor(null)
+    setFormError(null)
+
+    const summaryParts: string[] = []
+    if (effectiveImportMode === 'replace') {
+      summaryParts.push(`已替换为 ${plan.addedCount} 条模板`)
+      if (plan.removedCount > 0) {
+        summaryParts.push(`原有 ${plan.removedCount} 条已替换`)
+      }
+    } else {
+      if (plan.addedCount > 0) summaryParts.push(`新增 ${plan.addedCount} 条`)
+      if (plan.overwrittenCount > 0) summaryParts.push(`覆盖同名 ${plan.overwrittenCount} 条`)
+      if (plan.skippedConflictCount > 0) summaryParts.push(`跳过同名 ${plan.skippedConflictCount} 条`)
+    }
+    if (plan.truncatedCount > 0) {
+      summaryParts.push(`超出上限 ${MAX_PROMPT_TEMPLATES} 条已截断 ${plan.truncatedCount} 条`)
+    }
+    setTransferFeedback({
+      tone: plan.truncatedCount > 0 ? 'warn' : 'success',
+      message: `导入完成（${summaryParts.join(' · ')}），请点击底部「保存设置」生效。`
+    })
   }
 
   const handleDelete = (id: string) => {
@@ -318,19 +508,54 @@ export const PromptTemplatesSettingsSection: React.FC<PromptTemplatesSettingsSec
             配置常用长提示词的短词触发器（如 <code>/rvd</code> → Diff 守门、<code>/push</code> → 提交推送）。在会话或首页输入框可直接点工具栏「模板」或按 <code>Ctrl+/</code> 按用途速查插入（支持 <code>Shift+Enter</code> 连续叠加），也可输入 <code>/短词</code> 或 <code>/中文说明</code> 展开；列表排序即默认展示顺序，全局跨项目与双引擎通用。
           </p>
         </div>
-        {!readOnly && (
-          <div className="settings-prompt-head-actions">
-            {missingSamples.length > 0 && (
+        <div className="settings-prompt-head-actions">
+          {!readOnly && (
+            <>
+              <input
+                ref={importFileInputRef}
+                type="file"
+                accept=".json,application/json"
+                aria-label="选择快捷提示词 JSON 导入文件"
+                style={{ display: 'none' }}
+                onChange={(e) => void handleImportFileChange(e)}
+              />
               <button
                 type="button"
                 className="ghost"
-                title="快速添加常用示例模板（/push 与 /rvd），添加后可自由编辑或删除"
-                onClick={handleInsertSamples}
+                title="从 JSON 文件导入快捷提示词（支持本工具导出文件、settings.json 片段或模板数组）"
+                onClick={handleTriggerImport}
               >
-                <Sparkles size={12} />
-                填入示例
+                <Upload size={12} />
+                导入
               </button>
-            )}
+            </>
+          )}
+          <button
+            type="button"
+            className="ghost"
+            disabled={templates.length === 0}
+            title={
+              templates.length === 0
+                ? '暂无可导出的快捷提示词'
+                : `将当前 ${templates.length} 条快捷提示词导出为 JSON 文件`
+            }
+            onClick={() => void handleExport()}
+          >
+            <Download size={12} />
+            导出
+          </button>
+          {!readOnly && missingSamples.length > 0 && (
+            <button
+              type="button"
+              className="ghost"
+              title="快速添加常用示例模板（/push 与 /rvd），添加后可自由编辑或删除"
+              onClick={handleInsertSamples}
+            >
+              <Sparkles size={12} />
+              填入示例
+            </button>
+          )}
+          {!readOnly && (
             <button
               type="button"
               className="primary"
@@ -340,9 +565,39 @@ export const PromptTemplatesSettingsSection: React.FC<PromptTemplatesSettingsSec
               <Plus size={13} />
               新建模板
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
+
+      {transferFeedback && (
+        <div
+          className={`settings-prompt-feedback settings-prompt-feedback-banner ${
+            transferFeedback.tone === 'error'
+              ? 'is-error'
+              : transferFeedback.tone === 'warn'
+                ? 'is-warn'
+                : 'is-success'
+          }`}
+          role={transferFeedback.tone === 'error' ? 'alert' : 'status'}
+        >
+          <span className="settings-prompt-feedback-main">
+            {transferFeedback.tone === 'success' ? (
+              <Check size={13} />
+            ) : (
+              <AlertTriangle size={13} />
+            )}
+            <span>{transferFeedback.message}</span>
+          </span>
+          <button
+            type="button"
+            className="icon-btn icon-btn-sm"
+            aria-label="关闭导入导出提示"
+            onClick={() => setTransferFeedback(null)}
+          >
+            <X size={11} />
+          </button>
+        </div>
+      )}
 
       <div className="settings-prompt-toolbar">
         <div className="settings-shortcut-filter-wrap">
@@ -370,6 +625,172 @@ export const PromptTemplatesSettingsSection: React.FC<PromptTemplatesSettingsSec
           共 {templates.length} / {MAX_PROMPT_TEMPLATES} 条
         </span>
       </div>
+
+      {importDraft && importPlanPreview && !readOnly && (
+        <div
+          className="settings-prompt-import-card"
+          role="region"
+          aria-label="预览并确认导入快捷提示词"
+        >
+          <div className="settings-prompt-editor-head">
+            <span className="settings-prompt-editor-title">导入快捷提示词预览</span>
+            <span className="settings-prompt-import-filename" title={importDraft.fileName}>
+              {importDraft.fileName}
+            </span>
+          </div>
+
+          <div className="settings-prompt-import-meta">
+            <span>
+              已解析有效模板 <strong>{importDraft.parsed.templates.length}</strong> 条
+            </span>
+            {importDraft.parsed.skippedInvalidCount > 0 && (
+              <span>· 忽略无效格式 {importDraft.parsed.skippedInvalidCount} 条</span>
+            )}
+            {importDraft.parsed.skippedDuplicateInFileCount > 0 && (
+              <span>· 忽略文件内重复触发词 {importDraft.parsed.skippedDuplicateInFileCount} 条</span>
+            )}
+            {importDraft.parsed.truncatedByMaxCount > 0 && (
+              <span>· 超出单次上限忽略 {importDraft.parsed.truncatedByMaxCount} 条</span>
+            )}
+            {importDraft.parsed.truncatedFieldCount > 0 && (
+              <span>· 超长说明/正文已截断 {importDraft.parsed.truncatedFieldCount} 条</span>
+            )}
+          </div>
+
+          {templates.length > 0 && (
+            <div
+              className="settings-prompt-import-modes"
+              role="radiogroup"
+              aria-label="导入合并方式"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={importMode === 'merge-skip'}
+                className={`settings-prompt-import-mode-btn${importMode === 'merge-skip' ? ' is-active' : ''}`}
+                onClick={() => setImportMode('merge-skip')}
+              >
+                <span className="settings-prompt-import-mode-title">合并（跳过同名）</span>
+                <span className="settings-prompt-import-mode-desc">保留现有模板，仅追加新触发词</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={importMode === 'merge-overwrite'}
+                className={`settings-prompt-import-mode-btn${importMode === 'merge-overwrite' ? ' is-active' : ''}`}
+                onClick={() => setImportMode('merge-overwrite')}
+              >
+                <span className="settings-prompt-import-mode-title">合并（覆盖同名）</span>
+                <span className="settings-prompt-import-mode-desc">同名触发词用导入内容更新，保留顺序</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={importMode === 'replace'}
+                className={`settings-prompt-import-mode-btn is-danger${importMode === 'replace' ? ' is-active' : ''}`}
+                onClick={() => setImportMode('replace')}
+              >
+                <span className="settings-prompt-import-mode-title">替换全部</span>
+                <span className="settings-prompt-import-mode-desc">清空现有 {templates.length} 条并完全替换</span>
+              </button>
+            </div>
+          )}
+
+          <div className="settings-prompt-import-summary">
+            {effectiveImportMode === 'replace' ? (
+              <span>
+                将清空现有 <strong>{importPlanPreview.removedCount}</strong> 条，导入{' '}
+                <strong>{importPlanPreview.addedCount}</strong> 条（导入后共{' '}
+                <strong>{importPlanPreview.nextTemplates.length}</strong> 条）。
+              </span>
+            ) : (
+              <span>
+                预计新增 <strong>{importPlanPreview.addedCount}</strong> 条
+                {importPlanPreview.overwrittenCount > 0 && (
+                  <>
+                    ，覆盖同名 <strong>{importPlanPreview.overwrittenCount}</strong> 条
+                  </>
+                )}
+                {importPlanPreview.skippedConflictCount > 0 && (
+                  <>
+                    ，跳过同名 <strong>{importPlanPreview.skippedConflictCount}</strong> 条
+                  </>
+                )}
+                （导入后共 <strong>{importPlanPreview.nextTemplates.length}</strong> 条）。
+              </span>
+            )}
+          </div>
+
+          {importPlanPreview.truncatedCount > 0 && (
+            <div className="settings-prompt-feedback is-warn" role="status">
+              <AlertTriangle size={13} />
+              <span>
+                列表最多支持 {MAX_PROMPT_TEMPLATES} 条，本次将截断末尾 {importPlanPreview.truncatedCount} 条。
+              </span>
+            </div>
+          )}
+
+          {!canConfirmImport && (
+            <div className="settings-prompt-feedback is-warn" role="status">
+              <AlertTriangle size={13} />
+              <span>
+                导入中的所有触发词均已存在，当前策略下不会产生变更；可切换为「合并（覆盖同名）」或「替换全部」。
+              </span>
+            </div>
+          )}
+
+          <div className="settings-prompt-import-preview-list" aria-label="待导入触发词预览">
+            {importDraft.parsed.templates.slice(0, IMPORT_PREVIEW_CHIP_LIMIT).map((item) => {
+              const isConflict = importConflictTriggerSet.has(item.trigger)
+              return (
+                <span
+                  key={item.trigger}
+                  className={`settings-prompt-import-preview-chip${isConflict ? ' is-conflict' : ''}`}
+                >
+                  <code>/{item.trigger}</code>
+                  {item.description && (
+                    <span className="settings-prompt-import-preview-desc">{item.description}</span>
+                  )}
+                  {isConflict && (
+                    <span className="settings-prompt-import-conflict-tag">同名</span>
+                  )}
+                </span>
+              )
+            })}
+            {importDraft.parsed.templates.length > IMPORT_PREVIEW_CHIP_LIMIT && (
+              <span className="settings-prompt-import-more">
+                等共 {importDraft.parsed.templates.length} 条
+              </span>
+            )}
+          </div>
+
+          <div className="settings-prompt-editor-actions">
+            <span className="settings-prompt-editor-tip">
+              确认导入后会更新到设置草稿，点击底部「保存设置」后落盘生效
+            </span>
+            <div className="settings-prompt-editor-btns">
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => {
+                  setImportDraft(null)
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={!canConfirmImport}
+                onClick={handleConfirmImport}
+              >
+                <Upload size={13} />
+                确认导入
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {editor && !readOnly && (
         <div className="settings-prompt-editor-card" role="region" aria-label="编辑快捷提示词模板">
@@ -516,6 +937,10 @@ export const PromptTemplatesSettingsSection: React.FC<PromptTemplatesSettingsSec
                 <button type="button" className="ghost" onClick={handleInsertSamples}>
                   <Sparkles size={13} />
                   填入示例（/push、/rvd）
+                </button>
+                <button type="button" className="ghost" onClick={handleTriggerImport}>
+                  <Upload size={13} />
+                  导入 JSON
                 </button>
               </div>
             )}

@@ -1,3 +1,5 @@
+import { pad2 } from './runtimeGuards'
+
 export interface PromptTemplate {
   /** Stable unique identifier for list editing / reordering. */
   id: string
@@ -15,6 +17,57 @@ export const MAX_PROMPT_TEMPLATES = 200
 export const MAX_PROMPT_TEMPLATE_TRIGGER_LENGTH = 48
 export const MAX_PROMPT_TEMPLATE_DESC_LENGTH = 120
 export const MAX_PROMPT_TEMPLATE_CONTENT_LENGTH = 20_000
+export const MAX_PROMPT_TEMPLATES_IMPORT_BYTES = 5 * 1024 * 1024
+export const PROMPT_TEMPLATES_EXPORT_SCHEMA = 'patchbay.prompt-templates.v1' as const
+
+export type PromptTemplatesImportMode = 'merge-skip' | 'merge-overwrite' | 'replace'
+
+export interface PromptTemplatesExportItem {
+  trigger: string
+  description: string
+  content: string
+  updatedAt?: number
+}
+
+export interface PromptTemplatesExportPayload {
+  schema: typeof PROMPT_TEMPLATES_EXPORT_SCHEMA
+  exportedAt: string
+  count: number
+  templates: PromptTemplatesExportItem[]
+}
+
+export interface ParsedPromptTemplateCandidate {
+  trigger: string
+  description: string
+  content: string
+  updatedAt: number
+}
+
+export type PromptTemplatesImportParseResult =
+  | {
+      ok: true
+      templates: ParsedPromptTemplateCandidate[]
+      totalRawCount: number
+      skippedInvalidCount: number
+      skippedDuplicateInFileCount: number
+      truncatedByMaxCount: number
+      truncatedFieldCount: number
+      sourceFormat: 'patchbay-export' | 'settings-object' | 'raw-array'
+    }
+  | {
+      ok: false
+      error: string
+    }
+
+export interface PromptTemplatesImportPlan {
+  nextTemplates: PromptTemplate[]
+  addedCount: number
+  overwrittenCount: number
+  skippedConflictCount: number
+  removedCount: number
+  truncatedCount: number
+  conflictTriggers: string[]
+}
 
 /**
  * Built-in workbench slash command names (without leading `/`) used to show a non-blocking
@@ -177,8 +230,9 @@ export function sanitizePromptTemplates(raw: unknown): PromptTemplate[] {
 
     const rawContent =
       typeof candidate.content === 'string' ? candidate.content.replace(/\r\n/g, '\n') : ''
-    if (!rawContent.trim() || rawContent.includes('\0')) continue
+    if (rawContent.includes('\0')) continue
     const content = rawContent.slice(0, MAX_PROMPT_TEMPLATE_CONTENT_LENGTH)
+    if (!content.trim()) continue
 
     const rawDesc =
       typeof candidate.description === 'string'
@@ -262,3 +316,258 @@ export const SAMPLE_PROMPT_TEMPLATES: ReadonlyArray<{
       '使用 code-review 技能，按【Diff 变更审查】模式审查当前未提交改动（或对比 main 的 diff），全程只读。\n只报本次引入或放大的真实缺陷、并发/资源/安全隐患与回归风险，不报风格偏好；按 P0/P1/P2 给出位置、触发条件、后果与修复方向。'
   }
 ]
+
+export function buildPromptTemplatesExportFileName(now: Date = new Date()): string {
+  const yyyy = now.getFullYear()
+  const mm = pad2(now.getMonth() + 1)
+  const dd = pad2(now.getDate())
+  const hh = pad2(now.getHours())
+  const mi = pad2(now.getMinutes())
+  const ss = pad2(now.getSeconds())
+  return `patchbay-prompt-templates-${yyyy}${mm}${dd}-${hh}${mi}${ss}.json`
+}
+
+export function serializePromptTemplatesExport(
+  templates: readonly PromptTemplate[],
+  exportedAt: Date = new Date()
+): string {
+  const sanitized = sanitizePromptTemplates(templates)
+  const items: PromptTemplatesExportItem[] = sanitized.map((tpl) => ({
+    trigger: tpl.trigger,
+    description: tpl.description,
+    content: tpl.content,
+    updatedAt: tpl.updatedAt
+  }))
+  const payload: PromptTemplatesExportPayload = {
+    schema: PROMPT_TEMPLATES_EXPORT_SCHEMA,
+    exportedAt: exportedAt.toISOString(),
+    count: items.length,
+    templates: items
+  }
+  return `${JSON.stringify(payload, null, 2)}\n`
+}
+
+export function parsePromptTemplatesImportJson(rawJson: string): PromptTemplatesImportParseResult {
+  if (typeof rawJson !== 'string' || !rawJson.trim()) {
+    return { ok: false, error: '导入文件内容为空，请选择有效的 JSON 文件' }
+  }
+
+  const cleaned = rawJson.charCodeAt(0) === 0xfeff ? rawJson.slice(1) : rawJson
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(cleaned)
+  } catch {
+    return { ok: false, error: '文件不是有效的 JSON 格式，请检查文件内容' }
+  }
+
+  let rawList: unknown[] | null = null
+  let sourceFormat: 'patchbay-export' | 'settings-object' | 'raw-array' = 'raw-array'
+
+  if (Array.isArray(parsed)) {
+    rawList = parsed
+    sourceFormat = 'raw-array'
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>
+    if (Array.isArray(obj.templates)) {
+      rawList = obj.templates
+      sourceFormat = 'patchbay-export'
+    } else if (Array.isArray(obj.promptTemplates)) {
+      rawList = obj.promptTemplates
+      sourceFormat = 'settings-object'
+    }
+  }
+
+  if (!rawList) {
+    return {
+      ok: false,
+      error: '未在 JSON 中找到快捷提示词列表（需为模板数组，或包含 templates / promptTemplates 字段的对象）'
+    }
+  }
+
+  if (rawList.length === 0) {
+    return { ok: false, error: '导入文件中不包含任何快捷提示词模板' }
+  }
+
+  const seenTriggers = new Set<string>()
+  const templates: ParsedPromptTemplateCandidate[] = []
+  let skippedInvalidCount = 0
+  let skippedDuplicateInFileCount = 0
+  let truncatedByMaxCount = 0
+  let truncatedFieldCount = 0
+
+  for (let i = 0; i < rawList.length; i++) {
+    const entry = rawList[i]
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      skippedInvalidCount++
+      continue
+    }
+    const candidate = entry as Record<string, unknown>
+    const rawTrigger = typeof candidate.trigger === 'string' ? candidate.trigger : ''
+    const triggerCheck = validatePromptTemplateTrigger(rawTrigger)
+    if (!triggerCheck.valid) {
+      skippedInvalidCount++
+      continue
+    }
+
+    const rawContent =
+      typeof candidate.content === 'string' ? candidate.content.replace(/\r\n/g, '\n') : ''
+    if (rawContent.includes('\0')) {
+      skippedInvalidCount++
+      continue
+    }
+    const content = rawContent.slice(0, MAX_PROMPT_TEMPLATE_CONTENT_LENGTH)
+    if (!content.trim()) {
+      skippedInvalidCount++
+      continue
+    }
+
+    if (seenTriggers.has(triggerCheck.normalized)) {
+      skippedDuplicateInFileCount++
+      continue
+    }
+
+    if (templates.length >= MAX_PROMPT_TEMPLATES) {
+      truncatedByMaxCount++
+      continue
+    }
+
+    const rawDesc =
+      typeof candidate.description === 'string'
+        ? candidate.description.replace(/\0/g, '').trim()
+        : ''
+    const description = rawDesc.slice(0, MAX_PROMPT_TEMPLATE_DESC_LENGTH)
+    if (
+      rawDesc.length > MAX_PROMPT_TEMPLATE_DESC_LENGTH ||
+      rawContent.length > MAX_PROMPT_TEMPLATE_CONTENT_LENGTH
+    ) {
+      truncatedFieldCount++
+    }
+    const updatedAt =
+      typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt)
+        ? Math.max(0, Math.floor(candidate.updatedAt))
+        : 0
+
+    seenTriggers.add(triggerCheck.normalized)
+    templates.push({
+      trigger: triggerCheck.normalized,
+      description,
+      content,
+      updatedAt
+    })
+  }
+
+  if (templates.length === 0) {
+    return {
+      ok: false,
+      error: `文件中共 ${rawList.length} 条记录，但均缺少有效的触发词或提示词内容`
+    }
+  }
+
+  return {
+    ok: true,
+    templates,
+    totalRawCount: rawList.length,
+    skippedInvalidCount,
+    skippedDuplicateInFileCount,
+    truncatedByMaxCount,
+    truncatedFieldCount,
+    sourceFormat
+  }
+}
+
+export function planPromptTemplatesImport(
+  existing: readonly PromptTemplate[],
+  incoming: readonly ParsedPromptTemplateCandidate[],
+  mode: PromptTemplatesImportMode,
+  options?: { now?: number; createId?: () => string }
+): PromptTemplatesImportPlan {
+  const now = options?.now ?? Date.now()
+  const createId = options?.createId ?? createPromptTemplateId
+
+  const existingByTrigger = new Map<string, number>()
+  existing.forEach((tpl, idx) => {
+    existingByTrigger.set(normalizePromptTemplateTrigger(tpl.trigger), idx)
+  })
+
+  const conflictTriggers: string[] = []
+  for (const item of incoming) {
+    const normalized = normalizePromptTemplateTrigger(item.trigger)
+    if (existingByTrigger.has(normalized)) {
+      conflictTriggers.push(normalized)
+    }
+  }
+
+  if (mode === 'replace') {
+    const accepted = incoming.slice(0, MAX_PROMPT_TEMPLATES)
+    const nextTemplates: PromptTemplate[] = accepted.map((item, idx) => ({
+      id: createId(),
+      trigger: normalizePromptTemplateTrigger(item.trigger),
+      description: item.description,
+      content: item.content,
+      updatedAt: item.updatedAt > 0 ? item.updatedAt : now + idx
+    }))
+    return {
+      nextTemplates,
+      addedCount: nextTemplates.length,
+      overwrittenCount: 0,
+      skippedConflictCount: 0,
+      removedCount: existing.length,
+      truncatedCount: Math.max(0, incoming.length - MAX_PROMPT_TEMPLATES),
+      conflictTriggers
+    }
+  }
+
+  const nextTemplates: PromptTemplate[] = existing.map((tpl) => ({ ...tpl }))
+  let addedCount = 0
+  let overwrittenCount = 0
+  let skippedConflictCount = 0
+  let truncatedCount = 0
+
+  incoming.forEach((item, idx) => {
+    const normalized = normalizePromptTemplateTrigger(item.trigger)
+    const existingIdx = existingByTrigger.get(normalized)
+    if (existingIdx !== undefined) {
+      if (mode === 'merge-overwrite') {
+        const target = nextTemplates[existingIdx]
+        if (target) {
+          nextTemplates[existingIdx] = {
+            ...target,
+            trigger: normalized,
+            description: item.description,
+            content: item.content,
+            updatedAt: item.updatedAt > 0 ? item.updatedAt : now + idx
+          }
+          overwrittenCount++
+        }
+      } else {
+        skippedConflictCount++
+      }
+      return
+    }
+
+    if (nextTemplates.length >= MAX_PROMPT_TEMPLATES) {
+      truncatedCount++
+      return
+    }
+
+    existingByTrigger.set(normalized, nextTemplates.length)
+    nextTemplates.push({
+      id: createId(),
+      trigger: normalized,
+      description: item.description,
+      content: item.content,
+      updatedAt: item.updatedAt > 0 ? item.updatedAt : now + idx
+    })
+    addedCount++
+  })
+
+  return {
+    nextTemplates,
+    addedCount,
+    overwrittenCount,
+    skippedConflictCount,
+    removedCount: 0,
+    truncatedCount,
+    conflictTriggers
+  }
+}
