@@ -1,5 +1,6 @@
 import React from 'react'
 import {
+  AlertTriangle,
   Archive,
   ArchiveRestore,
   ChevronDown,
@@ -101,6 +102,7 @@ export interface ProjectNodeProps {
   handleSubmitNewSessionGroup: (projectId: string) => Promise<void>
   handleQuickCreateSession: (project: Project, groupId?: string | null) => Promise<void>
   openProjectContextMenu: (project: Project, x: number, y: number) => void
+  onOpenRelocateProject: (project: Project) => void
   openSessionGroupContextMenu: (sg: SessionGroup, x: number, y: number) => void
   openSessionContextMenu: (session: Session, source: 'tree' | 'board', x: number, y: number) => void
   handleNavRowKeyDown: (
@@ -143,6 +145,7 @@ export const ProjectNode: React.FC<ProjectNodeProps> = ({
   handleSubmitNewSessionGroup,
   handleQuickCreateSession,
   openProjectContextMenu,
+  onOpenRelocateProject,
   openSessionGroupContextMenu,
   openSessionContextMenu,
   handleNavRowKeyDown,
@@ -415,6 +418,42 @@ export const ProjectNode: React.FC<ProjectNodeProps> = ({
           <span className="ellipsis" title={project.rootPath}>
             {project.name}
           </span>
+        )}
+        {!isRenamingProject && project.rootPathMissing && (
+          <button
+            type="button"
+            tabIndex={-1}
+            className="badge"
+            disabled={!caps.canManageHostProjects}
+            title={
+              caps.canManageHostProjects
+                ? `目录不存在：${project.rootPath}\n点击重新定位项目路径`
+                : `目录不存在：${project.rootPath}`
+            }
+            aria-label={`重新定位「${project.name}」失效路径`}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 3,
+              padding: '0 5px',
+              height: 17,
+              fontSize: 10,
+              flexShrink: 0,
+              color: 'var(--red)',
+              borderColor: 'color-mix(in srgb, var(--red) 45%, transparent)',
+              background: 'color-mix(in srgb, var(--red) 12%, transparent)',
+              cursor: caps.canManageHostProjects ? 'pointer' : 'default'
+            }}
+            onClick={(e) => {
+              e.stopPropagation()
+              if (caps.canManageHostProjects) {
+                onOpenRelocateProject(project)
+              }
+            }}
+          >
+            <AlertTriangle size={10} />
+            <span>路径失效</span>
+          </button>
         )}
         {!isRenamingProject && !projectExpanded && (
           <CollapsedStatusBadges counts={projStatusCounts} />

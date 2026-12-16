@@ -22,6 +22,7 @@ import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { canAcceptDrop } from '../utils/leftSidebarHelpers'
+import { RelocateProjectModal } from './RelocateProjectModal'
 import { useSidebarInlineEdit, useSidebarKeyboardNav } from './sidebar/InlineRenameInput'
 import { ProjectGroupSection } from './sidebar/ProjectGroupSection'
 import { ProjectNode } from './sidebar/ProjectNode'
@@ -105,6 +106,16 @@ export const LeftSidebar: React.FC = () => {
   const [localError, setLocalError] = useState<string | null>(null)
   const [dismissedWorkspaceError, setDismissedWorkspaceError] = useState<string | null>(null)
   const [submittingForm, setSubmittingForm] = useState(false)
+  const [relocateProjectId, setRelocateProjectId] = useState<string | null>(null)
+
+  const relocateTargetProject = useMemo(
+    () => (relocateProjectId ? projects.find((p) => p.id === relocateProjectId) ?? null : null),
+    [projects, relocateProjectId]
+  )
+
+  const openRelocateProjectModal = useCallback((project: Project) => {
+    setRelocateProjectId(project.id)
+  }, [])
 
   useEffect(() => {
     if (!workspaceError) {
@@ -320,7 +331,8 @@ export const LeftSidebar: React.FC = () => {
         showGroupInput ||
         showManualPath ||
         newSessionGroupForProject ||
-        addMenuOpen
+        addMenuOpen ||
+        relocateTargetProject
     ),
     setBatchMode: actions.setBatchMode,
     setBatchSelection: actions.setBatchSelection,
@@ -358,6 +370,7 @@ export const LeftSidebar: React.FC = () => {
     handleQuickCreateSession,
     openNewSessionGroupForm,
     openProjectDefaultsSettings: actions.openProjectDefaultsSettings,
+    openRelocateProjectModal,
     startInlineEdit,
     setSelectedSessionIds: actions.setSelectedSessionIds,
     runBatchAction: actions.runBatchAction,
@@ -484,6 +497,7 @@ export const LeftSidebar: React.FC = () => {
     handleSubmitNewSessionGroup,
     handleQuickCreateSession,
     openProjectContextMenu: menus.openProjectContextMenu,
+    onOpenRelocateProject: openRelocateProjectModal,
     openSessionGroupContextMenu: menus.openSessionGroupContextMenu,
     openSessionContextMenu: menus.openSessionContextMenu,
     handleNavRowKeyDown,
@@ -854,6 +868,13 @@ export const LeftSidebar: React.FC = () => {
         onStartRenameSession={handleStartRenameSession}
         onUnpinSession={handleUnpinBoardSession}
         onDeleteKeySession={handleDeleteKeySession}
+      />
+
+      <RelocateProjectModal
+        open={Boolean(relocateTargetProject)}
+        project={relocateTargetProject}
+        sessions={sessions}
+        onClose={() => setRelocateProjectId(null)}
       />
     </aside>
   )

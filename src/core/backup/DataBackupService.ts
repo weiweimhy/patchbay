@@ -96,6 +96,7 @@ export function sanitizeSettingsForBackupArchive(settings: PatchbaySettings): Pa
     onboardingCompleted: copy.onboardingCompleted ?? false,
     confirmBeforeDeleteSession: copy.confirmBeforeDeleteSession !== false,
     approvalRulesByProject: copy.approvalRulesByProject ?? {},
+    previousRootPathsByProject: copy.previousRootPathsByProject ?? {},
     backup: copy.backup ?? DEFAULT_BACKUP_SETTINGS,
     remoteGateway: {
       ...DEFAULT_REMOTE_GATEWAY,

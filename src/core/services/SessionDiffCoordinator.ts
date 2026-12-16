@@ -153,6 +153,12 @@ export class SessionDiffCoordinator {
     this.deps.baselines.clearSession(sessionId)
   }
 
+  clearSessionUndoAndTurnState(sessionId: string): void {
+    this.deps.diff.clearSession(sessionId)
+    this.deps.closingBaselines.delete(sessionId)
+    this.deps.turnBaselines.end(sessionId)
+  }
+
   clearProject(rootPath: string): void {
     this.deps.diff.clearProject(rootPath)
   }

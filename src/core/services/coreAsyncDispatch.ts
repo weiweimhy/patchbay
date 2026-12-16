@@ -1,3 +1,4 @@
+import type { WorkspaceSnapshot } from '@shared/transport'
 import type {
   ChatMessage,
   FileDiffSummary,
@@ -10,6 +11,7 @@ export interface CoreAsyncHooks {
   search: (input: SessionMessageSearchQuery) => Promise<SessionMessageSearchResult>
   listDiffs: (sessionId: string) => Promise<FileDiffSummary[]>
   getMessages?: (sessionId: string) => Promise<ChatMessage[]>
+  getWorkspace?: () => Promise<WorkspaceSnapshot>
 }
 
 const hooksByCore = new WeakMap<object, CoreAsyncHooks>()
@@ -41,4 +43,11 @@ export function getSessionMessagesAsync(
     hooksByCore.get(core)?.getMessages?.(sessionId) ??
     Promise.resolve(core.getSessionMessages(sessionId))
   )
+}
+
+export function getWorkspaceAsync(core: PatchbayCore): Promise<WorkspaceSnapshot> {
+  if (Object.prototype.hasOwnProperty.call(core, 'getWorkspace')) {
+    return Promise.resolve().then(() => core.getWorkspace())
+  }
+  return hooksByCore.get(core)?.getWorkspace?.() ?? Promise.resolve(core.getWorkspace())
 }

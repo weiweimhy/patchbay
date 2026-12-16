@@ -64,6 +64,8 @@ import type {
   PinnedSkillBinding,
   Project,
   ProjectGroup,
+  RelocateProjectOptions,
+  RelocateProjectResult,
   RemoveApprovalRuleInput,
   RestoreBackupResult,
   RestoreBackupSource,
@@ -147,6 +149,11 @@ export interface IPatchbayTransport {
       Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine' | 'defaultModel' | 'defaultMode'>
     >
   ): Promise<Project>
+  relocateProject(
+    id: string,
+    nextRootPath: string,
+    options?: RelocateProjectOptions
+  ): Promise<RelocateProjectResult>
   deleteProject(id: string): Promise<void>
   reorderProjects(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>
 

@@ -17,6 +17,7 @@ import {
 import { parseExternalLocalFileHref, parseLiteralLocalFilePath } from '@core/files/FileTreeService'
 import {
   getSessionMessagesAsync,
+  getWorkspaceAsync,
   listSessionDiffsAsync,
   searchSessionMessagesAsync
 } from '@core/services/coreAsyncDispatch'
@@ -50,6 +51,7 @@ const ALLOWED_CORE_METHOD_LIST = [
   'reorderProjectGroups',
   'createProject',
   'updateProject',
+  'relocateProject',
   'deleteProject',
   'reorderProjects',
   'createSessionGroup',
@@ -323,6 +325,19 @@ export function registerIpcBridge(
     typeof core.subscribeSettingsChanged === 'function'
       ? core.subscribeSettingsChanged((settings) => {
           const payload: DesktopHostEvent = { type: 'settings.changed', settings }
+          broadcastToWindows(IPC_DESKTOP_EVENT_CHANNEL, payload)
+        })
+      : () => {}
+
+  const unsubProjectRelocated =
+    typeof core.subscribeProjectRelocated === 'function'
+      ? core.subscribeProjectRelocated((event) => {
+          const payload: DesktopHostEvent = {
+            type: 'project.relocated',
+            projectId: event.projectId,
+            previousRootPath: event.previousRootPath,
+            nextRootPath: event.nextRootPath
+          }
           broadcastToWindows(IPC_DESKTOP_EVENT_CHANNEL, payload)
         })
       : () => {}
@@ -920,7 +935,9 @@ export function registerIpcBridge(
                 ? await listSessionDiffsAsync(core, args[0] as string)
                 : method === 'getSessionMessages'
                   ? await getSessionMessagesAsync(core, args[0] as string)
-                  : await (fn as (...a: unknown[]) => unknown).apply(core, args)
+                  : method === 'getWorkspace'
+                    ? await getWorkspaceAsync(core)
+                    : await (fn as (...a: unknown[]) => unknown).apply(core, args)
         return { ok: true, data }
       } catch (err) {
         return {
@@ -936,6 +953,7 @@ export function registerIpcBridge(
     closeSockets()
     unsubTerminal()
     unsubSettings()
+    unsubProjectRelocated()
     ipcMain.removeListener(IPC_WINDOW_ACTIVE_SESSION_CHANNEL, handleWindowActiveSession)
     ipcMain.removeHandler(IPC_INVOKE_CHANNEL)
   }

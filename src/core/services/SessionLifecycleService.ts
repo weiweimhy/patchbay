@@ -22,6 +22,8 @@ import type {
   PatchbaySettings,
   PinnedSkillBinding,
   Project,
+  RelocateProjectOptions,
+  RelocateProjectResult,
   Session,
   SessionBatchAction,
   SessionGroup,
@@ -31,7 +33,12 @@ import type {
 } from '@shared/types'
 import type { EventRingBuffer } from '../adapters/EventRingBuffer'
 import type { IAgentAdapter } from '../adapters/types'
-import { type SettingsStore, upsertRecentProjectEntry } from '../config/SettingsStore'
+import {
+  type SettingsStore,
+  recordPreviousProjectRootPath,
+  replaceRecentProjectEntry,
+  upsertRecentProjectEntry
+} from '../config/SettingsStore'
 import type { PatchbayRepository } from '../db/repositories'
 import { DEFAULT_CONTINUATION_PROMPT, type HandoffPackService } from '../handoff/HandoffPackService'
 import type { HandoffStore } from '../handoff/HandoffStore'
@@ -53,6 +60,43 @@ import {
 } from './TurnExecutionService'
 
 const COLD_START_INTERRUPTED_WINDOW_MS = 24 * 60 * 60 * 1000
+const ROOT_PATH_PROBE_TIMEOUT_MS = 350
+const UNC_CACHE_TTL_MS = 15_000
+
+function isUncNetworkPath(rawPath: string): boolean {
+  const trimmed = rawPath.trim()
+  return trimmed.startsWith('\\\\') || trimmed.startsWith('//')
+}
+
+function isAbsoluteDirectoryInput(rawPath: string): boolean {
+  const trimmed = rawPath.trim()
+  if (!trimmed || trimmed.includes('\0')) return false
+  // Reject Windows drive-relative paths like `C:foo`
+  if (/^[a-z]:(?![\\/])/i.test(trimmed)) return false
+  return path.isAbsolute(trimmed)
+}
+
+function normalizeProjectTargetKey(rawPath: string): string {
+  const resolved = path.resolve(rawPath).replace(/[\\/]+$/, '')
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+async function probeDirectoryExistsAsync(dirPath: string, timeoutMs = ROOT_PATH_PROBE_TIMEOUT_MS): Promise<boolean | null> {
+  let timer: NodeJS.Timeout | null = null
+  try {
+    const statPromise = fs.promises
+      .stat(dirPath)
+      .then((st) => st.isDirectory())
+      .catch(() => false)
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), timeoutMs)
+      timer.unref?.()
+    })
+    return await Promise.race([statPromise, timeoutPromise])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
 
 export type CreateProjectInput = {
   name?: string
@@ -139,6 +183,13 @@ export interface SessionLifecycleServiceDeps {
  */
 export class SessionLifecycleService {
   private readonly deletingProjects = new Set<string>()
+  private readonly relocatingProjects = new Set<string>()
+  private readonly relocatingTargetKeys = new Map<string, string>()
+  private readonly rootPathExistsCache = new Map<string, { exists: boolean; checkedAt: number }>()
+  private readonly probingRootPaths = new Set<string>()
+  private readonly projectRelocatedListeners = new Set<
+    (event: { projectId: string; previousRootPath: string; nextRootPath: string }) => void
+  >()
   private readonly deletingSessions = new Set<string>()
   private readonly switchingEngineSessions = new Set<string>()
   private readonly snoozedUntilBySession = new Map<string, number | null>()
@@ -151,6 +202,15 @@ export class SessionLifecycleService {
 
   isDeletingProject(projectId: string): boolean {
     return this.deletingProjects.has(projectId)
+  }
+
+  subscribeProjectRelocated(
+    listener: (event: { projectId: string; previousRootPath: string; nextRootPath: string }) => void
+  ): () => void {
+    this.projectRelocatedListeners.add(listener)
+    return () => {
+      this.projectRelocatedListeners.delete(listener)
+    }
   }
 
   isDeletingSession(sessionId: string): boolean {
@@ -173,6 +233,7 @@ export class SessionLifecycleService {
 
   requireProject(projectId: string): Project {
     if (this.deletingProjects.has(projectId)) throw new Error('项目正在删除')
+    if (this.relocatingProjects.has(projectId)) throw new Error('项目路径正在修改，请稍候')
     const p = this.deps.repo.getProject(projectId)
     if (!p) throw new Error(`Project not found: ${projectId}`)
     return p
@@ -182,6 +243,9 @@ export class SessionLifecycleService {
     const session = this.deps.repo.getSession(id)
     if (this.deletingSessions.has(id) || (session && this.deletingProjects.has(session.projectId))) {
       throw new Error('会话所属项目或会话正在删除')
+    }
+    if (session && this.relocatingProjects.has(session.projectId)) {
+      throw new Error('会话所属项目正在修改路径，请稍候')
     }
   }
 
@@ -422,7 +486,29 @@ export class SessionLifecycleService {
 
   // ---------------- Workspace, Projects & Single-Layer Groups ----------------
 
-  getWorkspace(): WorkspaceSnapshot {
+  private scheduleUncRootPathProbe(rootPath: string): void {
+    const cacheKey = normalizeProjectTargetKey(rootPath)
+    if (this.probingRootPaths.has(cacheKey)) return
+    this.probingRootPaths.add(cacheKey)
+    void probeDirectoryExistsAsync(rootPath, 1500)
+      .then((res) => {
+        this.rootPathExistsCache.set(cacheKey, {
+          exists: res === true,
+          checkedAt: this.deps.nowFn()
+        })
+      })
+      .finally(() => {
+        this.probingRootPaths.delete(cacheKey)
+      })
+  }
+
+  private buildWorkspaceBase(): {
+    projectGroups: WorkspaceSnapshot['projectGroups']
+    rawProjects: Project[]
+    sessionGroups: WorkspaceSnapshot['sessionGroups']
+    sessions: Session[]
+    interruptedSessions: InterruptedSessionRecoveryItem[]
+  } {
     const now = this.deps.nowFn()
     const sessions = this.deps.repo.listSessions().map((s) => this.hydrateSessionMeta(s, now))
     const sessionById = new Map(sessions.map((s) => [s.id, s]))
@@ -441,8 +527,69 @@ export class SessionLifecycleService {
     interruptedSessions.sort((a, b) => b.lastActiveAt - a.lastActiveAt)
     return {
       projectGroups: this.deps.repo.listProjectGroups(),
-      projects: this.deps.repo.listProjects(),
+      rawProjects: this.deps.repo.listProjects(),
       sessionGroups: this.deps.repo.listSessionGroups(),
+      sessions,
+      interruptedSessions
+    }
+  }
+
+  getWorkspace(): WorkspaceSnapshot {
+    const { projectGroups, rawProjects, sessionGroups, sessions, interruptedSessions } =
+      this.buildWorkspaceBase()
+    const now = this.deps.nowFn()
+    const projects = rawProjects.map((project) => {
+      const cacheKey = normalizeProjectTargetKey(project.rootPath)
+      // Never block the main-process event loop with synchronous stat on UNC network paths.
+      if (isUncNetworkPath(project.rootPath)) {
+        const cached = this.rootPathExistsCache.get(cacheKey)
+        if (!cached || now - cached.checkedAt >= UNC_CACHE_TTL_MS) {
+          this.scheduleUncRootPathProbe(project.rootPath)
+        }
+        return cached && !cached.exists ? { ...project, rootPathMissing: true } : project
+      }
+      let exists = false
+      try {
+        exists = Boolean(fs.statSync(project.rootPath, { throwIfNoEntry: false })?.isDirectory())
+      } catch {
+        exists = false
+      }
+      this.rootPathExistsCache.set(cacheKey, { exists, checkedAt: now })
+      return exists ? project : { ...project, rootPathMissing: true }
+    })
+    return {
+      projectGroups,
+      projects,
+      sessionGroups,
+      sessions,
+      interruptedSessions
+    }
+  }
+
+  async getWorkspaceAsync(): Promise<WorkspaceSnapshot> {
+    const { projectGroups, rawProjects, sessionGroups, sessions, interruptedSessions } =
+      this.buildWorkspaceBase()
+    const now = this.deps.nowFn()
+    const projects = await Promise.all(
+      rawProjects.map(async (project) => {
+        const cacheKey = normalizeProjectTargetKey(project.rootPath)
+        const cached = this.rootPathExistsCache.get(cacheKey)
+        if (isUncNetworkPath(project.rootPath) && cached && now - cached.checkedAt < UNC_CACHE_TTL_MS) {
+          return cached.exists ? project : { ...project, rootPathMissing: true }
+        }
+        const probed = await probeDirectoryExistsAsync(project.rootPath)
+        if (probed === null) {
+          // Timed out (e.g. unreachable network drive): keep last known state or avoid false missing while slow
+          return cached && !cached.exists ? { ...project, rootPathMissing: true } : project
+        }
+        this.rootPathExistsCache.set(cacheKey, { exists: probed, checkedAt: this.deps.nowFn() })
+        return probed ? project : { ...project, rootPathMissing: true }
+      })
+    )
+    return {
+      projectGroups,
+      projects,
+      sessionGroups,
       sessions,
       interruptedSessions
     }
@@ -469,10 +616,16 @@ export class SessionLifecycleService {
 
   createProject(input: CreateProjectInput): Project {
     const resolved = path.resolve(input.rootPath)
+    const targetKey = normalizeProjectTargetKey(resolved)
+    if (this.relocatingTargetKeys.has(targetKey)) {
+      throw new Error('目标目录正有其他项目在迁移，请稍候重试')
+    }
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
       throw new Error(`Project directory does not exist: ${resolved}`)
     }
-    const existing = this.deps.repo.getProjectByRootPath(resolved)
+    const existing =
+      this.deps.repo.getProjectByRootPath(resolved) ??
+      this.deps.repo.findProjectByNormalizedRootPath(resolved)
     if (existing) {
       this.recordRecentProject(existing)
       return existing
@@ -488,11 +641,15 @@ export class SessionLifecycleService {
       defaultModel: input.defaultModel,
       defaultMode: input.defaultMode
     })
+    this.rootPathExistsCache.delete(targetKey)
     this.recordRecentProject(created)
     return created
   }
 
   updateProject(id: string, patch: UpdateProjectPatch): Project {
+    if (this.relocatingProjects.has(id)) {
+      throw new Error('项目路径正在修改中，请稍候')
+    }
     const updated = this.deps.repo.updateProject(id, patch)
     if (patch.name !== undefined) {
       this.recordRecentProject(updated)
@@ -500,8 +657,213 @@ export class SessionLifecycleService {
     return updated
   }
 
+  async relocateProject(
+    id: string,
+    nextRootPathInput: string,
+    options?: RelocateProjectOptions
+  ): Promise<RelocateProjectResult> {
+    this.deps.assertNotClosing()
+    if (this.deletingProjects.has(id)) throw new Error('项目正在删除，无法修改路径')
+    if (this.relocatingProjects.has(id)) throw new Error('项目路径正在修改中，请勿重复操作')
+
+    const existing = this.deps.repo.getProject(id)
+    if (!existing) throw new Error(`Project not found: ${id}`)
+
+    const trimmedInput = typeof nextRootPathInput === 'string' ? nextRootPathInput.trim() : ''
+    if (!isAbsoluteDirectoryInput(trimmedInput)) {
+      throw new Error('请输入目标目录的绝对路径')
+    }
+    const resolvedNext = path.resolve(trimmedInput)
+    const targetKey = normalizeProjectTargetKey(resolvedNext)
+
+    const reservedByProjectId = this.relocatingTargetKeys.get(targetKey)
+    if (reservedByProjectId && reservedByProjectId !== id) {
+      const other = this.deps.repo.getProject(reservedByProjectId)
+      throw new Error(
+        `目标目录正被项目「${other?.name ?? reservedByProjectId}」迁移占用，请稍候重试`
+      )
+    }
+
+    const isDirBefore = await fs.promises
+      .stat(resolvedNext)
+      .then((st) => st.isDirectory())
+      .catch(() => false)
+    if (!isDirBefore) {
+      throw new Error(`目标目录不存在或不是有效文件夹：${resolvedNext}`)
+    }
+    this.deps.assertNotClosing()
+    if (this.deletingProjects.has(id)) throw new Error('项目正在删除，无法修改路径')
+    if (this.relocatingProjects.has(id)) throw new Error('项目路径正在修改中，请勿重复操作')
+    const reservedAfterStat = this.relocatingTargetKeys.get(targetKey)
+    if (reservedAfterStat && reservedAfterStat !== id) {
+      const other = this.deps.repo.getProject(reservedAfterStat)
+      throw new Error(
+        `目标目录正被项目「${other?.name ?? reservedAfterStat}」迁移占用，请稍候重试`
+      )
+    }
+
+    const conflict = this.deps.repo.findProjectByNormalizedRootPath(resolvedNext, id)
+    if (conflict) {
+      throw new Error(`目标目录已绑定到项目「${conflict.name}」，请勿重复绑定同一目录`)
+    }
+
+    const sessions = this.deps.repo.listSessions(id)
+    const activeApprovalSessionIds = new Set<string>()
+    this.deps.approvalPolicy.collectActiveSessionIds(activeApprovalSessionIds)
+    const busySessions = sessions.filter(
+      (s) =>
+        s.status === 'running' ||
+        s.status === 'waiting-approval' ||
+        s.status === 'waiting-input' ||
+        this.deps.turnExecution.isSessionBusy(s.id) ||
+        this.switchingEngineSessions.has(s.id) ||
+        activeApprovalSessionIds.has(s.id)
+    )
+    if (busySessions.length > 0) {
+      const previewTitles = busySessions
+        .slice(0, 2)
+        .map((s) => `「${s.title}」`)
+        .join('、')
+      const suffix = busySessions.length > 2 ? ` 等 ${busySessions.length} 个会话` : ''
+      throw new Error(
+        `该项目存在正在运行或等待审批/输入的会话（${previewTitles}${suffix}），请先停止后再修改项目路径`
+      )
+    }
+
+    this.relocatingProjects.add(id)
+    this.relocatingTargetKeys.set(targetKey, id)
+    try {
+      const pathChanged = resolvedNext !== existing.rootPath
+      const shouldCloseTerminals = options?.closeTerminals !== false
+      const shouldResetExternalSessions = options?.resetExternalSessions === true
+      const closedTerminalIds: string[] = []
+      let closedAdapterSessions = 0
+
+      if (pathChanged) {
+        const closeTasks = sessions.map(async (session) => {
+          try {
+            await this.deps.adapters[session.engine].closeSession(session.id)
+            closedAdapterSessions += 1
+          } catch {
+            // Ignore cleanup errors for idle/unstarted adapter sessions
+          }
+          this.deps.hostMcp.revokeSessionEndpoint(session.id)
+          this.deps.clearSessionModelCache(session.id)
+          this.deps.clearSessionRateLimitCache(session.id)
+        })
+        await Promise.allSettled(closeTasks)
+        this.deps.assertNotClosing()
+        if (!this.deps.repo.getProject(id)) {
+          throw new Error(`Project not found: ${id}`)
+        }
+
+        // Re-verify target directory & duplicate path conflict after async cleanup (prevents TOCTOU races)
+        const isDirAfter = await fs.promises
+          .stat(resolvedNext)
+          .then((st) => st.isDirectory())
+          .catch(() => false)
+        if (!isDirAfter) {
+          throw new Error(`目标目录在迁移期间已失效或被移除：${resolvedNext}`)
+        }
+        const postCloseConflict = this.deps.repo.findProjectByNormalizedRootPath(resolvedNext, id)
+        if (postCloseConflict) {
+          throw new Error(`目标目录已绑定到项目「${postCloseConflict.name}」，请勿重复绑定同一目录`)
+        }
+
+        this.deps.diffCoordinator.clearProject(existing.rootPath)
+        for (const session of sessions) {
+          this.deps.diffCoordinator.clearSessionUndoAndTurnState(session.id)
+        }
+
+        if (shouldCloseTerminals) {
+          for (const term of this.deps.terminals.listByProject(id)) {
+            this.deps.terminals.close(term.terminalId)
+            closedTerminalIds.push(term.terminalId)
+          }
+        }
+      }
+
+      const nextVcsType = this.deps.vcs.detectKind(resolvedNext)
+      const nextName = options?.syncProjectName
+        ? path.basename(resolvedNext) || resolvedNext
+        : undefined
+      const updated = this.deps.repo.updateProjectRootPath(id, {
+        rootPath: resolvedNext,
+        vcsType: nextVcsType,
+        ...(nextName !== undefined ? { name: nextName } : {})
+      })
+
+      if (pathChanged && shouldResetExternalSessions) {
+        for (const session of sessions) {
+          if (session.externalSessionId) {
+            const resetSession = this.deps.repo.updateSession(session.id, {
+              externalSessionId: null
+            })
+            try {
+              await this.deps.messageStore.writeMetaAsync(resetSession)
+            } catch {
+              // Ignore non-fatal meta sync failure during relocate
+            }
+          }
+        }
+      }
+
+      this.rootPathExistsCache.delete(normalizeProjectTargetKey(existing.rootPath))
+      this.rootPathExistsCache.set(targetKey, { exists: true, checkedAt: this.deps.nowFn() })
+
+      const currentSettings = this.deps.settings.get()
+      const nextRecentProjects = replaceRecentProjectEntry(
+        currentSettings.recentProjects,
+        existing.rootPath,
+        {
+          name: updated.name,
+          rootPath: updated.rootPath,
+          vcsType: updated.vcsType,
+          lastOpenedAt: this.deps.nowFn()
+        }
+      )
+      const nextPreviousRootPaths = recordPreviousProjectRootPath(
+        currentSettings.previousRootPathsByProject,
+        id,
+        existing.rootPath,
+        updated.rootPath
+      )
+      this.deps.updateSettings({
+        recentProjects: nextRecentProjects,
+        previousRootPathsByProject: nextPreviousRootPaths
+      })
+
+      const relocatedEvent = {
+        projectId: id,
+        previousRootPath: existing.rootPath,
+        nextRootPath: updated.rootPath
+      }
+      for (const listener of this.projectRelocatedListeners) {
+        try {
+          listener(relocatedEvent)
+        } catch (err) {
+          this.deps.diagnostics?.warn('core.project-relocated.listener-error', formatDiagnosticError(err))
+        }
+      }
+
+      return {
+        project: updated,
+        previousRootPath: existing.rootPath,
+        previousVcsType: existing.vcsType,
+        closedTerminalIds,
+        closedAdapterSessions
+      }
+    } finally {
+      this.relocatingProjects.delete(id)
+      if (this.relocatingTargetKeys.get(targetKey) === id) {
+        this.relocatingTargetKeys.delete(targetKey)
+      }
+    }
+  }
+
   async deleteProject(id: string): Promise<void> {
     if (this.deletingProjects.has(id)) throw new Error('项目正在删除')
+    if (this.relocatingProjects.has(id)) throw new Error('项目路径正在修改中，请稍候')
     this.deletingProjects.add(id)
     try {
       const targetProject = this.deps.repo.getProject(id)
@@ -511,6 +873,7 @@ export class SessionLifecycleService {
       }
       if (targetProject) {
         this.deps.diffCoordinator.clearProject(targetProject.rootPath)
+        this.rootPathExistsCache.delete(normalizeProjectTargetKey(targetProject.rootPath))
       }
       this.deps.repo.deleteProject(id)
       const currentSettings = this.deps.settings.get()
@@ -528,6 +891,12 @@ export class SessionLifecycleService {
         const nextRules = { ...existingRules }
         delete nextRules[id]
         settingsPatch.approvalRulesByProject = nextRules
+      }
+      const existingPrevRoots = currentSettings.previousRootPathsByProject ?? {}
+      if (id in existingPrevRoots) {
+        const nextPrevRoots = { ...existingPrevRoots }
+        delete nextPrevRoots[id]
+        settingsPatch.previousRootPathsByProject = nextPrevRoots
       }
       if (Object.keys(settingsPatch).length > 0) {
         this.deps.updateSettings(settingsPatch)
@@ -563,6 +932,7 @@ export class SessionLifecycleService {
 
   createSession(input: CreateSessionInput): Session {
     if (this.deletingProjects.has(input.projectId)) throw new Error('项目正在删除')
+    if (this.relocatingProjects.has(input.projectId)) throw new Error('项目路径正在修改，请稍候')
     const project = this.deps.repo.getProject(input.projectId)
     if (!project) throw new Error(`Project not found: ${input.projectId}`)
     const resolved = resolveProjectSessionDefaults(project, this.deps.settings.get(), {

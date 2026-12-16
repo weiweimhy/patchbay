@@ -8,6 +8,7 @@ import type {
   WsConnectionState,
   WsSnapshotSyncEvent
 } from '@shared/gateway'
+import type { DesktopHostEvent } from '@shared/ipc'
 import type { IPatchbayTransport, WorkspaceSnapshot } from '@shared/transport'
 import type {
   ChatMessage,
@@ -157,6 +158,7 @@ export class WebSocketTransport implements IPatchbayTransport {
   private readonly pendingReplays = new Map<string, PendingReplay>()
   private readonly sessionListeners = new Set<(envelope: EventEnvelope) => void>()
   private readonly terminalListeners = new Set<(event: TerminalEvent) => void>()
+  private readonly desktopEventListeners = new Set<(event: DesktopHostEvent) => void>()
   private readonly connectionListeners = new Set<(state: WsConnectionState) => void>()
   private readonly snapshotListeners = new Set<(payload: WsSnapshotSyncPayload) => void>()
 
@@ -348,6 +350,7 @@ export class WebSocketTransport implements IPatchbayTransport {
     this.disconnect()
     this.sessionListeners.clear()
     this.terminalListeners.clear()
+    this.desktopEventListeners.clear()
     this.connectionListeners.clear()
     this.snapshotListeners.clear()
     this.lastSeqBySession.clear()
@@ -819,6 +822,22 @@ export class WebSocketTransport implements IPatchbayTransport {
         }
         return
       }
+      case 'event.project_relocated': {
+        const desktopEvt: DesktopHostEvent = {
+          type: 'project.relocated',
+          projectId: frame.projectId,
+          previousRootPath: frame.previousRootPath,
+          nextRootPath: frame.nextRootPath
+        }
+        for (const listener of [...this.desktopEventListeners]) {
+          try {
+            listener(desktopEvt)
+          } catch (err) {
+            console.error('[Patchbay][WebSocketTransport] desktop event listener error:', err)
+          }
+        }
+        return
+      }
       case 'replay.res': {
         this.handleReplayResponse(frame)
         return
@@ -1135,6 +1154,17 @@ export class WebSocketTransport implements IPatchbayTransport {
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['createProject']>>>('createProject', input)
   updateProject = (id: string, patch: Parameters<IPatchbayTransport['updateProject']>[1]) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['updateProject']>>>('updateProject', id, patch)
+  relocateProject = (
+    id: string,
+    nextRootPath: string,
+    options?: Parameters<IPatchbayTransport['relocateProject']>[2]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['relocateProject']>>>(
+      'relocateProject',
+      id,
+      nextRootPath,
+      options
+    )
   deleteProject = (id: string) => this.invokeRpc<void>('deleteProject', id)
   reorderProjects = (items: Parameters<IPatchbayTransport['reorderProjects']>[0]) =>
     this.invokeRpc<void>('reorderProjects', items)
@@ -1746,5 +1776,10 @@ export class WebSocketTransport implements IPatchbayTransport {
       input
     )
 
-  subscribeDesktopEvents = () => () => {}
+  subscribeDesktopEvents = (listener: (event: DesktopHostEvent) => void) => {
+    this.desktopEventListeners.add(listener)
+    return () => {
+      this.desktopEventListeners.delete(listener)
+    }
+  }
 }

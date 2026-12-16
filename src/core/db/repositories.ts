@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import path from 'node:path'
 import type Database from 'better-sqlite3'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import { normalizeModelId, normalizeNullableUnifiedMode } from '@shared/sessionDefaults'
@@ -16,6 +17,13 @@ import type {
   UsageRecord,
   VcsKind
 } from '@shared/types'
+
+function normalizeProjectPathKey(rawPath: string): string {
+  const trimmed = rawPath.trim()
+  if (!trimmed) return ''
+  const resolved = path.resolve(trimmed).replace(/[\\/]+$/, '')
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
 
 interface ProjectGroupRow {
   id: string
@@ -291,6 +299,18 @@ export class PatchbayRepository {
     return row ? mapProject(row) : null
   }
 
+  findProjectByNormalizedRootPath(rootPath: string, excludeProjectId?: string): Project | null {
+    const normalizedTarget = normalizeProjectPathKey(rootPath)
+    if (!normalizedTarget) return null
+    for (const project of this.listProjects()) {
+      if (excludeProjectId && project.id === excludeProjectId) continue
+      if (normalizeProjectPathKey(project.rootPath) === normalizedTarget) {
+        return project
+      }
+    }
+    return null
+  }
+
   createProject(input: {
     name: string
     rootPath: string
@@ -362,6 +382,23 @@ export class PatchbayRepository {
         patch.vcsType ?? existing.vcsType,
         id
       )
+    return this.getProject(id)!
+  }
+
+  updateProjectRootPath(
+    id: string,
+    input: { rootPath: string; vcsType: VcsKind; name?: string }
+  ): Project {
+    const existing = this.getProject(id)
+    if (!existing) throw new Error(`Project not found: ${id}`)
+    const nextName = input.name !== undefined && input.name.trim() ? input.name.trim() : existing.name
+    this.db
+      .prepare(
+        `UPDATE projects
+         SET root_path = ?, vcs_type = ?, name = ?
+         WHERE id = ?`
+      )
+      .run(input.rootPath, input.vcsType, nextName, id)
     return this.getProject(id)!
   }
 

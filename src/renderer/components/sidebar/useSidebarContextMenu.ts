@@ -13,6 +13,7 @@ import {
   ExternalLink,
   FolderInput,
   FolderPlus,
+  FolderSync,
   Palette,
   Pencil,
   Pin,
@@ -115,6 +116,7 @@ export interface UseSidebarContextMenuParams {
   handleQuickCreateSession: (project: Project, groupId?: string | null) => Promise<void>
   openNewSessionGroupForm: (projectId: string) => void
   openProjectDefaultsSettings: (projectId: string) => void
+  openRelocateProjectModal: (project: Project) => void
   startInlineEdit: (target: InlineEditTarget, initialValue: string) => void
   setSelectedSessionIds: (ids: string[]) => void
   runBatchAction: (
@@ -646,6 +648,14 @@ export function useSidebarContextMenu(params: UseSidebarContextMenuParams) {
           disabled: !caps.canManageHostProjects,
           disabledReason: caps.hostProjectsReason ?? undefined,
           onSelect: () => cur.startInlineEdit({ kind: 'project', id: project.id }, project.name)
+        },
+        {
+          id: 'proj-relocate',
+          label: project.rootPathMissing ? '重新定位项目路径…' : '修改项目路径…',
+          icon: menuIcon(FolderSync),
+          disabled: !caps.canManageHostProjects,
+          disabledReason: caps.hostProjectsReason ?? undefined,
+          onSelect: () => cur.openRelocateProjectModal(project)
         },
         {
           id: 'proj-default-engine',

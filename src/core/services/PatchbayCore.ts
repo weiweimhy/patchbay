@@ -73,6 +73,8 @@ import type {
   PinnedSkillBinding,
   Project,
   ProjectGroup,
+  RelocateProjectOptions,
+  RelocateProjectResult,
   RemoveApprovalRuleInput,
   RestoreBackupResult,
   RestoreBackupSource,
@@ -530,7 +532,7 @@ export class PatchbayCore {
       requireProject: (projectId) => this.sessionLifecycle.requireProject(projectId)
     })
 
-    registerCoreAsyncHooks(this, { search: (i) => (this.assertNotClosing(), this.sessionSearch.searchAsync(i)), listDiffs: (s) => this.sessionDiffCoordinator.listSessionDiffsAsync(s), getMessages: (s) => (this.assertNotClosing(), this.messageStore.readMessagesAsync(s)) })
+    registerCoreAsyncHooks(this, { search: (i) => (this.assertNotClosing(), this.sessionSearch.searchAsync(i)), listDiffs: (s) => this.sessionDiffCoordinator.listSessionDiffsAsync(s), getMessages: (s) => (this.assertNotClosing(), this.messageStore.readMessagesAsync(s)), getWorkspace: () => (this.assertNotClosing(), this.sessionLifecycle.getWorkspaceAsync()) })
 
     const sessionReference = new SessionReferenceService({
       repo: this.repo,
@@ -648,30 +650,26 @@ export class PatchbayCore {
 
   subscribeSessionEvents(listener: (envelope: EventEnvelope) => void): () => void {
     this.sessionListeners.add(listener)
-    return () => {
-      this.sessionListeners.delete(listener)
-    }
+    return () => { this.sessionListeners.delete(listener) }
   }
 
   subscribeSettingsChanged(listener: (settings: PatchbaySettings) => void): () => void {
     this.settingsListeners.add(listener)
-    return () => {
-      this.settingsListeners.delete(listener)
-    }
+    return () => { this.settingsListeners.delete(listener) }
   }
 
   subscribeGatewayStatusChanged(listener: (status: RemoteGatewayStatus) => void): () => void {
     this.gatewayStatusListeners.add(listener)
-    return () => {
-      this.gatewayStatusListeners.delete(listener)
-    }
+    return () => { this.gatewayStatusListeners.delete(listener) }
   }
 
   subscribeRemoteSecurityEvents(listener: (event: RemoteDeviceSecurityEvent) => void): () => void {
     this.remoteSecurityListeners.add(listener)
-    return () => {
-      this.remoteSecurityListeners.delete(listener)
-    }
+    return () => { this.remoteSecurityListeners.delete(listener) }
+  }
+
+  subscribeProjectRelocated(listener: (e: { projectId: string; previousRootPath: string; nextRootPath: string }) => void): () => void {
+    return this.sessionLifecycle.subscribeProjectRelocated(listener)
   }
 
   setPowerAwakeStateProvider(provider: (() => boolean) | null): void {
@@ -895,6 +893,10 @@ export class PatchbayCore {
 
   updateProject(id: string, patch: UpdateProjectPatch): Project {
     return this.sessionLifecycle.updateProject(id, patch)
+  }
+
+  async relocateProject(id: string, nextRootPath: string, options?: RelocateProjectOptions): Promise<RelocateProjectResult> {
+    return this.sessionLifecycle.relocateProject(id, nextRootPath, options)
   }
 
   async deleteProject(id: string): Promise<void> {
@@ -1158,7 +1160,7 @@ export class PatchbayCore {
   }
 
   async resolveWorkspaceLink(projectId: string, rawHref: string) {
-    return this.files.resolveLink(this.sessionLifecycle.requireProject(projectId).rootPath, rawHref)
+    return this.files.resolveLink(this.sessionLifecycle.requireProject(projectId).rootPath, rawHref, this.settings.get().previousRootPathsByProject?.[projectId])
   }
 
   async readExternalFile(rawHref: string): Promise<ExternalFileContentResult> {

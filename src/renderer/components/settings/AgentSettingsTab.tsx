@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Clock, Plus, ShieldCheck, Trash2 } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Clock, FolderSync, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import type { ApprovalRuleKind, ApprovalRuleMatchType } from '@shared/types'
 import { useChatStore } from '../../stores/chatStore'
@@ -10,6 +10,7 @@ import {
   MAX_WATCHDOG_STALL_SECONDS,
   MIN_WATCHDOG_STALL_SECONDS
 } from '../../utils/settingsHelpers'
+import { RelocateProjectModal } from '../RelocateProjectModal'
 import { useSettingsDraft } from './SettingsDraftContext'
 
 export const AgentSettingsTab: React.FC = () => {
@@ -22,6 +23,7 @@ export const AgentSettingsTab: React.FC = () => {
     settingsFocusProjectId,
     clearSettingsFocusProjectId,
     updateProject,
+    caps,
     isReadOnlyRemote,
     draft,
     setDraftField,
@@ -50,6 +52,7 @@ export const AgentSettingsTab: React.FC = () => {
 
   // Local UI state for project defaults save action
   const [savingProjectDefaults, setSavingProjectDefaults] = useState(false)
+  const [relocateModalOpen, setRelocateModalOpen] = useState(false)
   const [projectDefaultsFeedback, setProjectDefaultsFeedback] = useState<{
     ok: boolean
     text: string
@@ -298,7 +301,8 @@ export const AgentSettingsTab: React.FC = () => {
   )
 
   return (
-    <fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>
+    <>
+      <fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>
       <div
         className={sectionClass('section-agent-defaults')}
         data-settings-section="section-agent-defaults"
@@ -423,6 +427,59 @@ export const AgentSettingsTab: React.FC = () => {
                   </select>
                 </label>
               </div>
+              {selectedProjectForDefaults && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    padding: '7px 10px',
+                    borderRadius: 6,
+                    background: 'var(--bg-2)',
+                    border: '1px solid var(--border-subtle)'
+                  }}
+                >
+                  <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span style={{ fontSize: 11, color: 'var(--text-2)' }}>
+                      项目目录路径
+                      {selectedProjectForDefaults.rootPathMissing && (
+                        <strong style={{ color: 'var(--red)', marginLeft: 6 }}>（目录不存在）</strong>
+                      )}
+                    </span>
+                    <span
+                      className="ellipsis"
+                      title={selectedProjectForDefaults.rootPath}
+                      style={{
+                        fontFamily: 'var(--mono)',
+                        fontSize: 12,
+                        color: selectedProjectForDefaults.rootPathMissing
+                          ? 'var(--red)'
+                          : 'var(--text-1)'
+                      }}
+                    >
+                      {selectedProjectForDefaults.rootPath}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isReadOnlyRemote || !caps.canManageHostProjects}
+                    title={caps.hostProjectsReason ?? '修改项目绑定的本地目录路径'}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      flexShrink: 0
+                    }}
+                    onClick={() => setRelocateModalOpen(true)}
+                  >
+                    <FolderSync size={13} />
+                    <span>
+                      {selectedProjectForDefaults.rootPathMissing ? '重新定位…' : '更改路径…'}
+                    </span>
+                  </button>
+                </div>
+              )}
               <div className="settings-two-col">
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                   <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
@@ -553,6 +610,11 @@ export const AgentSettingsTab: React.FC = () => {
                     >
                       <span className="ellipsis" style={{ fontWeight: active ? 600 : 400 }}>
                         {proj.name}
+                        {proj.rootPathMissing && (
+                          <span style={{ color: 'var(--red)', marginLeft: 6, fontSize: 11 }}>
+                            (路径失效)
+                          </span>
+                        )}
                       </span>
                       <span
                         style={{
@@ -804,6 +866,19 @@ export const AgentSettingsTab: React.FC = () => {
           )}
         </div>
       </div>
-    </fieldset>
+      </fieldset>
+      <RelocateProjectModal
+        open={relocateModalOpen && Boolean(selectedProjectForDefaults)}
+        project={selectedProjectForDefaults}
+        sessions={sessions}
+        onClose={() => setRelocateModalOpen(false)}
+        onRelocated={(res) => {
+          setProjectDefaultsFeedback({
+            ok: true,
+            text: `已将「${res.project.name}」路径更新为 ${res.project.rootPath}`
+          })
+        }}
+      />
+    </>
   )
 }

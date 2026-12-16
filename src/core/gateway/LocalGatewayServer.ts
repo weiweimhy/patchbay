@@ -13,6 +13,7 @@ import { DEFAULT_REMOTE_GATEWAY, type SettingsStore } from '../config/SettingsSt
 import { resolveProjectFile, resolveSafeProjectPath } from '../files/FileTreeService'
 import {
   getSessionMessagesAsync,
+  getWorkspaceAsync,
   listSessionDiffsAsync,
   searchSessionMessagesAsync
 } from '../services/coreAsyncDispatch'
@@ -104,6 +105,7 @@ export class LocalGatewayServer {
   private starting: Promise<RemoteGatewayStatus> | null = null
   private stopping: Promise<void> | null = null
   private removeRevocationListener?: () => void
+  private removeProjectRelocatedListener?: () => void
   private readonly connections = new Map<WebSocket, Connection>()
   private readonly devices = new Map<string, Set<Connection>>()
   private startedAt: number | null = null
@@ -153,6 +155,20 @@ export class LocalGatewayServer {
     this.server = server
     this.wsServer = wss
     this.removeRevocationListener = this.options.pairing.onDeviceRevoked((id, reason) => this.disconnectDevice(id, reason))
+    this.removeProjectRelocatedListener =
+      typeof this.options.core.subscribeProjectRelocated === 'function'
+        ? this.options.core.subscribeProjectRelocated((event) => {
+            for (const conn of this.connections.values()) {
+              if (!conn.device) continue
+              send(conn.ws, {
+                type: 'event.project_relocated',
+                projectId: event.projectId,
+                previousRootPath: event.previousRootPath,
+                nextRootPath: event.nextRootPath
+              })
+            }
+          })
+        : undefined
     server.on('upgrade', (req, socket, head) => {
       let status = 0
       try {
@@ -576,6 +592,8 @@ export class LocalGatewayServer {
           data = await listSessionDiffsAsync(core, args[0] as string)
         } else if (method === 'getSessionMessages') {
           data = await getSessionMessagesAsync(core, args[0] as string)
+        } else if (method === 'getWorkspace') {
+          data = await getWorkspaceAsync(core)
         } else {
           data = await invoke.apply(core, args)
         }
@@ -654,6 +672,8 @@ export class LocalGatewayServer {
     const wasRunning = this.port !== null || this.startedAt !== null
     this.removeRevocationListener?.()
     this.removeRevocationListener = undefined
+    this.removeProjectRelocatedListener?.()
+    this.removeProjectRelocatedListener = undefined
     for (const conn of this.connections.values()) { this.release(conn); conn.ws.terminate() }
     for (const ws of this.wsServer?.clients ?? []) ws.terminate()
     this.wsServer?.close()

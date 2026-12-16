@@ -156,6 +156,12 @@ export type GatewayServerFrame =
   | { type: 'event.session'; envelope: EventEnvelope }
   | { type: 'event.terminal'; event: TerminalEvent }
   | {
+      type: 'event.project_relocated'
+      projectId: string
+      previousRootPath: string
+      nextRootPath: string
+    }
+  | {
       type: 'replay.res'
       id: string
       sessionId: string

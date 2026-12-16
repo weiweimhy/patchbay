@@ -35,6 +35,12 @@ export type DesktopHostEvent =
       deviceId: string
       kind: import('./gateway').RemoteDeviceSecurityEventKind
     }
+  | {
+      type: 'project.relocated'
+      projectId: string
+      previousRootPath: string
+      nextRootPath: string
+    }
 
 export interface IpcInvokePayload {
   method: string

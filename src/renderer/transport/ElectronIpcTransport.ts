@@ -88,6 +88,17 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     invoke<ReturnType<IPatchbayTransport['createProject']>>('createProject', input)
   updateProject = (id: string, patch: Parameters<IPatchbayTransport['updateProject']>[1]) =>
     invoke<ReturnType<IPatchbayTransport['updateProject']>>('updateProject', id, patch)
+  relocateProject = (
+    id: string,
+    nextRootPath: string,
+    options?: Parameters<IPatchbayTransport['relocateProject']>[2]
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['relocateProject']>>(
+      'relocateProject',
+      id,
+      nextRootPath,
+      options
+    )
   deleteProject = (id: string) => invoke<void>('deleteProject', id)
   reorderProjects = (items: Parameters<IPatchbayTransport['reorderProjects']>[0]) =>
     invoke<void>('reorderProjects', items)

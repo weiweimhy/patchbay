@@ -9,6 +9,8 @@ import type {
   PinnedSkillBinding,
   Project,
   ProjectGroup,
+  RelocateProjectOptions,
+  RelocateProjectResult,
   Session,
   SessionBatchAction,
   SessionGroup
@@ -100,6 +102,12 @@ export interface WorkspaceState {
       Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine' | 'defaultModel' | 'defaultMode'>
     >
   ): Promise<void>
+  relocateProject(
+    id: string,
+    nextRootPath: string,
+    options?: RelocateProjectOptions
+  ): Promise<RelocateProjectResult>
+  handleProjectRelocatedEvent(projectId: string, nextRootPath: string): Promise<void>
   deleteProject(id: string): Promise<void>
   reorderProjects(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>
 
@@ -183,8 +191,10 @@ export interface WorkspaceStoreDeps {
     | 'batchSessions'
     | 'deleteSession'
   > &
-    Partial<Pick<IPatchbayTransport, 'switchEmptySessionEngine'>>
+    Partial<Pick<IPatchbayTransport, 'switchEmptySessionEngine' | 'relocateProject'>>
   getTransportMode: () => TransportMode
+  onProjectRelocated?: (projectId: string, projectSessionIds: string[]) => void
+  onProjectRelocatedRefreshed?: (projectId: string) => void
 }
 
 export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
@@ -195,6 +205,8 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
   let sessionCreateSeq = 0
   let probeSeq = 0
   let settingsSeq = 0
+  const inFlightRelocateProjects = new Set<string>()
+  const recentLocalRelocateByProject = new Map<string, { nextRootPath: string; ts: number }>()
 
   return create<WorkspaceState>((set, get) => ({
     projectGroups: [],
@@ -224,6 +236,8 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
     reset() {
       generation++
       workspaceSyncSeq++
+      inFlightRelocateProjects.clear()
+      recentLocalRelocateByProject.clear()
       set({
         projectGroups: [],
         projects: [],
@@ -572,6 +586,61 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
     async updateProject(id, patch) {
       await deps.transport.updateProject(id, patch)
       await get().refreshWorkspace()
+    },
+
+    async relocateProject(id, nextRootPath, options) {
+      if (typeof deps.transport.relocateProject !== 'function') {
+        throw new Error('当前传输层不支持修改项目路径')
+      }
+      const projectSessionIds = get()
+        .sessions.filter((s) => s.projectId === id)
+        .map((s) => s.id)
+      inFlightRelocateProjects.add(id)
+      let result: RelocateProjectResult
+      try {
+        result = await deps.transport.relocateProject(id, nextRootPath, options)
+        recentLocalRelocateByProject.set(id, {
+          nextRootPath: result.project.rootPath,
+          ts: Date.now()
+        })
+      } finally {
+        inFlightRelocateProjects.delete(id)
+      }
+      deps.onProjectRelocated?.(id, projectSessionIds)
+      await get().refreshWorkspace()
+      try {
+        const latestSettings = await deps.transport.getSettings()
+        set({ settings: latestSettings })
+      } catch {
+        // Ignore transient settings refresh failure after relocate
+      }
+      if (get().selectedProjectId === id) {
+        deps.onProjectRelocatedRefreshed?.(id)
+      }
+      return result
+    },
+
+    async handleProjectRelocatedEvent(projectId, nextRootPath) {
+      if (inFlightRelocateProjects.has(projectId)) {
+        return
+      }
+      const recent = recentLocalRelocateByProject.get(projectId)
+      if (recent && recent.nextRootPath === nextRootPath && Date.now() - recent.ts < 2000) {
+        recentLocalRelocateByProject.delete(projectId)
+        return
+      }
+      const projectSessionIds = get()
+        .sessions.filter((s) => s.projectId === projectId)
+        .map((s) => s.id)
+      deps.onProjectRelocated?.(projectId, projectSessionIds)
+      try {
+        await get().refreshWorkspace()
+        if (get().selectedProjectId === projectId) {
+          deps.onProjectRelocatedRefreshed?.(projectId)
+        }
+      } catch {
+        // Ignore transient refresh failures on broadcast
+      }
     },
 
     async deleteProject(id) {

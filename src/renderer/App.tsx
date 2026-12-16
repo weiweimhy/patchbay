@@ -870,8 +870,14 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   }, [isLocalElectron, activeSessionId])
 
   useEffect(() => {
-    if (!isLocalElectron) return
     const unsub = transport.subscribeDesktopEvents?.((evt) => {
+      if (evt.type === 'project.relocated') {
+        void useWorkspaceStore
+          .getState()
+          .handleProjectRelocatedEvent(evt.projectId, evt.nextRootPath)
+        return
+      }
+      if (!isLocalElectron) return
       if (evt.type === 'notification.sound') {
         playDesktopNotificationSound(evt.kind)
         return
@@ -946,7 +952,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     return () => {
       unsub?.()
     }
-  }, [isLocalElectron])
+  }, [isLocalElectron, effectiveMode])
 
   const shouldSubscribeTerminal =
     !useMobileLayout &&

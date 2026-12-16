@@ -1383,7 +1383,11 @@ export class FileTreeService {
       )
   }
 
-  async resolveLink(projectRoot: string, rawHref: string): Promise<ResolvedWorkspaceLink> {
+  async resolveLink(
+    projectRoot: string,
+    rawHref: string,
+    previousRootPaths?: readonly string[]
+  ): Promise<ResolvedWorkspaceLink> {
     const extracted = extractNormalizedLinkTarget(rawHref)
     if (extracted.kind === 'denied') {
       return { isWorkspaceFile: false }
@@ -1424,6 +1428,49 @@ export class FileTreeService {
             }
           } catch {
             // Ignore symlink/containment failures and fall through
+          }
+        }
+      }
+    }
+
+    // Step 1.5: Remap legacy absolute/file:/// links recorded under a previous project rootPath
+    // Note: Step 1 already returned if the file existed under current projectRoot; reaching here
+    // means the exact path was absent (including when an old subdirectory was hoisted into a parent root).
+    if (
+      extracted.isAbsoluteInput &&
+      previousRootPaths &&
+      previousRootPaths.length > 0
+    ) {
+      const normalizedInput = stripLocalNamespace(extracted.pathPart).replace(/\\/g, '/')
+      const validAbsoluteInput =
+        normalizedInput.length > 0 &&
+        !normalizedInput.includes('\0') &&
+        !normalizedInput.startsWith('//') &&
+        !/^[a-z]:(?!\/)/i.test(normalizedInput) &&
+        (process.platform === 'win32' || !/^[a-z]:/i.test(normalizedInput))
+
+      if (validAbsoluteInput) {
+        const targetAbs = path.resolve(normalizedInput)
+        for (const prevRootRaw of previousRootPaths) {
+          const trimmedPrev = typeof prevRootRaw === 'string' ? prevRootRaw.trim() : ''
+          if (!trimmedPrev || trimmedPrev.includes('\0')) continue
+          const resolvedPrevRoot = path.resolve(stripLocalNamespace(trimmedPrev))
+          const relFromPrev = path.relative(resolvedPrevRoot, targetAbs)
+          if (!relFromPrev || escapesRoot(relFromPrev)) continue
+          const normalizedRel = normalizeRelPath(relFromPrev)
+          if (!normalizedRel) continue
+          try {
+            const remappedAbs = await resolveSafeProjectPathAsync(projectRoot, normalizedRel)
+            if ((await safeStat(remappedAbs))?.isFile()) {
+              return {
+                isWorkspaceFile: true,
+                relPath: normalizedRel,
+                startLine: extracted.startLine,
+                endLine: extracted.endLine
+              }
+            }
+          } catch {
+            // Reject symlinks/junctions escaping the current projectRoot and continue checking
           }
         }
       }

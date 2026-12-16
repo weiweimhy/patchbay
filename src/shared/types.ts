@@ -48,6 +48,25 @@ export interface Project {
   defaultModel: string | null
   defaultMode: UnifiedMode | null
   createdAt: number
+  /** Runtime hint hydrated by getWorkspace() when `rootPath` no longer exists on disk. */
+  rootPathMissing?: boolean
+}
+
+export interface RelocateProjectOptions {
+  /** Whether to close existing terminals belonging to this project (default: true). */
+  closeTerminals?: boolean
+  /** Whether to also update project name to the new directory basename (default: false). */
+  syncProjectName?: boolean
+  /** Whether to clear persisted externalSessionId on project sessions so next turns start fresh in the new directory (default: false). */
+  resetExternalSessions?: boolean
+}
+
+export interface RelocateProjectResult {
+  project: Project
+  previousRootPath: string
+  previousVcsType: VcsKind
+  closedTerminalIds: string[]
+  closedAdapterSessions: number
 }
 
 export interface SessionGroup {
@@ -566,6 +585,8 @@ export interface PatchbaySettings {
   pinnedProjectGroupIds?: string[]
   /** Pinned single-layer session group IDs persisted in settings.json (zero DB schema change). */
   pinnedSessionGroupIds?: string[]
+  /** Historical project root paths persisted in settings.json (zero DB schema change) for remapping legacy absolute file links. */
+  previousRootPathsByProject?: Record<string, string[]>
 }
 
 export interface FileTreeEntry {

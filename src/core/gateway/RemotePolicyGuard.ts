@@ -38,7 +38,7 @@ const terminals = new Set(['listTerminals', 'createTerminal', 'writeTerminal', '
 const ide = new Set(['testExternalIde', 'openInExternalIde'])
 const hostWrites = new Set([
   'deleteProjectGroup', 'deleteProject', 'deleteSessionGroup', 'deleteSession', 'runTtlCleanup',
-  'updateSettings', 'createProject', 'updateProject', 'createGlobalPlugin',
+  'updateSettings', 'createProject', 'updateProject', 'relocateProject', 'createGlobalPlugin',
   'updateGlobalPlugin', 'deleteGlobalPlugin', 'reorderGlobalPlugins', 'setPluginRuntimeStatus',
   'addApprovalRule', 'removeApprovalRule'
 ])

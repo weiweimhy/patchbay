@@ -242,6 +242,69 @@ export function upsertRecentProjectEntry(
   return sanitizeRecentProjects([entry, ...(current ?? [])])
 }
 
+export function replaceRecentProjectEntry(
+  current: readonly RecentProjectEntry[] | undefined,
+  previousRootPath: string,
+  entry: RecentProjectEntry
+): RecentProjectEntry[] {
+  const prevKey = normalizeRecentPathKey(previousRootPath)
+  const filtered = (current ?? []).filter((item) => normalizeRecentPathKey(item.rootPath) !== prevKey)
+  return sanitizeRecentProjects([entry, ...filtered])
+}
+
+const MAX_PREVIOUS_ROOT_PATHS_PER_PROJECT = 10
+
+export function sanitizePreviousRootPathsByProject(raw: unknown): Record<string, string[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, string[]> = {}
+  for (const [projectId, list] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanId = projectId.trim()
+    if (!cleanId || !Array.isArray(list)) continue
+    const seen = new Set<string>()
+    const nextList: string[] = []
+    for (const item of list) {
+      if (typeof item !== 'string') continue
+      const trimmed = item.trim()
+      if (!trimmed || trimmed.includes('\0')) continue
+      const key = normalizeRecentPathKey(trimmed)
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      nextList.push(trimmed)
+      if (nextList.length >= MAX_PREVIOUS_ROOT_PATHS_PER_PROJECT) break
+    }
+    if (nextList.length > 0) {
+      out[cleanId] = nextList
+    }
+  }
+  return out
+}
+
+export function recordPreviousProjectRootPath(
+  current: Readonly<Record<string, string[]>> | undefined,
+  projectId: string,
+  previousRootPath: string,
+  nextRootPath: string
+): Record<string, string[]> {
+  const cleanId = projectId.trim()
+  const base = sanitizePreviousRootPathsByProject(current)
+  if (!cleanId) return base
+  const prevKey = normalizeRecentPathKey(previousRootPath)
+  const nextKey = normalizeRecentPathKey(nextRootPath)
+  const existing = base[cleanId] ?? []
+  const merged = [
+    ...(prevKey && prevKey !== nextKey ? [previousRootPath.trim()] : []),
+    ...existing
+  ].filter((p) => {
+    const k = normalizeRecentPathKey(p)
+    return Boolean(k) && k !== nextKey
+  })
+  const sanitized = sanitizePreviousRootPathsByProject({ ...base, [cleanId]: merged })
+  if (!sanitized[cleanId] || sanitized[cleanId].length === 0) {
+    delete sanitized[cleanId]
+  }
+  return sanitized
+}
+
 export const DEFAULT_SETTINGS: PatchbaySettings = {
   remoteGateway: DEFAULT_REMOTE_GATEWAY,
   svnPath: null,
@@ -265,7 +328,8 @@ export const DEFAULT_SETTINGS: PatchbaySettings = {
   shortcuts: DEFAULT_SHORTCUT_SETTINGS,
   promptTemplates: [],
   pinnedProjectGroupIds: [],
-  pinnedSessionGroupIds: []
+  pinnedSessionGroupIds: [],
+  previousRootPathsByProject: {}
 }
 
 function isColorMode(value: unknown): value is ColorMode {
@@ -609,7 +673,8 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
     shortcuts: sanitizeShortcutSettings(input.shortcuts),
     promptTemplates: sanitizePromptTemplates(input.promptTemplates),
     pinnedProjectGroupIds: sanitizePinnedGroupIds(input.pinnedProjectGroupIds),
-    pinnedSessionGroupIds: sanitizePinnedGroupIds(input.pinnedSessionGroupIds)
+    pinnedSessionGroupIds: sanitizePinnedGroupIds(input.pinnedSessionGroupIds),
+    previousRootPathsByProject: sanitizePreviousRootPathsByProject(input.previousRootPathsByProject)
   }
 }
 
@@ -758,7 +823,11 @@ export class SettingsStore {
       pinnedSessionGroupIds:
         patch.pinnedSessionGroupIds !== undefined
           ? patch.pinnedSessionGroupIds
-          : current.pinnedSessionGroupIds ?? []
+          : current.pinnedSessionGroupIds ?? [],
+      previousRootPathsByProject:
+        patch.previousRootPathsByProject !== undefined
+          ? patch.previousRootPathsByProject
+          : current.previousRootPathsByProject ?? {}
     })
     this.writeAtomic(next)
     this.cached = next
