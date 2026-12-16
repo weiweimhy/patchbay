@@ -1,0 +1,211 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 860" width="1280" height="860">
+  <defs>
+    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#1E293B" />
+    </pattern>
+
+    <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#22D3EE" />
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#60A5FA" />
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#34D399" />
+    </marker>
+    <marker id="arrow-orange" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#FB923C" />
+    </marker>
+    <marker id="arrow-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#FB7185" />
+    </marker>
+
+    <filter id="soft-shadow" x="-10%" y="-10%" width="125%" height="130%">
+      <feDropShadow dx="0" dy="5" stdDeviation="8" flood-color="#020617" flood-opacity="0.35" />
+    </filter>
+
+    <linearGradient id="card-sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.00" />
+    </linearGradient>
+  </defs>
+
+  <style>
+    .font-sans { font-family: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, sans-serif; }
+    .font-mono { font-family: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', Consolas, monospace; }
+    .title { font-size: 24px; font-weight: 700; fill: #F1F5F9; }
+    .subtitle { font-size: 13px; font-weight: 400; fill: #94A3B8; }
+    .actor-title { font-size: 14px; font-weight: 700; fill: #F1F5F9; }
+    .actor-sub { font-size: 11px; font-weight: 500; fill: #94A3B8; }
+    .phase-title { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; }
+    .msg-text { font-size: 12px; font-weight: 600; fill: #F1F5F9; }
+    .msg-code { font-size: 11.5px; font-weight: 500; fill: #CBD5E1; }
+    .branch-title { font-size: 12.5px; font-weight: 700; }
+    .branch-desc { font-size: 11.5px; font-weight: 400; fill: #CBD5E1; }
+  </style>
+
+  <!-- ==================== Layer 1: 背景与标题 ==================== -->
+  <g id="layer-bg">
+    <rect x="0" y="0" width="1280" height="860" fill="#0F172A" />
+    <rect x="0" y="0" width="1280" height="860" fill="url(#dot-grid)" />
+    <text x="40" y="46" class="font-sans title">Patchbay 远程连接端到端通信时序图</text>
+    <text x="40" y="70" class="font-sans subtitle">一次配对 → 首帧鉴权 → 权限裁决与实时流推送 → 弱网心跳重连与 seq 无损追帧</text>
+  </g>
+
+  <!-- ==================== Layer 2: 阶段背景分区 ==================== -->
+  <g id="layer-regions">
+    <!-- 阶段 1 -->
+    <rect x="40" y="164" width="1200" height="128" rx="12" fill="#22D3EE" fill-opacity="0.05" stroke="#22D3EE" stroke-opacity="0.32" stroke-width="1.2" />
+    <rect x="52" y="174" width="280" height="22" rx="5" fill="#22D3EE" fill-opacity="0.18" />
+    <text x="64" y="189" class="font-sans phase-title" fill="#67E8F9">PHASE 1 · 一次性配对换长期 Token (HTTP)</text>
+
+    <!-- 阶段 2 -->
+    <rect x="40" y="306" width="1200" height="126" rx="12" fill="#60A5FA" fill-opacity="0.05" stroke="#60A5FA" stroke-opacity="0.32" stroke-width="1.2" />
+    <rect x="52" y="316" width="286" height="22" rx="5" fill="#60A5FA" fill-opacity="0.18" />
+    <text x="64" y="331" class="font-sans phase-title" fill="#93C5FD">PHASE 2 · WebSocket 建连与首帧鉴权 (WSS)</text>
+
+    <!-- 阶段 3 -->
+    <rect x="40" y="446" width="1200" height="140" rx="12" fill="#34D399" fill-opacity="0.05" stroke="#34D399" stroke-opacity="0.32" stroke-width="1.2" />
+    <rect x="52" y="456" width="268" height="22" rx="5" fill="#34D399" fill-opacity="0.18" />
+    <text x="64" y="471" class="font-sans phase-title" fill="#6EE7B7">PHASE 3 · 日常双向 RPC 与实时事件推送</text>
+
+    <!-- 阶段 4 -->
+    <rect x="40" y="600" width="1200" height="180" rx="12" fill="#FB923C" fill-opacity="0.05" stroke="#FB923C" stroke-opacity="0.35" stroke-width="1.2" />
+    <rect x="52" y="610" width="268" height="22" rx="5" fill="#FB923C" fill-opacity="0.18" />
+    <text x="64" y="625" class="font-sans phase-title" fill="#FDBA74">PHASE 4 · 弱网断线重连与 seq 无损追帧</text>
+  </g>
+
+  <!-- ==================== Layer 3: 泳道竖线与通信箭头 ==================== -->
+  <g id="layer-edges" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- 4 条垂直泳道生命线 -->
+    <line x1="180" y1="148" x2="180" y2="796" stroke="#22D3EE" stroke-opacity="0.4" stroke-width="1.5" stroke-dasharray="6 5" />
+    <line x1="480" y1="148" x2="480" y2="796" stroke="#60A5FA" stroke-opacity="0.4" stroke-width="1.5" stroke-dasharray="6 5" />
+    <line x1="796" y1="148" x2="796" y2="796" stroke="#FB7185" stroke-opacity="0.4" stroke-width="1.5" stroke-dasharray="6 5" />
+    <line x1="1104" y1="148" x2="1104" y2="796" stroke="#34D399" stroke-opacity="0.4" stroke-width="1.5" stroke-dasharray="6 5" />
+
+    <!-- Phase 1 消息线 -->
+    <line x1="184" y1="234" x2="474" y2="234" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrow-cyan)" />
+    <line x1="486" y1="234" x2="790" y2="234" stroke="#60A5FA" stroke-width="2" marker-end="url(#arrow-blue)" />
+    <line x1="790" y1="274" x2="186" y2="274" stroke="#22D3EE" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-cyan)" />
+
+    <!-- Phase 2 消息线 -->
+    <line x1="184" y1="362" x2="474" y2="362" stroke="#60A5FA" stroke-width="2" marker-end="url(#arrow-blue)" />
+    <line x1="486" y1="362" x2="790" y2="362" stroke="#60A5FA" stroke-width="2" marker-end="url(#arrow-blue)" />
+    <line x1="790" y1="414" x2="186" y2="414" stroke="#60A5FA" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#arrow-blue)" />
+
+    <!-- Phase 3 消息线 -->
+    <line x1="184" y1="504" x2="790" y2="504" stroke="#34D399" stroke-width="2" marker-end="url(#arrow-emerald)" />
+    <line x1="802" y1="532" x2="1098" y2="532" stroke="#34D399" stroke-width="2" marker-end="url(#arrow-emerald)" />
+    <line x1="1098" y1="568" x2="186" y2="568" stroke="#FB923C" stroke-width="2" marker-end="url(#arrow-orange)" />
+
+    <!-- Phase 4 消息线 -->
+    <line x1="184" y1="654" x2="790" y2="654" stroke="#FB923C" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-orange)" marker-start="url(#arrow-orange)" />
+    <line x1="184" y1="690" x2="1098" y2="690" stroke="#FB923C" stroke-width="2" marker-end="url(#arrow-orange)" />
+  </g>
+
+  <!-- ==================== Layer 4: 泳道卡片与内部节点 ==================== -->
+  <g id="layer-nodes">
+    <!-- 顶部 4 个角色节点 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="64" y="92" width="232" height="56" rx="10" fill="#162033" stroke="#22D3EE" stroke-width="1.6" />
+      <rect x="64" y="92" width="232" height="56" rx="10" fill="url(#card-sheen)" />
+      <text x="180" y="116" text-anchor="middle" class="font-sans actor-title">远端设备 (手机 / 副机)</text>
+      <text x="180" y="136" text-anchor="middle" class="font-mono actor-sub" fill="#67E8F9">WebSocketTransport</text>
+    </g>
+
+    <g filter="url(#soft-shadow)">
+      <rect x="364" y="92" width="232" height="56" rx="10" fill="#162033" stroke="#60A5FA" stroke-width="1.6" />
+      <rect x="364" y="92" width="232" height="56" rx="10" fill="url(#card-sheen)" />
+      <text x="480" y="116" text-anchor="middle" class="font-sans actor-title">零信任私网隧道</text>
+      <text x="480" y="136" text-anchor="middle" class="font-mono actor-sub" fill="#93C5FD">Tailscale / CF / frp</text>
+    </g>
+
+    <g filter="url(#soft-shadow)">
+      <rect x="672" y="92" width="248" height="56" rx="10" fill="#162033" stroke="#FB7185" stroke-width="1.6" />
+      <rect x="672" y="92" width="248" height="56" rx="10" fill="url(#card-sheen)" />
+      <text x="796" y="116" text-anchor="middle" class="font-sans actor-title">主力机安全网关</text>
+      <text x="796" y="136" text-anchor="middle" class="font-mono actor-sub" fill="#FDA4AF">127.0.0.1:39281 + 护栏</text>
+    </g>
+
+    <g filter="url(#soft-shadow)">
+      <rect x="988" y="92" width="232" height="56" rx="10" fill="#162033" stroke="#34D399" stroke-width="1.6" />
+      <rect x="988" y="92" width="232" height="56" rx="10" fill="url(#card-sheen)" />
+      <text x="1104" y="116" text-anchor="middle" class="font-sans actor-title">主力机业务大脑</text>
+      <text x="1104" y="136" text-anchor="middle" class="font-mono actor-sub" fill="#6EE7B7">PatchbayCore + RingBuffer</text>
+    </g>
+
+    <!-- 底部 4 个角色收尾胶囊 -->
+    <rect x="96" y="796" width="168" height="36" rx="8" fill="#162033" stroke="#22D3EE" stroke-opacity="0.7" stroke-width="1.2" />
+    <text x="180" y="819" text-anchor="middle" class="font-sans actor-sub" fill="#67E8F9">远端设备</text>
+
+    <rect x="396" y="796" width="168" height="36" rx="8" fill="#162033" stroke="#60A5FA" stroke-opacity="0.7" stroke-width="1.2" />
+    <text x="480" y="819" text-anchor="middle" class="font-sans actor-sub" fill="#93C5FD">私网安全隧道</text>
+
+    <rect x="712" y="796" width="168" height="36" rx="8" fill="#162033" stroke="#FB7185" stroke-opacity="0.7" stroke-width="1.2" />
+    <text x="796" y="819" text-anchor="middle" class="font-sans actor-sub" fill="#FDA4AF">主力机安全网关</text>
+
+    <rect x="1020" y="796" width="168" height="36" rx="8" fill="#162033" stroke="#34D399" stroke-opacity="0.7" stroke-width="1.2" />
+    <text x="1104" y="819" text-anchor="middle" class="font-sans actor-sub" fill="#6EE7B7">主力机业务大脑</text>
+
+    <!-- 网关内部动作胶囊（Phase 1 生成码） -->
+    <rect x="646" y="176" width="300" height="28" rx="6" fill="#1E1B2E" stroke="#FB7185" stroke-width="1.2" />
+    <text x="796" y="194" text-anchor="middle" class="font-sans msg-code" fill="#FDA4AF">主机生成 8 位一次性配对码 (120s · 错5次锁60s)</text>
+
+    <!-- 网关内部动作胶囊（Phase 2 校验） -->
+    <rect x="652" y="376" width="288" height="24" rx="6" fill="#1E1B2E" stroke="#FB7185" stroke-width="1.2" />
+    <text x="796" y="392" text-anchor="middle" class="font-mono msg-code" fill="#FDA4AF">timingSafeEqual 验哈希 + 查吊销态</text>
+
+    <!-- Phase 4 底部左右两个 alt 分支卡片 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="72" y="708" width="540" height="58" rx="8" fill="#122624" stroke="#34D399" stroke-width="1.4" />
+      <text x="90" y="730" class="font-sans branch-title" fill="#6EE7B7">分支 A · 断线事件未超 500 条 且 主机未重启</text>
+      <text x="90" y="751" class="font-sans branch-desc">返回 replay.res {events: [102..115]} → 按 seq 合并去重，零漏字无缝续播</text>
+    </g>
+
+    <g filter="url(#soft-shadow)">
+      <rect x="668" y="708" width="540" height="58" rx="8" fill="#2A1D16" stroke="#FB923C" stroke-width="1.4" />
+      <text x="686" y="730" class="font-sans branch-title" fill="#FDBA74">分支 B · 超 500 条缓冲被挤出 或 主机已重启 (epoch 变更)</text>
+      <text x="686" y="751" class="font-sans branch-desc">返回 snapshotRequired: true → 自动拉取工作区 / 消息 / 运行态 / Diff 全量快照</text>
+    </g>
+  </g>
+
+  <!-- ==================== Layer 5: 清晰垫底消息标签 ==================== -->
+  <g id="layer-annotations">
+    <!-- Phase 1 标签 -->
+    <rect x="198" y="210" width="264" height="20" rx="4" fill="#0F172A" />
+    <text x="330" y="224" text-anchor="middle" class="font-mono msg-text" fill="#67E8F9">1. POST /api/pair/exchange {code}</text>
+
+    <rect x="524" y="210" width="228" height="20" rx="4" fill="#0F172A" />
+    <text x="638" y="224" text-anchor="middle" class="font-sans msg-code" fill="#93C5FD">加密转发至 127.0.0.1:39281</text>
+
+    <rect x="266" y="250" width="444" height="20" rx="4" fill="#0F172A" />
+    <text x="488" y="264" text-anchor="middle" class="font-sans msg-code" fill="#67E8F9">2. 返回长期令牌 pb_dev_...（主机 SQLite 仅存盐 + HMAC-SHA256 哈希）</text>
+
+    <!-- Phase 2 标签 -->
+    <rect x="196" y="338" width="268" height="20" rx="4" fill="#0F172A" />
+    <text x="330" y="352" text-anchor="middle" class="font-mono msg-text" fill="#93C5FD">3. 连 wss://.../ws（禁 URL 带 Token）</text>
+
+    <rect x="512" y="338" width="252" height="20" rx="4" fill="#0F172A" />
+    <text x="638" y="352" text-anchor="middle" class="font-mono msg-code" fill="#93C5FD">3s 内首帧 auth.hello {token}</text>
+
+    <rect x="312" y="393" width="352" height="18" rx="4" fill="#0F172A" />
+    <text x="488" y="406" text-anchor="middle" class="font-mono msg-code" fill="#93C5FD">4. 返回 auth.ok {hostEpochId, policy}</text>
+
+    <!-- Phase 3 标签 -->
+    <rect x="280" y="480" width="416" height="20" rx="4" fill="#0F172A" />
+    <text x="488" y="494" text-anchor="middle" class="font-mono msg-text" fill="#6EE7B7">5. rpc.req {id, method: "sendPrompt", args}</text>
+
+    <rect x="816" y="508" width="268" height="20" rx="4" fill="#0F172A" />
+    <text x="950" y="522" text-anchor="middle" class="font-sans msg-code" fill="#6EE7B7">6. L0~L3 裁决 / 强制审批 / 写审计</text>
+
+    <rect x="376" y="544" width="532" height="20" rx="4" fill="#0F172A" />
+    <text x="642" y="558" text-anchor="middle" class="font-sans msg-code" fill="#FDBA74">7. 实时推送 EventEnvelope {seq: 101}（同步写入每会话 500 条 RingBuffer）</text>
+
+    <!-- Phase 4 标签 -->
+    <rect x="220" y="632" width="536" height="20" rx="4" fill="#0F172A" />
+    <text x="488" y="646" text-anchor="middle" class="font-sans msg-code" fill="#FDBA74">8. 15s 心跳 ping/pong，丢 2 次判假死 → 指数退避重连 (1s→15s) + 重新 auth.hello</text>
+
+    <rect x="380" y="666" width="496" height="20" rx="4" fill="#0F172A" />
+    <text x="628" y="680" text-anchor="middle" class="font-mono msg-text" fill="#FDBA74">9. replay.req {sessionId, afterSeq: 101, hostEpochId}</text>
+  </g>
+</svg>

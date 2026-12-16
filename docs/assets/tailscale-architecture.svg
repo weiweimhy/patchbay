@@ -1,0 +1,252 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 840" width="1280" height="840">
+  <defs>
+    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#1E293B" />
+    </pattern>
+
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#60A5FA" />
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#34D399" />
+    </marker>
+    <marker id="arrow-orange" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#FB923C" />
+    </marker>
+    <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#22D3EE" />
+    </marker>
+
+    <filter id="soft-shadow" x="-10%" y="-10%" width="125%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#020617" flood-opacity="0.36" />
+    </filter>
+
+    <linearGradient id="card-sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.00" />
+    </linearGradient>
+
+    <symbol id="ic-cloud" viewBox="0 0 24 24">
+      <path d="M6.5 18.5 H17.5 C19.9 18.5 21.5 16.9 21.5 14.8 C21.5 12.9 20.1 11.4 18.2 11.2 C17.6 8.1 15 6 11.8 6 C8.4 6 5.6 8.7 5.5 12.1 C3.8 12.6 2.5 14.1 2.5 15.8 C2.5 17.4 4.1 18.5 6.5 18.5 Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+    </symbol>
+    <symbol id="ic-lock" viewBox="0 0 24 24">
+      <rect x="5" y="10.5" width="14" height="10" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8" />
+      <path d="M8 10.5 V7.5 C8 5.3 9.8 3.5 12 3.5 C14.2 3.5 16 5.3 16 7.5 V10.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+      <circle cx="12" cy="15.2" r="1.3" fill="currentColor" />
+    </symbol>
+    <symbol id="ic-phone" viewBox="0 0 24 24">
+      <rect x="6" y="2.5" width="12" height="19" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8" />
+      <line x1="10" y1="18.2" x2="14" y2="18.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+    </symbol>
+    <symbol id="ic-server" viewBox="0 0 24 24">
+      <rect x="3.5" y="4" width="17" height="6.5" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.8" />
+      <rect x="3.5" y="13.5" width="17" height="6.5" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.8" />
+      <circle cx="7" cy="7.2" r="1" fill="currentColor" />
+      <circle cx="7" cy="16.7" r="1" fill="currentColor" />
+    </symbol>
+    <symbol id="ic-shield" viewBox="0 0 24 24">
+      <path d="M12 2.5 L19.5 5.8 V11.5 C19.5 16.4 16.3 20.1 12 21.5 C7.7 20.1 4.5 16.4 4.5 11.5 V5.8 Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+      <path d="M9 12.2 L11.2 14.4 L15.4 9.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+    </symbol>
+  </defs>
+
+  <style>
+    .font-sans { font-family: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, sans-serif; }
+    .font-mono { font-family: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', Consolas, monospace; }
+    .title { font-size: 24px; font-weight: 700; fill: #F1F5F9; }
+    .subtitle { font-size: 13px; font-weight: 400; fill: #94A3B8; }
+    .region-label { font-size: 12px; font-weight: 700; letter-spacing: 0.05em; }
+    .card-title { font-size: 14.5px; font-weight: 700; fill: #F1F5F9; }
+    .card-sub { font-size: 12px; font-weight: 400; fill: #CBD5E1; }
+    .card-code { font-size: 11px; font-weight: 500; fill: #94A3B8; }
+    .edge-label { font-size: 11.5px; font-weight: 600; }
+    .legend-text { font-size: 11.5px; font-weight: 500; fill: #CBD5E1; }
+    .step-badge { font-size: 13px; font-weight: 700; }
+  </style>
+
+  <!-- ==================== Layer 1: 背景与标题 ==================== -->
+  <g id="layer-bg">
+    <rect x="0" y="0" width="1280" height="840" fill="#0F172A" />
+    <rect x="0" y="0" width="1280" height="840" fill="url(#dot-grid)" />
+    <text x="40" y="46" class="font-sans title">Tailscale 核心工作原理：控制面与数据面分离</text>
+    <text x="40" y="70" class="font-sans subtitle">控制面只管发“通讯录和公钥”，业务流量走 WireGuard 端到端加密直连；打不通洞时由 DERP 密文中继兜底</text>
+  </g>
+
+  <!-- ==================== Layer 2: 区域外框 ==================== -->
+  <g id="layer-regions">
+    <!-- 顶部控制面大区 -->
+    <rect x="336" y="96" width="608" height="124" rx="14" fill="#162033" fill-opacity="0.55" stroke="#60A5FA" stroke-opacity="0.55" stroke-width="1.3" stroke-dasharray="6 4" />
+    <text x="356" y="118" class="font-mono region-label" fill="#93C5FD">CONTROL PLANE · 控制面（仅交换元数据，绝不触碰业务数据）</text>
+
+    <!-- 左侧：远端设备内网环境 -->
+    <rect x="40" y="244" width="296" height="276" rx="14" fill="#162033" fill-opacity="0.48" stroke="#22D3EE" stroke-opacity="0.5" stroke-width="1.3" stroke-dasharray="6 4" />
+    <text x="56" y="266" class="font-mono region-label" fill="#67E8F9">NODE A · 手机 / 副机 (4G / 外网)</text>
+
+    <!-- 右侧：主力机内网环境 -->
+    <rect x="944" y="244" width="296" height="276" rx="14" fill="#162033" fill-opacity="0.48" stroke="#34D399" stroke-opacity="0.5" stroke-width="1.3" stroke-dasharray="6 4" />
+    <text x="1224" y="266" text-anchor="end" class="font-mono region-label" fill="#6EE7B7">NODE B · 主力机 (家庭 / 公司内网)</text>
+
+    <!-- 中间：数据面通道区 -->
+    <rect x="364" y="244" width="552" height="276" rx="14" fill="#162033" fill-opacity="0.28" stroke="#334155" stroke-width="1.2" />
+    <text x="382" y="266" class="font-mono region-label" fill="#94A3B8">DATA PLANE · 数据面（全程 WireGuard 端到端加密）</text>
+
+    <!-- 下半部：三步原理拆解区 -->
+    <rect x="40" y="544" width="1200" height="268" rx="14" fill="#162033" fill-opacity="0.36" stroke="#334155" stroke-width="1.2" />
+    <text x="60" y="570" class="font-mono region-label" fill="#94A3B8">KEY MECHANISMS · 无公网 IP 如何直连？以及 Patchbay 为什么只需一行 tailscale serve</text>
+  </g>
+
+  <!-- ==================== Layer 3: 核心连线 ==================== -->
+  <g id="layer-edges" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- 控制面 <-> Node A（左下折线，避开区域标题） -->
+    <path d="M 352 172 H 304 Q 296 172 296 180 V 278" stroke="#60A5FA" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-blue)" marker-start="url(#arrow-blue)" />
+
+    <!-- 控制面 <-> Node B（右下折线，避开区域标题） -->
+    <path d="M 928 172 H 976 Q 984 172 984 180 V 278" stroke="#60A5FA" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-blue)" marker-start="url(#arrow-blue)" />
+
+    <!-- 优先主路径：Node A <-> Node B P2P 直连（穿过路由器打好的洞） -->
+    <path d="M 322 332 H 956" stroke="#34D399" stroke-width="2.6" marker-end="url(#arrow-emerald)" marker-start="url(#arrow-emerald)" />
+
+    <!-- 兜底路径：Node A -> DERP -> Node B -->
+    <path d="M 322 456 H 466" stroke="#FB923C" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-orange)" marker-start="url(#arrow-orange)" />
+    <path d="M 814 456 H 956" stroke="#FB923C" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow-orange)" marker-start="url(#arrow-orange)" />
+
+    <!-- Node B 内部：tailscale serve -> Patchbay 127.0.0.1 -->
+    <path d="M 1092 384 V 412" stroke="#34D399" stroke-width="1.8" marker-end="url(#arrow-emerald)" />
+  </g>
+
+  <!-- ==================== Layer 4: 核心节点卡片 ==================== -->
+  <g id="layer-nodes">
+    <!-- 顶部控制面卡片 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="356" y="130" width="568" height="76" rx="10" fill="#162033" stroke="#60A5FA" stroke-width="1.6" />
+      <rect x="356" y="130" width="568" height="76" rx="10" fill="url(#card-sheen)" />
+      <use href="#ic-cloud" x="372" y="144" width="24" height="24" color="#60A5FA" />
+      <text x="406" y="160" class="font-sans card-title">Coordination Server（Tailscale 官方控制面 / 自建 Headscale）</text>
+      <text x="406" y="182" class="font-sans card-sub">SSO 身份鉴权 · 分配固定私网 IP (100.x.y.z) · 分发公钥 / ACL / STUN 地址</text>
+      <text x="406" y="198" class="font-mono card-code" fill="#93C5FD">私钥永不出设备 · 控制面不经手任何业务流量</text>
+    </g>
+
+    <!-- 左侧 Node A 内部卡片 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="56" y="282" width="264" height="104" rx="10" fill="#162033" stroke="#22D3EE" stroke-width="1.6" />
+      <rect x="56" y="282" width="264" height="104" rx="10" fill="url(#card-sheen)" />
+      <use href="#ic-phone" x="70" y="294" width="20" height="20" color="#22D3EE" />
+      <text x="98" y="309" class="font-sans card-title">远端设备 · 100.64.0.2</text>
+      <text x="70" y="332" class="font-mono card-code" fill="#67E8F9">本地持有私钥 · WireGuard 虚拟网卡</text>
+      <text x="70" y="354" class="font-sans card-sub">浏览器 / Patchbay 副机访问：</text>
+      <text x="70" y="374" class="font-mono card-code">https://my-pc.tailxxxx.ts.net</text>
+    </g>
+
+    <!-- 左侧 NAT 防火墙盒 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="56" y="414" width="264" height="86" rx="10" fill="#2A1520" stroke="#FB7185" stroke-width="1.5" />
+      <text x="72" y="438" class="font-sans card-title" fill="#FDA4AF">运营商 / Wi-Fi NAT 路由器</text>
+      <text x="72" y="460" class="font-sans card-sub">无独立公网 IP，默认拒收外部入包</text>
+      <text x="72" y="482" class="font-mono card-code" fill="#FDA4AF">UDP 打洞后临时放行双方加密流量</text>
+    </g>
+
+    <!-- 右侧 Node B 内部卡片：Tailscale + serve -->
+    <g filter="url(#soft-shadow)">
+      <rect x="960" y="282" width="264" height="102" rx="10" fill="#162033" stroke="#34D399" stroke-width="1.6" />
+      <rect x="960" y="282" width="264" height="102" rx="10" fill="url(#card-sheen)" />
+      <use href="#ic-server" x="974" y="294" width="20" height="20" color="#34D399" />
+      <text x="1002" y="309" class="font-sans card-title">主力机 · 100.64.0.1</text>
+      <text x="974" y="331" class="font-mono card-code" fill="#6EE7B7">MagicDNS + 自动签发 HTTPS 证书</text>
+      <text x="974" y="352" class="font-sans card-sub">tailscale serve 反向代理 (仅私网)</text>
+      <text x="974" y="372" class="font-mono card-code">HTTPS 443 → 127.0.0.1:39281</text>
+    </g>
+
+    <!-- 右侧 Node B 下半：Patchbay 网关 + NAT -->
+    <g filter="url(#soft-shadow)">
+      <rect x="960" y="414" width="264" height="86" rx="10" fill="#122624" stroke="#34D399" stroke-opacity="0.85" stroke-width="1.4" />
+      <use href="#ic-shield" x="974" y="426" width="18" height="18" color="#34D399" />
+      <text x="998" y="440" class="font-sans card-title">Patchbay 本地网关</text>
+      <text x="974" y="462" class="font-mono card-code" fill="#6EE7B7">仅监听 127.0.0.1:39281</text>
+      <text x="974" y="482" class="font-sans card-sub">位于家庭/公司 NAT 后，公网零暴露</text>
+    </g>
+
+    <!-- 中间兜底卡片：DERP 中继 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="468" y="402" width="344" height="100" rx="10" fill="#2A1D16" stroke="#FB923C" stroke-width="1.6" />
+      <rect x="468" y="402" width="344" height="100" rx="10" fill="url(#card-sheen)" />
+      <use href="#ic-lock" x="484" y="416" width="20" height="20" color="#FB923C" />
+      <text x="512" y="431" class="font-sans card-title" fill="#FDBA74">DERP 中继服务器（兜底保连通）</text>
+      <text x="484" y="454" class="font-sans card-sub">严格防火墙 / 对称 NAT 无法打洞时自动切换</text>
+      <text x="484" y="474" class="font-sans card-sub">走 HTTPS 443 穿透，但仍按公钥盲转密文</text>
+      <text x="484" y="492" class="font-mono card-code" fill="#FDBA74">中继看不懂数据 · 后台打通即无缝切回 P2P</text>
+    </g>
+
+    <!-- ==================== 下半部：3 张核心机制拆解卡 ==================== -->
+    <!-- Card 1: STUN 探路 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="60" y="590" width="368" height="200" rx="10" fill="#162033" stroke="#60A5FA" stroke-width="1.5" />
+      <rect x="60" y="590" width="368" height="36" rx="10" fill="#60A5FA" fill-opacity="0.16" />
+      <text x="78" y="613" class="font-sans step-badge" fill="#93C5FD">1. STUN 探路：摸清外网临时门牌</text>
+      <text x="78" y="648" class="font-sans card-sub">· 手机与电脑都在路由器 NAT 后，看不到真实公网地址</text>
+      <text x="78" y="676" class="font-sans card-sub">· 各自向 STUN 服务器发一个小包，问清外网映射地址</text>
+      <text x="78" y="704" class="font-mono card-code" fill="#93C5FD">例：203.0.113.8:51820（公网 IP : 临时端口）</text>
+      <text x="78" y="732" class="font-sans card-sub">· 把候选地址列表 + 公钥一起汇报给控制面</text>
+      <text x="78" y="766" class="font-mono card-code">这一步相当于：互相报出小区大门和门牌号</text>
+    </g>
+
+    <!-- Card 2: UDP 打洞 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="456" y="590" width="368" height="200" rx="10" fill="#162033" stroke="#34D399" stroke-width="1.5" />
+      <rect x="456" y="590" width="368" height="36" rx="10" fill="#34D399" fill-opacity="0.16" />
+      <text x="474" y="613" class="font-sans step-badge" fill="#6EE7B7">2. UDP 打洞：双向发包开“放行条”</text>
+      <text x="474" y="648" class="font-sans card-sub">· 路由器铁律：主动发出去的地址，才允许对方回包</text>
+      <text x="474" y="676" class="font-sans card-sub">· 控制面撮合双方：同一时刻向对方公网端口发 UDP 包</text>
+      <text x="474" y="704" class="font-mono card-code" fill="#6EE7B7">各自路由器记下出站表项 → 彼此的下一包瞬间穿透</text>
+      <text x="474" y="732" class="font-sans card-sub">· 立刻建立 WireGuard 点对点加密隧道（P2P 直连）</text>
+      <text x="474" y="766" class="font-mono card-code">延迟最低、带宽跑满，完全不经过 Tailscale 服务器</text>
+    </g>
+
+    <!-- Card 3: tailscale serve -->
+    <g filter="url(#soft-shadow)">
+      <rect x="852" y="590" width="368" height="200" rx="10" fill="#162033" stroke="#22D3EE" stroke-width="1.5" />
+      <rect x="852" y="590" width="368" height="36" rx="10" fill="#22D3EE" fill-opacity="0.16" />
+      <text x="870" y="613" class="font-sans step-badge" fill="#67E8F9">3. 搭配 Patchbay：一行 serve 搞定</text>
+      <text x="870" y="648" class="font-mono card-code" fill="#67E8F9">tailscale serve --bg http://127.0.0.1:39281</text>
+      <text x="870" y="676" class="font-sans card-sub">· 自动启用 MagicDNS 域名 + 浏览器信任 HTTPS 证书</text>
+      <text x="870" y="704" class="font-sans card-sub">· 手机访问 https://主机名.ts.net，免去自签证书报错</text>
+      <text x="870" y="732" class="font-sans card-sub">· serve 仅对你的 Tailnet 私网可见（不同于公网 funnel）</text>
+      <text x="870" y="766" class="font-mono card-code">双保险：Tailnet 身份隔离 + Patchbay Token 鉴权</text>
+    </g>
+  </g>
+
+  <!-- ==================== Layer 5: 清晰垫底连线标签 ==================== -->
+  <g id="layer-annotations">
+    <!-- 左上控制面连线标签 -->
+    <rect x="148" y="198" width="136" height="22" rx="4" fill="#0F172A" />
+    <text x="216" y="213" text-anchor="middle" class="font-sans edge-label" fill="#93C5FD">同步公钥与 Peer 表</text>
+
+    <!-- 右上控制面连线标签 -->
+    <rect x="996" y="198" width="136" height="22" rx="4" fill="#0F172A" />
+    <text x="1064" y="213" text-anchor="middle" class="font-sans edge-label" fill="#93C5FD">同步公钥与 Peer 表</text>
+
+    <!-- 中央 P2P 主通道高亮标签 -->
+    <rect x="444" y="302" width="392" height="24" rx="6" fill="#0B2A22" stroke="#34D399" stroke-width="1.2" />
+    <text x="640" y="318" text-anchor="middle" class="font-sans edge-label" fill="#6EE7B7">首选主通道：WireGuard P2P 端到端加密直连（UDP 打洞）</text>
+
+    <!-- 左侧 DERP 箭头标签 -->
+    <rect x="352" y="432" width="96" height="18" rx="4" fill="#0F172A" />
+    <text x="400" y="445" text-anchor="middle" class="font-mono edge-label" fill="#FDBA74">密文 HTTPS</text>
+
+    <!-- 右侧 DERP 箭头标签 -->
+    <rect x="832" y="432" width="96" height="18" rx="4" fill="#0F172A" />
+    <text x="880" y="445" text-anchor="middle" class="font-mono edge-label" fill="#FDBA74">密文 HTTPS</text>
+  </g>
+
+  <!-- ==================== Layer 6: 右上角图例 ==================== -->
+  <g id="layer-legend">
+    <rect x="836" y="24" width="404" height="32" rx="8" fill="#162033" stroke="#334155" stroke-width="1" />
+    <circle cx="856" cy="40" r="4.5" fill="#60A5FA" />
+    <text x="867" y="44" class="font-sans legend-text">控制面信令</text>
+    <circle cx="950" cy="40" r="4.5" fill="#34D399" />
+    <text x="961" y="44" class="font-sans legend-text">P2P 直连</text>
+    <circle cx="1032" cy="40" r="4.5" fill="#FB923C" />
+    <text x="1043" y="44" class="font-sans legend-text">DERP 兜底</text>
+    <circle cx="1126" cy="40" r="4.5" fill="#FB7185" />
+    <text x="1137" y="44" class="font-sans legend-text">NAT 防火墙</text>
+  </g>
+</svg>

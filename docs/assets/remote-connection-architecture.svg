@@ -1,0 +1,365 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 820" width="1280" height="820">
+  <defs>
+    <!-- 细腻点阵背景 -->
+    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#1E293B" />
+    </pattern>
+
+    <!-- 箭头标记 -->
+    <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#22D3EE" />
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#60A5FA" />
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#34D399" />
+    </marker>
+    <marker id="arrow-orange" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#FB923C" />
+    </marker>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#94A3B8" />
+    </marker>
+
+    <!-- 柔和卡片阴影 -->
+    <filter id="soft-shadow" x="-10%" y="-10%" width="125%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#020617" flood-opacity="0.35" />
+    </filter>
+
+    <!-- 卡片微妙顶部高光 -->
+    <linearGradient id="card-sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.00" />
+    </linearGradient>
+
+    <!-- 隧道背景渐变 -->
+    <linearGradient id="tunnel-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E3A5F" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#0F172A" stop-opacity="0.65" />
+    </linearGradient>
+
+    <!-- 24x24 极简矢量图标 -->
+    <symbol id="ic-phone" viewBox="0 0 24 24">
+      <rect x="6" y="2.5" width="12" height="19" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8" />
+      <line x1="10" y1="18.2" x2="14" y2="18.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+    </symbol>
+    <symbol id="ic-desktop" viewBox="0 0 24 24">
+      <rect x="2.5" y="4" width="19" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.8" />
+      <line x1="8" y1="20.5" x2="16" y2="20.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+      <line x1="12" y1="17" x2="12" y2="20.5" stroke="currentColor" stroke-width="1.8" />
+    </symbol>
+    <symbol id="ic-shield" viewBox="0 0 24 24">
+      <path d="M12 2.5 L19.5 5.8 V11.5 C19.5 16.4 16.3 20.1 12 21.5 C7.7 20.1 4.5 16.4 4.5 11.5 V5.8 Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+      <path d="M8.8 12.2 L11.1 14.5 L15.5 9.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+    </symbol>
+    <symbol id="ic-key" viewBox="0 0 24 24">
+      <circle cx="8.5" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8" />
+      <path d="M12.7 12 H21 M17.5 12 V15.2 M20.5 12 V14.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+    </symbol>
+    <symbol id="ic-cpu" viewBox="0 0 24 24">
+      <rect x="6" y="6" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8" />
+      <rect x="9.5" y="9.5" width="5" height="5" rx="0.8" fill="currentColor" />
+      <path d="M9 2.5 V6 M15 2.5 V6 M9 18 V21.5 M15 18 V21.5 M2.5 9 H6 M2.5 15 H6 M18 9 H21.5 M18 15 H21.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+    </symbol>
+    <symbol id="ic-tunnel" viewBox="0 0 24 24">
+      <path d="M4 12 C4 7.6 7.6 4 12 4 C16.4 4 20 7.6 20 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+      <path d="M7.5 12 C7.5 9.5 9.5 7.5 12 7.5 C14.5 7.5 16.5 9.5 16.5 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+      <line x1="3" y1="16" x2="21" y2="16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+      <circle cx="12" cy="12" r="1.4" fill="currentColor" />
+    </symbol>
+  </defs>
+
+  <style>
+    .font-sans { font-family: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, sans-serif; }
+    .font-mono { font-family: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', Consolas, monospace; }
+    .title { font-size: 24px; font-weight: 700; fill: #F1F5F9; }
+    .subtitle { font-size: 13px; font-weight: 400; fill: #94A3B8; }
+    .region-label { font-size: 12px; font-weight: 600; letter-spacing: 0.05em; }
+    .card-title { font-size: 14px; font-weight: 700; fill: #F1F5F9; }
+    .card-sub { font-size: 11.5px; font-weight: 400; fill: #CBD5E1; }
+    .card-code { font-size: 11px; font-weight: 500; fill: #94A3B8; }
+    .edge-label { font-size: 11px; font-weight: 600; }
+    .step-badge { font-size: 12px; font-weight: 700; }
+    .legend-text { font-size: 11.5px; font-weight: 500; fill: #CBD5E1; }
+  </style>
+
+  <!-- ==================== Layer 1: 背景 ==================== -->
+  <g id="layer-bg">
+    <rect x="0" y="0" width="1280" height="820" fill="#0F172A" />
+    <rect x="0" y="0" width="1280" height="820" fill="url(#dot-grid)" />
+    <!-- 顶部标题栏 -->
+    <text x="36" y="48" class="font-sans title">Patchbay 远程连接核心架构与全链路原理</text>
+    <text x="36" y="72" class="font-sans subtitle">不传屏幕画面、不建公网中继：主力机开本地回环网关（127.0.0.1:39281），经私网隧道用 WebSocket 遥控同一套核心大脑</text>
+  </g>
+
+  <!-- ==================== Layer 2: 区域分组框 ==================== -->
+  <g id="layer-regions">
+    <!-- Zone 1: 远端客户端 -->
+    <rect x="36" y="100" width="252" height="392" rx="14" fill="#162033" fill-opacity="0.45" stroke="#22D3EE" stroke-opacity="0.45" stroke-width="1.25" stroke-dasharray="6 4" />
+    <text x="52" y="122" class="font-mono region-label" fill="#67E8F9">01 · REMOTE CLIENTS 远端设备</text>
+
+    <!-- Zone 2: 零信任隧道 -->
+    <rect x="340" y="100" width="160" height="392" rx="14" fill="url(#tunnel-grad)" stroke="#60A5FA" stroke-opacity="0.45" stroke-width="1.25" stroke-dasharray="6 4" />
+    <text x="354" y="122" class="font-mono region-label" fill="#93C5FD">02 · ZERO-TRUST 隧道</text>
+
+    <!-- Zone 3: 主力机本地网关 -->
+    <rect x="552" y="100" width="384" height="392" rx="14" fill="#162033" fill-opacity="0.52" stroke="#FB7185" stroke-opacity="0.45" stroke-width="1.25" stroke-dasharray="6 4" />
+    <text x="568" y="122" class="font-mono region-label" fill="#FDA4AF">03 · HOST GATEWAY 主力机安全网关 (127.0.0.1)</text>
+
+    <!-- Zone 4: 主力机业务核心 -->
+    <rect x="988" y="100" width="256" height="392" rx="14" fill="#162033" fill-opacity="0.45" stroke="#34D399" stroke-opacity="0.45" stroke-width="1.25" stroke-dasharray="6 4" />
+    <text x="1004" y="122" class="font-mono region-label" fill="#6EE7B7">04 · HOST CORE 主力机大脑</text>
+
+    <!-- 下半部：4 步完整通信流水线区域 -->
+    <rect x="36" y="516" width="1208" height="276" rx="14" fill="#162033" fill-opacity="0.38" stroke="#334155" stroke-width="1.25" />
+    <text x="56" y="542" class="font-mono region-label" fill="#94A3B8">END-TO-END FLOW · 端到端四步生命周期（配对 → 鉴权 → 实时控制 → 弱网无损追帧）</text>
+  </g>
+
+  <!-- ==================== Layer 3: 主连线 ==================== -->
+  <g id="layer-edges" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Zone 1 -> Zone 2: 手机 & 副机经隧道 -->
+    <path d="M 272 196 H 306 Q 314 196 314 204 V 256 Q 314 264 322 264 H 354" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrow-cyan)" />
+    <path d="M 272 324 H 306 Q 314 324 314 316 V 292 Q 314 284 322 284 H 354" stroke="#22D3EE" stroke-width="2" marker-end="url(#arrow-cyan)" />
+    <!-- Transport 到手机/副机的虚线复用关系 -->
+    <path d="M 162 404 V 382" stroke="#22D3EE" stroke-width="1.5" stroke-dasharray="4 3" />
+
+    <!-- Zone 2 <-> Zone 3: 隧道映射到本地网关 -->
+    <path d="M 484 198 H 564" stroke="#60A5FA" stroke-width="2.2" marker-end="url(#arrow-blue)" />
+    <path d="M 564 325 H 486" stroke="#60A5FA" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrow-blue)" />
+
+    <!-- Zone 3 内部关联: HTTP -> Pairing, WS -> Policy -->
+    <path d="M 652 248 V 266" stroke="#FB7185" stroke-width="1.5" marker-end="url(#arrow-muted)" />
+    <path d="M 836 248 V 266" stroke="#FB7185" stroke-width="1.5" marker-end="url(#arrow-muted)" />
+
+    <!-- Zone 3 <-> Zone 4: RPC 执行 & EventEnvelope 推送 -->
+    <path d="M 922 200 H 1004" stroke="#34D399" stroke-width="2.2" marker-end="url(#arrow-emerald)" />
+    <path d="M 1004 322 H 922" stroke="#FB923C" stroke-width="2.2" marker-end="url(#arrow-orange)" />
+    <!-- Core 内部连接 -->
+    <path d="M 1116 254 V 274" stroke="#34D399" stroke-width="1.5" marker-end="url(#arrow-emerald)" />
+    <path d="M 1116 370 V 390" stroke="#34D399" stroke-width="1.5" marker-end="url(#arrow-emerald)" />
+
+    <!-- 下半部 4 步之间的流转箭头 -->
+    <path d="M 326 664 H 354" stroke="#22D3EE" stroke-width="2.2" marker-end="url(#arrow-cyan)" />
+    <path d="M 626 664 H 654" stroke="#60A5FA" stroke-width="2.2" marker-end="url(#arrow-blue)" />
+    <path d="M 926 664 H 954" stroke="#FB923C" stroke-width="2.2" marker-end="url(#arrow-orange)" />
+  </g>
+
+  <!-- ==================== Layer 4: 核心节点卡片 ==================== -->
+  <g id="layer-nodes">
+    <!-- Zone 1 卡片 1A: 手机 PWA -->
+    <g filter="url(#soft-shadow)">
+      <rect x="52" y="140" width="220" height="112" rx="10" fill="#162033" stroke="#22D3EE" stroke-width="1.5" />
+      <rect x="52" y="140" width="220" height="112" rx="10" fill="url(#card-sheen)" />
+      <use href="#ic-phone" x="66" y="152" width="20" height="20" color="#22D3EE" />
+      <text x="94" y="167" class="font-sans card-title">手机轻量 PWA</text>
+      <text x="66" y="191" class="font-mono card-code" fill="#67E8F9">MobilePwaShell</text>
+      <text x="66" y="212" class="font-sans card-sub">浏览器直接打开主机页面</text>
+      <text x="66" y="232" class="font-sans card-sub">看看板 · 放行审批 · 快捷追问</text>
+    </g>
+
+    <!-- Zone 1 卡片 1B: 副机 Remote Host -->
+    <g filter="url(#soft-shadow)">
+      <rect x="52" y="268" width="220" height="112" rx="10" fill="#162033" stroke="#22D3EE" stroke-width="1.5" />
+      <rect x="52" y="268" width="220" height="112" rx="10" fill="url(#card-sheen)" />
+      <use href="#ic-desktop" x="66" y="280" width="20" height="20" color="#22D3EE" />
+      <text x="94" y="295" class="font-sans card-title">副机 Remote Host</text>
+      <text x="66" y="319" class="font-mono card-code" fill="#67E8F9">RemoteHostConnectView</text>
+      <text x="66" y="340" class="font-sans card-sub">免配环境直连完整四区工作台</text>
+      <text x="66" y="360" class="font-sans card-sub">经主进程代理绕过浏览器 CORS</text>
+    </g>
+
+    <!-- Zone 1 底部共用通信底座 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="52" y="404" width="220" height="72" rx="10" fill="#0B2239" stroke="#22D3EE" stroke-opacity="0.85" stroke-width="1.5" />
+      <text x="66" y="427" class="font-mono card-title" fill="#67E8F9">WebSocketTransport</text>
+      <text x="66" y="447" class="font-sans card-sub">热替换本地 IPC，UI 零重写</text>
+      <text x="66" y="465" class="font-mono card-code">心跳 15s · 退避重连 · seq 追帧</text>
+    </g>
+
+    <!-- Zone 2: 隧道模块 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="356" y="168" width="128" height="232" rx="12" fill="#162033" stroke="#60A5FA" stroke-width="1.75" />
+      <rect x="356" y="168" width="128" height="232" rx="12" fill="url(#card-sheen)" />
+      <use href="#ic-tunnel" x="406" y="184" width="28" height="28" color="#60A5FA" />
+      <text x="420" y="232" text-anchor="middle" class="font-sans card-title">私网安全隧道</text>
+      <rect x="372" y="246" width="96" height="26" rx="6" fill="#1D4ED8" fill-opacity="0.32" stroke="#60A5FA" stroke-opacity="0.6" />
+      <text x="420" y="263" text-anchor="middle" class="font-mono card-sub" fill="#93C5FD">Tailscale 首选</text>
+      <text x="420" y="294" text-anchor="middle" class="font-mono card-code">Cloudflare Tunnel</text>
+      <text x="420" y="314" text-anchor="middle" class="font-mono card-code">frp 反向代理</text>
+      <line x1="374" y1="334" x2="466" y2="334" stroke="#334155" stroke-width="1" />
+      <text x="420" y="356" text-anchor="middle" class="font-sans card-sub">TLS 加密传输</text>
+      <text x="420" y="376" text-anchor="middle" class="font-sans card-code">不经第三方中继</text>
+    </g>
+
+    <!-- Zone 3 卡片 3A: HTTP 入口 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="566" y="140" width="172" height="108" rx="10" fill="#162033" stroke="#60A5FA" stroke-width="1.5" />
+      <rect x="566" y="140" width="172" height="108" rx="10" fill="url(#card-sheen)" />
+      <text x="580" y="164" class="font-sans card-title">HTTP 静态与配对</text>
+      <text x="580" y="186" class="font-mono card-code" fill="#93C5FD">/api/pair/exchange</text>
+      <text x="580" y="206" class="font-sans card-sub">托管 PWA 静态文件</text>
+      <text x="580" y="226" class="font-sans card-sub">校验 Origin · 禁 URL 令牌</text>
+    </g>
+
+    <!-- Zone 3 卡片 3B: WS 通道 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="750" y="140" width="172" height="108" rx="10" fill="#162033" stroke="#60A5FA" stroke-width="1.5" />
+      <rect x="750" y="140" width="172" height="108" rx="10" fill="url(#card-sheen)" />
+      <text x="764" y="164" class="font-sans card-title">WebSocket /ws</text>
+      <text x="764" y="186" class="font-mono card-code" fill="#93C5FD">LocalGatewayServer</text>
+      <text x="764" y="206" class="font-sans card-sub">3s 首帧 auth.hello</text>
+      <text x="764" y="226" class="font-sans card-sub">rpc.req · replay · 推送</text>
+    </g>
+
+    <!-- Zone 3 卡片 3C: 配对鉴权 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="566" y="268" width="172" height="114" rx="10" fill="#162033" stroke="#FB7185" stroke-width="1.5" />
+      <rect x="566" y="268" width="172" height="114" rx="10" fill="url(#card-sheen)" />
+      <use href="#ic-key" x="578" y="280" width="18" height="18" color="#FB7185" />
+      <text x="602" y="294" class="font-sans card-title">设备配对与吊销</text>
+      <text x="580" y="316" class="font-mono card-code" fill="#FDA4AF">DevicePairingService</text>
+      <text x="580" y="338" class="font-sans card-sub">8 位短码 (120s 有效)</text>
+      <text x="580" y="358" class="font-sans card-sub">HMAC-SHA256 哈希落库</text>
+      <text x="580" y="374" class="font-sans card-code">一键吊销秒断 WS (4003)</text>
+    </g>
+
+    <!-- Zone 3 卡片 3D: 策略守卫 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="750" y="268" width="172" height="114" rx="10" fill="#162033" stroke="#FB7185" stroke-width="1.5" />
+      <rect x="750" y="268" width="172" height="114" rx="10" fill="url(#card-sheen)" />
+      <use href="#ic-shield" x="762" y="280" width="18" height="18" color="#FB7185" />
+      <text x="786" y="294" class="font-sans card-title">最小权限护栏</text>
+      <text x="764" y="316" class="font-mono card-code" fill="#FDA4AF">RemotePolicyGuard</text>
+      <text x="764" y="338" class="font-sans card-sub">L0~L3 方法分级拦截</text>
+      <text x="764" y="358" class="font-sans card-sub">默认禁 Discard / 终端</text>
+      <text x="764" y="374" class="font-sans card-code">强制审批 · 审计日志</text>
+    </g>
+
+    <!-- Zone 3 底部补充框 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="566" y="404" width="356" height="72" rx="10" fill="#1A172B" stroke="#A78BFA" stroke-width="1.4" />
+      <text x="580" y="427" class="font-sans card-title" fill="#C4B5FD">本地安全底座与隧道探测</text>
+      <text x="580" y="447" class="font-sans card-sub">强绑 127.0.0.1（禁 0.0.0.0） · 表 paired_devices</text>
+      <text x="580" y="465" class="font-mono card-code">TunnelProbeService 探测 Tailscale/CF/frp</text>
+    </g>
+
+    <!-- Zone 4 卡片 4A: PatchbayCore -->
+    <g filter="url(#soft-shadow)">
+      <rect x="1004" y="140" width="224" height="114" rx="10" fill="#162033" stroke="#34D399" stroke-width="1.75" />
+      <rect x="1004" y="140" width="224" height="114" rx="10" fill="url(#card-sheen)" />
+      <use href="#ic-cpu" x="1018" y="152" width="20" height="20" color="#34D399" />
+      <text x="1046" y="167" class="font-sans card-title">PatchbayCore 大脑</text>
+      <text x="1018" y="191" class="font-mono card-code" fill="#6EE7B7">src/core/ 零 Electron 依赖</text>
+      <text x="1018" y="213" class="font-sans card-sub">与本地桌面端共用同一套业务层</text>
+      <text x="1018" y="233" class="font-sans card-sub">多端并发审批幂等锁 + 广播</text>
+    </g>
+
+    <!-- Zone 4 卡片 4B: EventRingBuffer -->
+    <g filter="url(#soft-shadow)">
+      <rect x="1004" y="274" width="224" height="96" rx="10" fill="#162033" stroke="#FB923C" stroke-width="1.5" />
+      <rect x="1004" y="274" width="224" height="96" rx="10" fill="url(#card-sheen)" />
+      <text x="1018" y="298" class="font-sans card-title">事件环形缓冲</text>
+      <text x="1018" y="319" class="font-mono card-code" fill="#FDBA74">EventRingBuffer (500条/会话)</text>
+      <text x="1018" y="341" class="font-sans card-sub">每条消息带递增 seq + hostEpochId</text>
+      <text x="1018" y="359" class="font-sans card-code">支持按 afterSeq 精确补发</text>
+    </g>
+
+    <!-- Zone 4 卡片 4C: 底层执行引擎 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="1004" y="390" width="224" height="86" rx="10" fill="#162033" stroke="#34D399" stroke-opacity="0.7" stroke-width="1.4" />
+      <text x="1018" y="414" class="font-sans card-title">本地 AI 与代码库执行</text>
+      <text x="1018" y="436" class="font-mono card-code">agy acp · codex app-server</text>
+      <text x="1018" y="456" class="font-sans card-sub">Git / SVN · Diff 基线 · SQLite</text>
+    </g>
+
+    <!-- ==================== 下半部：4 步生命周期卡片 ==================== -->
+    <!-- Step 1 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="56" y="560" width="270" height="208" rx="10" fill="#162033" stroke="#22D3EE" stroke-width="1.5" />
+      <rect x="56" y="560" width="270" height="36" rx="10" fill="#22D3EE" fill-opacity="0.16" />
+      <text x="72" y="583" class="font-sans step-badge" fill="#67E8F9">STEP 1 · 扫码配对换长期 Token</text>
+      <text x="72" y="618" class="font-sans card-sub">1. 主机生成 8 位一次性配对码</text>
+      <text x="72" y="640" class="font-mono card-code">TTL 120s · 错 5 次锁 60s</text>
+      <text x="72" y="666" class="font-sans card-sub">2. 远端 POST /api/pair/exchange</text>
+      <text x="72" y="688" class="font-sans card-sub">3. 换回长期令牌 pb_dev_...</text>
+      <text x="72" y="714" class="font-sans card-sub">4. 主机库只存盐+HMAC 哈希</text>
+      <text x="72" y="746" class="font-mono card-code" fill="#67E8F9">目标：绝不保存或打印明文密钥</text>
+    </g>
+
+    <!-- Step 2 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="356" y="560" width="270" height="208" rx="10" fill="#162033" stroke="#60A5FA" stroke-width="1.5" />
+      <rect x="356" y="560" width="270" height="36" rx="10" fill="#60A5FA" fill-opacity="0.16" />
+      <text x="372" y="583" class="font-sans step-badge" fill="#93C5FD">STEP 2 · WS 建连与首帧鉴权</text>
+      <text x="372" y="618" class="font-sans card-sub">1. 连 wss://隧道域名/ws</text>
+      <text x="372" y="640" class="font-mono card-code">严禁 URL 参数带 Token</text>
+      <text x="372" y="666" class="font-sans card-sub">2. 3 秒内发首帧 auth.hello</text>
+      <text x="372" y="688" class="font-sans card-sub">3. 主机用 timingSafeEqual 校验</text>
+      <text x="372" y="714" class="font-sans card-sub">4. 回 auth.ok + hostEpochId + 策略</text>
+      <text x="372" y="746" class="font-mono card-code" fill="#93C5FD">前端据此隐藏/禁用无权按钮</text>
+    </g>
+
+    <!-- Step 3 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="656" y="560" width="270" height="208" rx="10" fill="#162033" stroke="#34D399" stroke-width="1.5" />
+      <rect x="656" y="560" width="270" height="36" rx="10" fill="#34D399" fill-opacity="0.16" />
+      <text x="672" y="583" class="font-sans step-badge" fill="#6EE7B7">STEP 3 · 双向 RPC 与权限裁决</text>
+      <text x="672" y="618" class="font-sans card-sub">1. 发消息/审批 → 封为 rpc.req</text>
+      <text x="672" y="640" class="font-sans card-sub">2. PolicyGuard 按 L0~L3 裁决</text>
+      <text x="672" y="666" class="font-mono card-code">L1 强降级审批 · L2/L3 拦截</text>
+      <text x="672" y="692" class="font-sans card-sub">3. 订阅 sub.sessions 收实时流</text>
+      <text x="672" y="714" class="font-sans card-sub">4. 写操作全部写入本地审计日志</text>
+      <text x="672" y="746" class="font-mono card-code" fill="#6EE7B7">多端同时点审批有幂等锁防重</text>
+    </g>
+
+    <!-- Step 4 -->
+    <g filter="url(#soft-shadow)">
+      <rect x="956" y="560" width="270" height="208" rx="10" fill="#162033" stroke="#FB923C" stroke-width="1.5" />
+      <rect x="956" y="560" width="270" height="36" rx="10" fill="#FB923C" fill-opacity="0.16" />
+      <text x="972" y="583" class="font-sans step-badge" fill="#FDBA74">STEP 4 · 心跳与断线 seq 追帧</text>
+      <text x="972" y="618" class="font-sans card-sub">1. 每 15s ping，丢 2 次判假死</text>
+      <text x="972" y="640" class="font-mono card-code">退避重连 1s→2s→4s→8s→15s</text>
+      <text x="972" y="666" class="font-sans card-sub">2. 重连发 replay.req(afterSeq)</text>
+      <text x="972" y="688" class="font-sans card-sub">3. 缓冲内 → 增量补发零漏字</text>
+      <text x="972" y="714" class="font-sans card-sub">4. 超 500 条或重启 → 全量快照</text>
+      <text x="972" y="746" class="font-mono card-code" fill="#FDBA74">切回手机前台立即唤醒探活</text>
+    </g>
+  </g>
+
+  <!-- ==================== Layer 5: 防压线连线标注 ==================== -->
+  <g id="layer-annotations">
+    <!-- Zone 1 -> Zone 2 标签 -->
+    <rect x="278" y="232" width="72" height="20" rx="4" fill="#0F172A" />
+    <text x="314" y="246" text-anchor="middle" class="font-mono edge-label" fill="#67E8F9">WSS/HTTPS</text>
+
+    <!-- Zone 2 -> Zone 3 上行标签 -->
+    <rect x="492" y="176" width="64" height="18" rx="4" fill="#0F172A" />
+    <text x="524" y="189" text-anchor="middle" class="font-mono edge-label" fill="#93C5FD">本机回环</text>
+
+    <!-- Zone 3 -> Zone 2 下行标签 -->
+    <rect x="492" y="331" width="64" height="18" rx="4" fill="#0F172A" />
+    <text x="524" y="344" text-anchor="middle" class="font-mono edge-label" fill="#93C5FD">事件推送</text>
+
+    <!-- Zone 3 -> Zone 4 上行 RPC 标签 -->
+    <rect x="934" y="176" width="58" height="18" rx="4" fill="#0F172A" />
+    <text x="963" y="189" text-anchor="middle" class="font-mono edge-label" fill="#6EE7B7">RPC 调用</text>
+
+    <!-- Zone 4 -> Zone 3 下行 Event 标签 -->
+    <rect x="932" y="328" width="62" height="18" rx="4" fill="#0F172A" />
+    <text x="963" y="341" text-anchor="middle" class="font-mono edge-label" fill="#FDBA74">seq 追帧</text>
+  </g>
+
+  <!-- ==================== Layer 6: 右上角图例 ==================== -->
+  <g id="layer-legend">
+    <rect x="852" y="26" width="392" height="32" rx="8" fill="#162033" stroke="#334155" stroke-width="1" />
+    <circle cx="872" cy="42" r="4.5" fill="#22D3EE" />
+    <text x="883" y="46" class="font-sans legend-text">远端设备</text>
+    <circle cx="956" cy="42" r="4.5" fill="#60A5FA" />
+    <text x="967" y="46" class="font-sans legend-text">隧道/协议</text>
+    <circle cx="1046" cy="42" r="4.5" fill="#FB7185" />
+    <text x="1057" y="46" class="font-sans legend-text">安全护栏</text>
+    <circle cx="1132" cy="42" r="4.5" fill="#34D399" />
+    <text x="1143" y="46" class="font-sans legend-text">核心业务层</text>
+  </g>
+</svg>
