@@ -2035,6 +2035,10 @@
   color: var(--text-0);
 }
 
+.agent-step-icon.status-in_progress.is-paused {
+  color: var(--tone-warn-text);
+}
+
 .agent-step-icon.status-failed {
   color: var(--red);
 }
@@ -2056,6 +2060,23 @@
 .agent-step-row.status-in_progress .agent-step-title {
   color: var(--text-0);
   font-weight: 600;
+}
+
+.agent-step-row.status-in_progress.is-paused .agent-step-title {
+  color: var(--text-1);
+  font-weight: 500;
+}
+
+.agent-step-paused-pill {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--tone-warn-text);
+  background: var(--tone-warn-bg);
+  border: 1px solid var(--tone-warn-border);
 }
 
 .agent-step-row.status-pending .agent-step-title {
@@ -3745,20 +3766,35 @@
 }
 
 .agent-steps-collapse-btn {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 4px;
-  margin-bottom: 4px;
-  padding: 2px 4px;
+  justify-content: flex-start;
+  width: 100%;
+  gap: 6px;
+  margin: 0 0 2px;
+  padding: 0 0 6px;
   border: none;
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.06);
   background: transparent;
-  color: var(--text-2);
-  font-size: 11px;
+  color: var(--text-1);
+  font-size: 12px;
+  text-align: left;
   cursor: pointer;
 }
 
 .agent-steps-collapse-btn:hover {
   color: var(--text-0);
+}
+
+.agent-steps-collapse-title {
+  font-weight: 500;
+}
+
+.agent-steps-collapse-meta {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Chat Notice, Error & Watchdog Banners */

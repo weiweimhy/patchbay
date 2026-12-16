@@ -534,7 +534,7 @@ export function deriveSessionBackgroundTasks(
       const targetSummary = formatScheduleTarget(cronExpression, durationSeconds)
       const title = compactSingleLine(prompt || targetSummary || '定时任务')
       const status: SessionBackgroundTaskStatus =
-        tc.status === 'running'
+        tc.status === 'running' && (fromStreaming || isSessionRunning)
           ? 'running'
           : tc.status === 'error'
             ? 'error'
@@ -582,7 +582,7 @@ export function deriveSessionBackgroundTasks(
       const parsedTaskId = extractTaskIdFromOutput(tc.outputPreview)
       const isBg = outputIndicatesBackgrounded(tc.outputPreview)
       const status: SessionBackgroundTaskStatus =
-        tc.status === 'running'
+        tc.status === 'running' && (fromStreaming || isSessionRunning)
           ? 'running'
           : tc.status === 'error'
             ? 'error'

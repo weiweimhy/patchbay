@@ -1448,10 +1448,14 @@ export class TurnExecutionService {
           warnings = [...warnings, '本回合执行异常中断，已保留已生成的部分内容。']
         }
         const toolCalls =
-          isErrorInterrupted && turn.toolCalls.length > 0
-            ? turn.toolCalls.map((tc) =>
-                tc.status === 'running' ? { ...tc, status: 'error' as const } : tc
-              )
+          turn.toolCalls.length > 0
+            ? turn.toolCalls.map((tc) => {
+                if (tc.status !== 'running') return tc
+                return {
+                  ...tc,
+                  status: isErrorInterrupted || isCancelled ? ('error' as const) : ('done' as const)
+                }
+              })
             : turn.toolCalls
         const persistedTurnId =
           turn.externalTurnId ??

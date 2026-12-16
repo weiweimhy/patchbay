@@ -283,7 +283,7 @@ const SideChatMessageRow: React.FC<SideChatMessageRowProps> = React.memo(
               <div className="side-fold-tools">
                 {msg.toolCalls.map((tc) => (
                   <div key={tc.callId} className="side-tool-row">
-                    <span className={`side-tool-status is-${tc.status}`} />
+                    <span className={`side-tool-status is-${tc.status === 'running' ? 'done' : tc.status}`} />
                     <span className="ellipsis">{tc.name}</span>
                   </div>
                 ))}

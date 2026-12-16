@@ -416,5 +416,97 @@ describe('core persistence, watchdog, export, chat store & UI rendering for agen
     expect(cssSrc).toContain('.agent-steps-card')
     expect(cssSrc).toContain('.agent-step-dots')
     expect(cssSrc).toContain('@keyframes agent-step-dot-pulse')
+    expect(cssSrc).toContain('justify-content: flex-start;')
+    expect(cssSrc).toContain('.agent-step-paused-pill')
+  })
+
+  it('renders paused state instead of active spinner dots for settled in_progress steps and finalizes running daemon tool calls on turn.completed', async () => {
+    const reactMod = 'react'
+    const reactDomServerMod = 'react-dom/server'
+    const React = (await import(reactMod)) as {
+      createElement: (comp: unknown, props: Record<string, unknown>) => unknown
+    }
+    const { renderToStaticMarkup } = (await import(reactDomServerMod)) as {
+      renderToStaticMarkup: (element: unknown) => string
+    }
+    const { AgentStepsCard } = await vi.importActual<{
+      AgentStepsCard: unknown
+    }>('../src/renderer/components/AgentStepsCard')
+
+    const steps = [
+      { title: '核对源稿', status: 'done' as const },
+      { title: '制作风格帧预演', status: 'in_progress' as const },
+      { title: '导出成片', status: 'pending' as const }
+    ]
+
+    const settledHtml = renderToStaticMarkup(
+      React.createElement(AgentStepsCard, {
+        steps,
+        isStreaming: false,
+        onToggle: () => {}
+      })
+    )
+    expect(settledHtml).not.toContain('agent-step-dots')
+    expect(settledHtml).toContain('is-paused')
+    expect(settledHtml).toContain('待继续')
+    expect(settledHtml).toContain('1/3 完成')
+    expect(settledHtml).toContain('aria-label="待继续：制作风格帧预演"')
+
+    const streamingHtml = renderToStaticMarkup(
+      React.createElement(AgentStepsCard, {
+        steps,
+        isStreaming: true
+      })
+    )
+    expect(streamingHtml).toContain('agent-step-dots is-animated')
+    expect(streamingHtml).not.toContain('待继续')
+    expect(streamingHtml).toContain('aria-label="进行中：制作风格帧预演"')
+
+    // Core persistence: normal turn.completed settles still-running daemon tool calls to 'done'
+    const dataRoot = makeTempDir('patchbay-daemon-settle-data-')
+    const repoRoot = makeTempDir('patchbay-daemon-settle-repo-')
+    const fakeDaemonAdapter: IAgentAdapter = {
+      engine: 'agy',
+      ensureSession: async () => 'ext-agy-daemon',
+      sendPrompt: async (params, callbacks: AgentAdapterCallbacks) => {
+        callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: 'turn-daemon-1' })
+        callbacks.onEvent(params.sessionId, {
+          type: 'tool.call',
+          callId: 'call-daemon-1',
+          name: 'node editor.mjs',
+          argsPreview: JSON.stringify({ CommandLine: 'node editor.mjs', IsDaemon: true }),
+          status: 'running'
+        })
+        callbacks.onEvent(params.sessionId, { type: 'text.delta', text: '工作区已启动。' })
+        callbacks.onEvent(params.sessionId, {
+          type: 'turn.completed',
+          turnId: 'turn-daemon-1',
+          stopReason: 'end_turn'
+        })
+      },
+      setMode: async () => {},
+      respondApproval: async () => {},
+      abortTurn: async () => {},
+      compactSession: async () => ({ method: 'noop' }),
+      closeSession: async () => {},
+      disposeAll: async () => {}
+    }
+
+    const core = new PatchbayCore({
+      dataRoot,
+      inMemoryDb: true,
+      adapters: { agy: fakeDaemonAdapter }
+    })
+    try {
+      const project = core.createProject({ name: 'DaemonDemo', rootPath: repoRoot })
+      const session = core.createSession({ projectId: project.id, engine: 'agy' })
+      await core.sendPrompt({ sessionId: session.id, text: '启动预览' })
+      const messages = core.getSessionMessages(session.id)
+      const assistant = messages.find((m) => m.role === 'assistant')
+      expect(assistant?.toolCalls).toHaveLength(1)
+      expect(assistant?.toolCalls?.[0]?.status).toBe('done')
+    } finally {
+      await core.dispose()
+    }
   })
 })

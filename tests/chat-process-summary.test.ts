@@ -108,6 +108,16 @@ describe('chatProcessSummary', () => {
     expect(settledBatch.runningCount).toBe(0)
     expect(settledBatch.activeTool?.callId).toBe('2')
     expect(settledBatch.activeLabel).toBe('npm run typecheck')
+
+    // Settled mode ignores stale 'running' persisted on historical messages
+    const staleHistoryTools: ChatToolCallItem[] = [
+      { callId: 'd1', name: 'node editor.mjs', argsPreview: '{"IsDaemon":true}', status: 'running' },
+      { callId: 'd2', name: 'curl health', argsPreview: '', status: 'done' }
+    ]
+    const settledWithStale = summarizeToolBatch(staleHistoryTools, { isStreaming: false })
+    expect(settledWithStale.runningCount).toBe(0)
+    expect(settledWithStale.doneCount).toBe(2)
+    expect(settledWithStale.activeTool?.callId).toBe('d2')
   })
 
   it('formats compact char counts and elapsed turn durations cleanly', () => {

@@ -274,7 +274,11 @@ export function summarizeToolCall(tc: ChatToolCallItem): ToolCallSummary {
 /**
  * Aggregates status counters and the current focus tool for a collapsed tool-call bar.
  */
-export function summarizeToolBatch(toolCalls: ChatToolCallItem[]): ToolBatchSummary {
+export function summarizeToolBatch(
+  toolCalls: ChatToolCallItem[],
+  opts?: { isStreaming?: boolean }
+): ToolBatchSummary {
+  const isStreaming = opts?.isStreaming ?? true
   let runningCount = 0
   let doneCount = 0
   let errorCount = 0
@@ -283,8 +287,12 @@ export function summarizeToolBatch(toolCalls: ChatToolCallItem[]): ToolBatchSumm
 
   for (const tc of toolCalls) {
     if (tc.status === 'running') {
-      runningCount++
-      latestRunning = tc
+      if (isStreaming) {
+        runningCount++
+        latestRunning = tc
+      } else {
+        doneCount++
+      }
     } else if (tc.status === 'error') {
       errorCount++
       errorTools.push(tc)
@@ -294,7 +302,7 @@ export function summarizeToolBatch(toolCalls: ChatToolCallItem[]): ToolBatchSumm
   }
 
   const activeTool =
-    latestRunning ??
+    (isStreaming ? latestRunning : null) ??
     (errorTools.length > 0 ? errorTools[errorTools.length - 1] : toolCalls[toolCalls.length - 1] ?? null)
 
   let activeLabel: string | null = null

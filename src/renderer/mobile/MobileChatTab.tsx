@@ -281,7 +281,7 @@ const MobileMessageCard: React.FC<MobileMessageCardProps> = React.memo(
           <div className="mobile-tool-list">
             {msg.toolCalls.map((tool) => (
               <div key={tool.callId} className="mobile-tool-row">
-                <span className="badge">{tool.status}</span>
+                <span className="badge">{tool.status === 'running' ? 'done' : tool.status}</span>
                 <code>{tool.name}</code>
                 {tool.argsPreview && (
                   <span className="ellipsis mobile-tool-args">{tool.argsPreview}</span>

@@ -34,6 +34,7 @@ export type OpenWorkspacePathHandler = (
 
 export interface ToolCallItemViewProps {
   tc: ChatToolCallItem
+  isStreaming?: boolean
   defaultExpanded?: boolean
   focusExpandNonce?: number
   searchHighlightQuery?: string | null
@@ -46,6 +47,7 @@ export interface ToolCallItemViewProps {
 export const ToolCallItemView: React.FC<ToolCallItemViewProps> = memo(
   ({
     tc,
+    isStreaming = false,
     defaultExpanded = false,
     focusExpandNonce,
     searchHighlightQuery,
@@ -144,7 +146,7 @@ export const ToolCallItemView: React.FC<ToolCallItemViewProps> = memo(
     }
 
     const statusIcon =
-      tc.status === 'running' ? (
+      isStreaming && tc.status === 'running' ? (
         <Loader2 size={12} className="spin" style={{ color: 'var(--accent)', flexShrink: 0 }} />
       ) : tc.status === 'error' ? (
         <XCircle size={12} style={{ color: 'var(--red)', flexShrink: 0 }} />

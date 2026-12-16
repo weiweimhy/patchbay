@@ -56,18 +56,21 @@ export const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
     const isOpen = isControlled ? open : localOpen
     const handleToggle = isControlled ? onToggle : () => setLocalOpen((v) => !v)
 
-    const batch = useMemo(() => summarizeToolBatch(toolCalls), [toolCalls])
+    const batch = useMemo(
+      () => summarizeToolBatch(toolCalls, { isStreaming }),
+      [toolCalls, isStreaming]
+    )
     const settledErrorSummary = useMemo(
       () => (!isStreaming && batch.errorTools.length > 0 ? formatSettledToolErrorsSummary(batch.errorTools) : ''),
       [isStreaming, batch.errorTools]
     )
     const succeededTools = useMemo(
-      () => toolCalls.filter((tc) => tc.status === 'done'),
-      [toolCalls]
+      () => toolCalls.filter((tc) => tc.status === 'done' || (!isStreaming && tc.status === 'running')),
+      [toolCalls, isStreaming]
     )
     const nonSucceededTools = useMemo(
-      () => toolCalls.filter((tc) => tc.status !== 'done'),
-      [toolCalls]
+      () => toolCalls.filter((tc) => tc.status === 'error' || (isStreaming && tc.status === 'running')),
+      [toolCalls, isStreaming]
     )
     const shouldFoldSucceeded =
       !isStreaming &&
@@ -163,6 +166,7 @@ export const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
                   <ToolCallItemView
                     key={tc.callId}
                     tc={tc}
+                    isStreaming={isStreaming}
                     focusExpandNonce={
                       focusedToolCall?.callId === tc.callId
                         ? focusedToolCall.nonce
@@ -194,6 +198,7 @@ export const ToolCallsFold: React.FC<ToolCallsFoldProps> = memo(
                 <ToolCallItemView
                   key={tc.callId}
                   tc={tc}
+                  isStreaming={isStreaming}
                   focusExpandNonce={
                     focusedToolCall?.callId === tc.callId
                       ? focusedToolCall.nonce
