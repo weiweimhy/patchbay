@@ -58,7 +58,7 @@ function httpPost(port: number, route: string, body: unknown): Promise<{ status:
 }
 
 async function pairAndLogin(core: PatchbayCore, port: number) {
-  const { code } = core.createPairingCode()
+  const { code } = core.createPairingCode({ allowedKind: 'remote-desktop' })
   const pairRes = await httpPost(port, '/api/pair/exchange', {
     code,
     deviceName: 'R1F1d Client',

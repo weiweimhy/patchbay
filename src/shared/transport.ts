@@ -8,10 +8,14 @@ import type {
 } from './events'
 import type { DesktopHostEvent } from './ipc'
 import type {
+  CreatePairingCodeOptions,
+  LanNetworkInterface,
   PairedDeviceInfo,
   PairingTicketView,
   RemoteAuditEntry,
   RemoteGatewayStatus,
+  TailscaleServeActionResult,
+  TailscaleServeOptions,
   TunnelProbeResult
 } from './gateway'
 import type {
@@ -432,12 +436,16 @@ export interface IPatchbayTransport {
 
   // Local Remote Gateway Governance (P4.1 / P4.2 - Host Local IPC Only, L3 denied remotely)
   getGatewayStatus(): Promise<RemoteGatewayStatus>
-  startGateway(): Promise<RemoteGatewayStatus>
+  startGateway(options?: { onlyIfRunning?: boolean }): Promise<RemoteGatewayStatus>
   stopGateway(): Promise<RemoteGatewayStatus>
-  createPairingCode(): Promise<PairingTicketView>
+  createPairingCode(options?: CreatePairingCodeOptions): Promise<PairingTicketView>
   listPairedDevices(): Promise<PairedDeviceInfo[]>
   revokePairedDevice(deviceId: string): Promise<void>
   probeTunnels(): Promise<TunnelProbeResult>
+  configureTailscaleServe(options?: TailscaleServeOptions): Promise<TailscaleServeActionResult>
+  removeTailscaleServe(options?: TailscaleServeOptions): Promise<TailscaleServeActionResult>
+  listLanInterfaces(): Promise<LanNetworkInterface[]>
+  rotateLanTlsCert(): Promise<RemoteGatewayStatus>
   listRemoteAuditLogs(limit?: number): Promise<RemoteAuditEntry[]>
 
   // Multi-Window & Detached Review Workbench (P7.8 - Host Local IPC Only, L3 denied remotely)

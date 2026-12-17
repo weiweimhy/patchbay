@@ -1745,17 +1745,33 @@ export class WebSocketTransport implements IPatchbayTransport {
 
   getGatewayStatus = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getGatewayStatus']>>>('getGatewayStatus')
-  startGateway = () =>
-    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['startGateway']>>>('startGateway')
+  startGateway = (options?: Parameters<IPatchbayTransport['startGateway']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['startGateway']>>>('startGateway', options)
   stopGateway = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['stopGateway']>>>('stopGateway')
-  createPairingCode = () =>
-    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['createPairingCode']>>>('createPairingCode')
+  createPairingCode = (options?: Parameters<IPatchbayTransport['createPairingCode']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['createPairingCode']>>>('createPairingCode', options)
   listPairedDevices = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listPairedDevices']>>>('listPairedDevices')
   revokePairedDevice = (deviceId: string) => this.invokeRpc<void>('revokePairedDevice', deviceId)
   probeTunnels = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['probeTunnels']>>>('probeTunnels')
+  configureTailscaleServe = (
+    options?: Parameters<IPatchbayTransport['configureTailscaleServe']>[0]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['configureTailscaleServe']>>>(
+      'configureTailscaleServe',
+      options
+    )
+  removeTailscaleServe = (options?: Parameters<IPatchbayTransport['removeTailscaleServe']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['removeTailscaleServe']>>>(
+      'removeTailscaleServe',
+      options
+    )
+  listLanInterfaces = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listLanInterfaces']>>>('listLanInterfaces')
+  rotateLanTlsCert = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['rotateLanTlsCert']>>>('rotateLanTlsCert')
   listRemoteAuditLogs = (limit?: number) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listRemoteAuditLogs']>>>(
       'listRemoteAuditLogs',

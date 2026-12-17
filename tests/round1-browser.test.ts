@@ -30,7 +30,7 @@ it('R1-09/17/18/21/22/24/25/26: exercises file-origin Electron IPC and mobile in
     const pairing = core.createPairingCode()
     const device = core.pairing.exchangePairingCode({ code: pairing.code, deviceName: 'Round1 PWA', deviceKind: 'mobile-pwa' })
     if (!device.ok) throw new Error('Mobile fixture pairing failed')
-    const ticket = core.createPairingCode()
+    const ticket = core.createPairingCode({ allowedKind: 'remote-desktop' })
     const electron = createRequire(import.meta.url)('electron') as string
     const config = JSON.stringify({ ticket: { baseUrl: ticket.baseUrl, code: ticket.code },
         mobile: { baseUrl: pairing.baseUrl, deviceId: device.deviceId, deviceName: 'Round1 PWA', token: device.token, pairedAt: Date.now() } })

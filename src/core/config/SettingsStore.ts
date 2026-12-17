@@ -26,11 +26,18 @@ import type {
   WorkbenchPreferencesSettings
 } from '@shared/types'
 import type { PatchbayPaths } from '../paths'
-import type { RemoteGatewayConfig } from '@shared/gateway'
+import type { LanTlsConfig, RemoteGatewayConfig } from '@shared/gateway'
+import { isPrivateIpv4, validateGatewayPublicBaseUrl } from '@shared/gatewayUrl'
 import { DEFAULT_SHORTCUT_SETTINGS, sanitizeShortcutSettings } from '@shared/shortcuts'
 import { sanitizePromptTemplates } from '@shared/promptTemplates'
 
 export { DEFAULT_SHORTCUT_SETTINGS, sanitizeShortcutSettings, sanitizePromptTemplates }
+
+export const DEFAULT_LAN_TLS: LanTlsConfig = {
+  enabled: false,
+  port: 39282,
+  bindHost: ''
+}
 
 export const DEFAULT_REMOTE_GATEWAY: RemoteGatewayConfig = {
   enabled: false,
@@ -43,18 +50,48 @@ export const DEFAULT_REMOTE_GATEWAY: RemoteGatewayConfig = {
   allowRemoteExternalIde: false,
   maxActiveConnections: 8,
   keepAwakeWhileRunning: false,
-  notifyOnNewDevice: true
+  notifyOnNewDevice: true,
+  lanTls: { ...DEFAULT_LAN_TLS }
 }
 
 function gatewayConfig(raw: Partial<RemoteGatewayConfig> = {}): RemoteGatewayConfig {
   let publicBaseUrl: string | null = null
-  if (typeof raw.publicBaseUrl === 'string' && URL.canParse(raw.publicBaseUrl)) {
-    const url = new URL(raw.publicBaseUrl)
-    if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) {
-      publicBaseUrl = url.href.replace(/\/+$/, '')
+  if (typeof raw.publicBaseUrl === 'string' && raw.publicBaseUrl.trim()) {
+    const validated = validateGatewayPublicBaseUrl(raw.publicBaseUrl)
+    if (validated.valid) {
+      publicBaseUrl = validated.normalized
+    } else {
+      // Never log raw.publicBaseUrl verbatim in case it contained embedded credentials.
+      console.warn(`[Patchbay] Dropped invalid remoteGateway.publicBaseUrl: ${validated.error ?? 'validation failed'}`)
     }
   }
   const { port, maxActiveConnections } = raw
+  const resolvedPort =
+    typeof port === 'number' && Number.isInteger(port) && port >= 1024 && port <= 65535
+      ? port
+      : DEFAULT_REMOTE_GATEWAY.port
+  const rawLan = raw.lanTls
+  const fallbackLanPort = resolvedPort === DEFAULT_LAN_TLS.port ? DEFAULT_LAN_TLS.port + 1 : DEFAULT_LAN_TLS.port
+  const resolvedLanPort =
+    typeof rawLan?.port === 'number' &&
+    Number.isInteger(rawLan.port) &&
+    rawLan.port >= 1024 &&
+    rawLan.port <= 65535 &&
+    rawLan.port !== resolvedPort
+      ? rawLan.port
+      : fallbackLanPort
+  let resolvedBindHost = ''
+  if (typeof rawLan?.bindHost === 'string' && rawLan.bindHost.trim()) {
+    const candidate = rawLan.bindHost.trim()
+    // Enforce scope only (private RFC 1918 IPv4; wildcard 0.0.0.0 is disallowed) so a temporarily
+    // offline NIC is not permanently wiped on startup or unrelated settings updates. Live interface
+    // membership is enforced by LocalGatewayServer.startLanTls() before binding.
+    if (isPrivateIpv4(candidate)) {
+      resolvedBindHost = candidate
+    } else {
+      console.warn('[Patchbay] Dropped invalid remoteGateway.lanTls.bindHost (must be a private IPv4; 0.0.0.0 is not allowed)')
+    }
+  }
   return {
     host: '127.0.0.1', publicBaseUrl,
     enabled: raw.enabled === true,
@@ -62,12 +99,16 @@ function gatewayConfig(raw: Partial<RemoteGatewayConfig> = {}): RemoteGatewayCon
     forceApprovalForRemote: raw.forceApprovalForRemote !== false,
     allowRemoteTerminal: raw.allowRemoteTerminal === true,
     allowRemoteExternalIde: raw.allowRemoteExternalIde === true,
-    port: typeof port === 'number' && Number.isInteger(port) && port >= 1024 && port <= 65535
-      ? port : DEFAULT_REMOTE_GATEWAY.port,
+    port: resolvedPort,
     maxActiveConnections: typeof maxActiveConnections === 'number' && Number.isFinite(maxActiveConnections)
       ? Math.max(1, Math.min(32, Math.floor(maxActiveConnections))) : DEFAULT_REMOTE_GATEWAY.maxActiveConnections,
     keepAwakeWhileRunning: raw.keepAwakeWhileRunning === true,
-    notifyOnNewDevice: raw.notifyOnNewDevice !== false
+    notifyOnNewDevice: raw.notifyOnNewDevice !== false,
+    lanTls: {
+      enabled: rawLan?.enabled === true,
+      port: resolvedLanPort,
+      bindHost: resolvedBindHost
+    }
   }
 }
 

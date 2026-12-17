@@ -1,0 +1,140 @@
+{
+  "$description": "WebSocket replay.req / replay.res (normal + all 3 snapshotRequired reasons) and subscription frames",
+  "subscriptions": {
+    "subscribeSessions": {
+      "type": "sub.sessions",
+      "subscribe": true
+    },
+    "unsubscribeSessions": {
+      "type": "sub.sessions",
+      "subscribe": false
+    },
+    "subscribeTerminal": {
+      "type": "sub.terminal",
+      "subscribe": true
+    },
+    "unsubscribeTerminal": {
+      "type": "sub.terminal",
+      "subscribe": false
+    }
+  },
+  "normal": {
+    "request": {
+      "type": "replay.req",
+      "id": "rep-1",
+      "sessionId": "11111111-2222-4333-8444-555555555555",
+      "afterSeq": 10,
+      "hostEpochId": "epoch-2025-12-17T13-40-00Z-0001"
+    },
+    "response": {
+      "type": "replay.res",
+      "id": "rep-1",
+      "sessionId": "11111111-2222-4333-8444-555555555555",
+      "hostEpochId": "epoch-2025-12-17T13-40-00Z-0001",
+      "oldestSeq": 1,
+      "latestSeq": 12,
+      "snapshotRequired": false,
+      "events": [
+        {
+          "sessionId": "11111111-2222-4333-8444-555555555555",
+          "seq": 11,
+          "timestamp": 1765978798000,
+          "event": {
+            "type": "text.delta",
+            "text": "Hello "
+          }
+        },
+        {
+          "sessionId": "11111111-2222-4333-8444-555555555555",
+          "seq": 12,
+          "timestamp": 1765978799000,
+          "event": {
+            "type": "text.delta",
+            "text": "world."
+          }
+        }
+      ]
+    }
+  },
+  "emptyUpToDate": {
+    "request": {
+      "type": "replay.req",
+      "id": "rep-2",
+      "sessionId": "11111111-2222-4333-8444-555555555555",
+      "afterSeq": 12,
+      "hostEpochId": "epoch-2025-12-17T13-40-00Z-0001"
+    },
+    "response": {
+      "type": "replay.res",
+      "id": "rep-2",
+      "sessionId": "11111111-2222-4333-8444-555555555555",
+      "hostEpochId": "epoch-2025-12-17T13-40-00Z-0001",
+      "oldestSeq": 1,
+      "latestSeq": 12,
+      "snapshotRequired": false,
+      "events": []
+    }
+  },
+  "snapshotRequired": {
+    "epochMismatch": {
+      "request": {
+        "type": "replay.req",
+        "id": "rep-3",
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "afterSeq": 12,
+        "hostEpochId": "epoch-2025-12-16T08-00-00Z-0000"
+      },
+      "response": {
+        "type": "replay.res",
+        "id": "rep-3",
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "hostEpochId": "epoch-2025-12-17T13-40-00Z-0001",
+        "oldestSeq": 1,
+        "latestSeq": 5,
+        "snapshotRequired": true,
+        "reason": "epoch-mismatch",
+        "events": []
+      }
+    },
+    "windowEvicted": {
+      "request": {
+        "type": "replay.req",
+        "id": "rep-4",
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "afterSeq": 2,
+        "hostEpochId": "epoch-2025-12-17T13-40-00Z-0001"
+      },
+      "response": {
+        "type": "replay.res",
+        "id": "rep-4",
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "hostEpochId": "epoch-2025-12-17T13-40-00Z-0001",
+        "oldestSeq": 50,
+        "latestSeq": 120,
+        "snapshotRequired": true,
+        "reason": "window-evicted",
+        "events": []
+      }
+    },
+    "seqAhead": {
+      "request": {
+        "type": "replay.req",
+        "id": "rep-5",
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "afterSeq": 999,
+        "hostEpochId": "epoch-2025-12-17T13-40-00Z-0001"
+      },
+      "response": {
+        "type": "replay.res",
+        "id": "rep-5",
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "hostEpochId": "epoch-2025-12-17T13-40-00Z-0001",
+        "oldestSeq": 1,
+        "latestSeq": 120,
+        "snapshotRequired": true,
+        "reason": "seq-ahead",
+        "events": []
+      }
+    }
+  }
+}

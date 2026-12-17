@@ -56,7 +56,11 @@ function exchange(port: number, code: string, deviceKind: RemoteDeviceKind = 'mo
   return request(port, '/api/pair/exchange', { body: { code, deviceName: 'Test client', deviceKind } })
 }
 async function pair(core: PatchbayCore, port: number, deviceKind?: RemoteDeviceKind) {
-  const result = await exchange(port, core.createPairingCode().code, deviceKind)
+  const result = await exchange(
+    port,
+    core.createPairingCode(deviceKind === 'remote-desktop' ? { allowedKind: 'remote-desktop' } : undefined).code,
+    deviceKind
+  )
   expect(result.status).toBe(200)
   return JSON.parse(result.text) as PairExchangeResponse
 }
@@ -99,8 +103,12 @@ describe('P4.1 host security boundaries', () => {
     const cfg = { ...DEFAULT_REMOTE_GATEWAY, host: '0.0.0.0' as '127.0.0.1', port: 999,
       publicBaseUrl: 'file:///bad', maxActiveConnections: 99 }
     expect(store.update({ remoteGateway: cfg }).remoteGateway).toEqual({ ...DEFAULT_REMOTE_GATEWAY, maxActiveConnections: 32 })
-    expect(store.update({ remoteGateway: { ...cfg, maxActiveConnections: -1, publicBaseUrl: 'https://tunnel.test/path/' } }).remoteGateway)
-      .toMatchObject({ maxActiveConnections: 1, publicBaseUrl: 'https://tunnel.test/path' })
+    expect(store.update({ remoteGateway: { ...cfg, maxActiveConnections: -1, publicBaseUrl: 'https://tunnel.test/' } }).remoteGateway)
+      .toMatchObject({ maxActiveConnections: 1, publicBaseUrl: 'https://tunnel.test' })
+    expect(store.update({ remoteGateway: { ...cfg, publicBaseUrl: 'https://tunnel.test/path' } }).remoteGateway)
+      .toMatchObject({ publicBaseUrl: null })
+    expect(store.update({ remoteGateway: { ...cfg, publicBaseUrl: 'http://tunnel.test' } }).remoteGateway)
+      .toMatchObject({ publicBaseUrl: null })
     const core = host()
     for (const addr of ['0.0.0.0', '192.168.1.10']) await expect(core.gateway.start({ host: addr, port: 0 })).rejects.toThrow('127.0.0.1')
     const listen = vi.spyOn(http.Server.prototype, 'listen')
@@ -112,7 +120,7 @@ describe('P4.1 host security boundaries', () => {
 
   it('T2/T3: rejects foreign origins and query credentials before HTTP or WS handling', async () => {
     const core = host()
-    core.updateSettings({ remoteGateway: { ...DEFAULT_REMOTE_GATEWAY, publicBaseUrl: 'https://tunnel.test/path' } })
+    core.updateSettings({ remoteGateway: { ...DEFAULT_REMOTE_GATEWAY, publicBaseUrl: 'https://tunnel.test' } })
     const port = await start(core)
     for (const origin of [undefined, 'http://127.0.0.1:' + port, 'https://tunnel.test', 'https://evil.example']) {
       const res = await request(port, '/api/health', { headers: origin ? { Origin: origin } : {} })
@@ -495,7 +503,7 @@ describe('P4.1 host security boundaries', () => {
     core.updateSettings({
       remoteGateway: {
         ...DEFAULT_REMOTE_GATEWAY,
-        publicBaseUrl: 'https://tunnel.test/path',
+        publicBaseUrl: 'https://tunnel.test',
         maxActiveConnections: 6
       }
     })

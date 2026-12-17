@@ -21,6 +21,7 @@ import {
   parsePairingQrPayload,
   probeGatewayHealth,
   removeRecentMobileHost,
+  resolveEditedMobileHostUrl,
   saveRecentMobileHost,
   saveStoredMobileCredential,
   type GatewayHealthCheckResult,
@@ -98,7 +99,7 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
   const [gateNotice, setGateNotice] = useState<string | null>(null)
   const [gateError, setGateError] = useState<string | null>(null)
 
-  // Initial-connect host address editor (allows fixing tunnel URL without wiping device token first)
+  // Initial-connect host address editor (cross-origin change clears stored token and forces re-pairing)
   const [editingHostUrl, setEditingHostUrl] = useState(false)
   const [editHostUrlInput, setEditHostUrlInput] = useState('')
   const [editHostUrlError, setEditHostUrlError] = useState<string | null>(null)
@@ -324,8 +325,20 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
     if (!credential) return
     setEditHostUrlError(null)
     try {
-      const completed = completeGatewayBaseUrl(editHostUrlInput)
-      const normalized = normalizeGatewayBaseUrl(completed)
+      const resolved = resolveEditedMobileHostUrl(credential.baseUrl, editHostUrlInput)
+      const normalized = resolved.normalized
+      if (resolved.kind === 'cross-origin') {
+        const prevDeviceName = credential.deviceName
+        teardownTransport(
+          true,
+          '已更换目标主机地址；出于安全原因已清除旧设备令牌，请输入新主机的 8 位一次性配对码重新配对。'
+        )
+        setBaseUrlInput(normalized)
+        if (prevDeviceName) {
+          setDeviceNameInput(prevDeviceName)
+        }
+        return
+      }
       const updatedCred: StoredMobileCredential = {
         ...credential,
         baseUrl: normalized
@@ -449,7 +462,7 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
           {editingHostUrl && (
             <form className="mobile-gate-form" onSubmit={handleApplyEditedHostUrl}>
               <label className="mobile-field">
-                <span>修改目标主机地址（隧道域名变化时可直接更新）</span>
+                <span>修改目标主机地址（更换域名/Origin 将清除旧令牌并需重新配对）</span>
                 <input
                   type="text"
                   inputMode="url"
@@ -484,7 +497,16 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
                   取消
                 </button>
                 <button type="submit" className="primary">
-                  保存地址并重连
+                  {(() => {
+                    try {
+                      return resolveEditedMobileHostUrl(credential.baseUrl, editHostUrlInput)
+                        .kind === 'cross-origin'
+                        ? '切换地址并重新配对'
+                        : '保存地址并重连'
+                    } catch {
+                      return '保存地址'
+                    }
+                  })()}
                 </button>
               </div>
             </form>

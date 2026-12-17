@@ -1,0 +1,43 @@
+{
+  "protocolVersion": 1,
+  "generatorVersion": "1.1.0",
+  "packageName": "patchbay",
+  "version": "0.1.0",
+  "gitCommit": "8c3447bd65405c1506789bf861816069aa170f0d",
+  "dirty": true,
+  "contractHash": {
+    "algorithm": "sha256",
+    "sha256": "d4076ebf4a1ac25d164a0748174cc54e6f45889dbb49c5b5ee8a46f2f7321887"
+  },
+  "sourceFiles": {
+    "src/shared/gateway.ts": {
+      "sha256": "2df6bb8948038fdaf7d49cb9fb492f718d1a89f72e7830e819966fd0abb4fcd5",
+      "bytes": 7903
+    },
+    "src/shared/gatewayUrl.ts": {
+      "sha256": "aa737eb8ea088cd926a8656b15b4357e4736e5ca985001c7a86b403624cc3a77",
+      "bytes": 4944
+    },
+    "src/shared/pairing.ts": {
+      "sha256": "0daafca2d0e9215079ddf68ff9b2fe57b31c3c3c7abad0d22de6306b5ab8282f",
+      "bytes": 6415
+    },
+    "src/shared/events.ts": {
+      "sha256": "756a5d6969c8edd353168aeb7e41f4fd97f1ab40767f862620a0f0f06507abfc",
+      "bytes": 7030
+    },
+    "src/shared/transport.ts": {
+      "sha256": "dc25ee7d8b44e32d07a2cecafeb6f71e163aa8471c418e327ec53100e51ce112",
+      "bytes": 16944
+    }
+  },
+  "fixtures": [
+    "fixtures/http-health.json",
+    "fixtures/http-pair-exchange.json",
+    "fixtures/pairing-qr.json",
+    "fixtures/ws-auth.json",
+    "fixtures/ws-events.json",
+    "fixtures/ws-replay.json",
+    "fixtures/ws-rpc.json"
+  ]
+}

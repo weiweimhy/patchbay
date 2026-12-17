@@ -1,7 +1,39 @@
 import type { EventEnvelope, TerminalEvent } from './events'
 
-export type RemoteDeviceKind = 'mobile-pwa' | 'remote-desktop'
+export type RemoteDeviceKind = 'mobile-pwa' | 'mobile-android' | 'remote-desktop'
+export type PairingAllowedKind = 'mobile' | 'remote-desktop'
 export type RemotePermissionLevel = 'L0' | 'L1' | 'L2' | 'L3'
+
+export interface CreatePairingCodeOptions {
+  allowedKind?: PairingAllowedKind
+}
+
+export interface LanTlsConfig {
+  enabled: boolean
+  port: number
+  /** Explicitly selected local RFC 1918 private IPv4 interface address, or '' (unset). */
+  bindHost: string
+}
+
+export interface LanTlsStatus {
+  running: boolean
+  port: number | null
+  bindHost: string | null
+  urls: string[]
+  tlsPinSha256: string | null
+  certExpiresAt: number | null
+  certSanMismatch?: boolean
+  /** Indicates whether the persisted private key is wrapped by OS encryption (e.g. DPAPI) or relies on OS user-dir isolation only. */
+  keyProtection?: 'os-protected' | 'file-only'
+  lastError: string | null
+}
+
+export interface LanNetworkInterface {
+  name: string
+  address: string
+  netmask: string
+  cidr: string | null
+}
 
 export interface RemoteGatewayConfig {
   enabled: boolean
@@ -15,6 +47,7 @@ export interface RemoteGatewayConfig {
   maxActiveConnections: number
   keepAwakeWhileRunning?: boolean
   notifyOnNewDevice?: boolean
+  lanTls?: LanTlsConfig
 }
 
 export interface RemoteEffectivePolicy {
@@ -39,6 +72,7 @@ export interface RemoteGatewayStatus {
   startedAt: number | null
   lastError: string | null
   keepAwakeActive?: boolean
+  lanTls?: LanTlsStatus
 }
 
 export interface PairingTicketView {
@@ -46,6 +80,14 @@ export interface PairingTicketView {
   expiresAt: number
   ttlMs: number
   baseUrl: string
+  /** Direct browser-openable entry URL (never contains tokens or pairing code). */
+  entryUrl?: string
+  /** Allowed device category bound to this pairing ticket (defaults to 'mobile'). */
+  allowedKind?: PairingAllowedKind
+  /** Present when LAN TLS is active at ticket creation time (`v: 2` QR payload). */
+  lanUrls?: string[]
+  /** SPKI SHA-256 certificate pin (`sha256/...`) paired with `lanUrls`. */
+  tlsPinSha256?: string
   qrPayload: string
 }
 
@@ -179,6 +221,15 @@ export type TunnelProviderId = 'tailscale' | 'cloudflared' | 'frp'
 
 export type TunnelProviderStatus = 'connected' | 'installed' | 'not-installed' | 'error'
 
+export type TunnelProviderStage =
+  | 'not-installed'
+  | 'installed'
+  | 'authenticated'
+  | 'forwarding'
+  | 'verified'
+
+export type TunnelExposureKind = 'private-tailnet' | 'public-funnel' | 'temporary-public' | 'custom'
+
 export interface TunnelProviderInfo {
   id: TunnelProviderId
   label: string
@@ -186,6 +237,11 @@ export interface TunnelProviderInfo {
   available: boolean
   running: boolean
   status: TunnelProviderStatus
+  stage?: TunnelProviderStage
+  exposure?: TunnelExposureKind
+  verified?: boolean
+  /** Detected DNS URL before Serve forwarding is confirmed (informational only, never auto-suggested). */
+  detectedDnsUrl?: string | null
   version: string | null
   executablePath: string | null
   publicUrl: string | null
@@ -199,6 +255,24 @@ export interface TunnelProbeResult {
   recommendedProvider: TunnelProviderId
   suggestedPublicUrl: string | null
   providers: TunnelProviderInfo[]
+}
+
+export interface TailscaleServeOptions {
+  httpsPort?: number
+}
+
+export interface TailscaleServeActionResult {
+  ok: boolean
+  configured: boolean
+  verified: boolean
+  alreadyConfigured?: boolean
+  conflict?: boolean
+  funnelEnabled?: boolean
+  publicUrl: string | null
+  removedUrl?: string | null
+  removedUrls?: string[]
+  httpsPort: number
+  message: string
 }
 
 export type TransportMode = 'local-ipc' | 'remote-ws'

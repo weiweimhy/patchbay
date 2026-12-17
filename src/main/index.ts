@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, Notification, powerSaveBlocker, session, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, Notification, powerSaveBlocker, safeStorage, session, shell, Tray } from 'electron'
 import { createPatchbayPaths } from '@core/paths'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import { IPC_DESKTOP_EVENT_CHANNEL, type DesktopHostEvent } from '@shared/ipc'
@@ -610,10 +610,17 @@ if (!hasSingleInstanceLock) {
         })
       })
 
+      const lanTlsSecretStorage = safeStorage.isEncryptionAvailable()
+        ? {
+            encrypt: (plain: string) => safeStorage.encryptString(plain),
+            decrypt: (cipher: Buffer) => safeStorage.decryptString(cipher)
+          }
+        : undefined
       core = new PatchbayCore({
         gatewayStaticDir: path.join(__dirname, '../renderer'),
         appVersion: app.getVersion(),
-        diagnosticLogger
+        diagnosticLogger,
+        lanTlsSecretStorage
       })
 
       diagnosticLogger.startEventLoopMonitor()

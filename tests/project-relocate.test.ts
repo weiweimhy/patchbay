@@ -687,7 +687,7 @@ describe('Project relocation & legacy workspace link remapping', () => {
     const project = core.createProject({ rootPath: dirA, name: 'RemoteSyncProj' })
 
     await core.gateway.start({ port: 0 })
-    const ticket = core.createPairingCode()
+    const ticket = core.createPairingCode({ allowedKind: 'remote-desktop' })
     const paired = core.pairing.exchangePairingCode({
       code: ticket.code,
       deviceName: 'RemoteDesktop',

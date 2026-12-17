@@ -18,11 +18,12 @@ import type {
   RemoteAuditEntry,
   RemoteDeviceSecurityEvent,
   RemoteGatewayStatus,
-  TunnelProbeResult
+  CreatePairingCodeOptions, LanNetworkInterface, TailscaleServeActionResult, TailscaleServeOptions, TunnelProbeResult
 } from '@shared/gateway'
-import { TunnelProbeService } from '../gateway/TunnelProbeService'
+import { TunnelProbeService, TailscaleServeService, type HostTailscaleServeDeps } from '../gateway/TunnelProbeService'
 import { registerCoreAsyncHooks } from './coreAsyncDispatch'
 import { DevicePairingService } from '../gateway/DevicePairingService'
+import { LanTlsCertService, listPrivateLanInterfaces, type LanTlsSecretStorage } from '../gateway/LanTlsCertService'
 import { RemotePolicyGuard } from '../gateway/RemotePolicyGuard'
 import { LocalGatewayServer } from '../gateway/LocalGatewayServer'
 import { PatchbayHostMcpServer } from '../mcp/PatchbayHostMcpServer'
@@ -193,12 +194,12 @@ export interface PatchbayCoreOptions {
   modelDiscoveryService?: ModelDiscoveryService
   agyQuotaService?: AgyQuotaService
   codexQuotaService?: CodexQuotaService
-  tunnelProbeService?: TunnelProbeService
+  tunnelProbeService?: TunnelProbeService; tailscaleServeService?: TailscaleServeService
   externalIdeService?: ExternalIdeService
   externalIdeDeps?: ExternalIdeServiceDeps
   cliHistoryImportOptions?: CliHistoryImportServiceOptions
   subagentInspectorService?: SubagentInspectorService
-  diagnosticLogger?: DiagnosticLogger
+  diagnosticLogger?: DiagnosticLogger; lanTlsSecretStorage?: LanTlsSecretStorage
 }
 
 function mergeModelOptionsWithThoughtLevels(
@@ -264,6 +265,7 @@ export class PatchbayCore {
   public readonly agyQuota: AgyQuotaService
   public readonly codexQuota: CodexQuotaService
   public readonly tunnelProbe: TunnelProbeService
+  public readonly tailscaleServe: TailscaleServeService
   public readonly files: FileTreeService
   public readonly composerCatalog: ComposerCatalogService
   public readonly vcs: VcsService
@@ -286,6 +288,7 @@ export class PatchbayCore {
   public readonly cliHistoryImport: CliHistoryImportService
   public readonly hostMcp: PatchbayHostMcpServer
   public readonly subagentInspector: SubagentInspectorService
+  public readonly lanTlsCert: LanTlsCertService
   public readonly diagnostics: DiagnosticLogger
   private readonly ownsDiagnostics: boolean
   private backupPatrolTimer: NodeJS.Timeout | null = null
@@ -335,12 +338,11 @@ export class PatchbayCore {
         this.diagnostics.warn('backup.pending-settings.apply-error', formatDiagnosticError(err))
       }
     }
-    this.pairing = new DevicePairingService(this.database.db)
+    this.pairing = new DevicePairingService(this.database.db); this.lanTlsCert = new LanTlsCertService(this.paths, { secretStorage: options?.lanTlsSecretStorage })
     this.remotePolicy = new RemotePolicyGuard(this.paths, { diagnostics: this.diagnostics })
     this.approvalAudit = new ApprovalAuditLogger(this.paths, { diagnostics: this.diagnostics })
     this.gateway = new LocalGatewayServer({
-      core: this,
-      pairing: this.pairing,
+      core: this, pairing: this.pairing, lanTlsCert: this.lanTlsCert,
       policyGuard: this.remotePolicy,
       settings: this.settings,
       hostEpochId: this.hostEpochId,
@@ -398,7 +400,7 @@ export class PatchbayCore {
     this.agyQuota = options?.agyQuotaService ?? new AgyQuotaService()
     this.codexQuota = options?.codexQuotaService ?? new CodexQuotaService()
     this.composerCatalog = new ComposerCatalogService()
-    this.tunnelProbe = options?.tunnelProbeService ?? new TunnelProbeService()
+    this.tunnelProbe = options?.tunnelProbeService ?? new TunnelProbeService(); this.tailscaleServe = options?.tailscaleServeService ?? new TailscaleServeService()
     this.files = new FileTreeService(this.paths)
     const sharedFileLock = new WorkspaceFileLock()
     this.vcs = new VcsService(this.paths, this.settings, undefined, undefined, sharedFileLock)
@@ -720,15 +722,19 @@ export class PatchbayCore {
     return this.enrichGatewayStatus(this.gateway.getStatus())
   }
 
-  probeTunnels(): Promise<TunnelProbeResult> {
-    return this.tunnelProbe.probeAll(
-      this.gateway.getStatus().port ?? this.settings.get().remoteGateway?.port ?? 39281
-    )
+  probeTunnels(): Promise<TunnelProbeResult> { const s = this.gateway.getStatus(); return this.tunnelProbe.probeAll(s.port ?? this.settings.get().remoteGateway?.port ?? 39281, { expectedHostEpochId: this.hostEpochId, verifyHealth: s.running }) }
+  private get tailscaleDeps(): HostTailscaleServeDeps {
+    return { getGatewayStatus: () => this.gateway.getStatus(), getRemoteGatewayConfig: () => this.settings.get().remoteGateway!, hostEpochId: this.hostEpochId, updatePublicBaseUrl: (publicBaseUrl) => { this.updateSettings({ remoteGateway: { ...this.settings.get().remoteGateway!, publicBaseUrl } }) }, writeAudit: (e) => this.remotePolicy.writeAudit({ event: 'rpc', level: 'L3', ...e }) }
   }
+  configureTailscaleServe(options?: TailscaleServeOptions): Promise<TailscaleServeActionResult> { this.assertNotClosing(); return this.tailscaleServe.configureForHost(this.tailscaleDeps, options?.httpsPort) }
+  removeTailscaleServe(options?: TailscaleServeOptions): Promise<TailscaleServeActionResult> { this.assertNotClosing(); return this.tailscaleServe.removeForHost(this.tailscaleDeps, options?.httpsPort) }
 
-  async startGateway(): Promise<RemoteGatewayStatus> {
+  listLanInterfaces(): LanNetworkInterface[] { return listPrivateLanInterfaces() }
+  async rotateLanTlsCert(): Promise<RemoteGatewayStatus> { this.assertNotClosing(); const s = await this.gateway.rotateLanTlsCert(); this.remotePolicy.writeAudit({ event: 'rpc', level: 'L3', method: 'rotateLanTlsCert', allowed: true }); return this.enrichGatewayStatus(s) }
+
+  async startGateway(options?: { onlyIfRunning?: boolean }): Promise<RemoteGatewayStatus> {
     this.assertNotClosing()
-    return this.enrichGatewayStatus(await this.gateway.start())
+    return this.enrichGatewayStatus(await this.gateway.start(options?.onlyIfRunning ? { onlyIfRunning: true } : undefined))
   }
 
   async stopGateway(): Promise<RemoteGatewayStatus> {
@@ -736,13 +742,11 @@ export class PatchbayCore {
     return this.enrichGatewayStatus(this.gateway.getStatus())
   }
 
-  createPairingCode(): PairingTicketView {
-    const status = this.gateway.getStatus()
-    const baseUrl =
-      status.publicBaseUrl ?? status.baseUrl ?? 'http://127.0.0.1:' + this.settings.get().remoteGateway!.port
-    const ticket = this.pairing.createPairingCode(baseUrl)
-    this.remotePolicy.writeAudit({ event: 'pair.created', allowed: true })
-    return ticket
+  createPairingCode(options?: CreatePairingCodeOptions): PairingTicketView {
+    const s = this.gateway.getStatus(), lt = s.lanTls, allowedKind = options?.allowedKind
+    const baseUrl = s.publicBaseUrl ?? s.baseUrl ?? 'http://127.0.0.1:' + this.settings.get().remoteGateway!.port
+    const ticket = this.pairing.createPairingCode(baseUrl, lt?.running && lt.urls.length && lt.tlsPinSha256 ? { lanUrls: lt.urls, tlsPinSha256: lt.tlsPinSha256, allowedKind } : { allowedKind })
+    this.remotePolicy.writeAudit({ event: 'pair.created', allowed: true }); return ticket
   }
 
   listPairedDevices(): PairedDeviceInfo[] {
@@ -1723,7 +1727,7 @@ export class PatchbayCore {
         this.turnWatchdog.dispose()
         this.probe?.disposeSync?.()
         this.agyQuota?.disposeSync?.()
-        this.tunnelProbe?.disposeSync?.()
+        this.tunnelProbe?.disposeSync?.(); this.tailscaleServe?.disposeSync?.()
         await Promise.allSettled(
           [
             () => this.gateway.stop(), () => this.hostMcp.stop(),
@@ -1750,7 +1754,7 @@ export class PatchbayCore {
     this.turnWatchdog.dispose()
     this.probe?.disposeSync?.()
     this.agyQuota?.disposeSync?.()
-    this.tunnelProbe?.disposeSync?.()
+    this.tunnelProbe?.disposeSync?.(); this.tailscaleServe?.disposeSync?.()
     this.modelDiscovery?.disposeSync?.()
     this.codexQuota?.disposeSync?.()
     this.gateway.forceStopSync()

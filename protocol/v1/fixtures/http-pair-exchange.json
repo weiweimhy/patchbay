@@ -1,0 +1,103 @@
+{
+  "$description": "POST /api/pair/exchange request, response and HTTP error payloads",
+  "method": "POST",
+  "path": "/api/pair/exchange",
+  "cases": {
+    "mobileAndroid": {
+      "request": {
+        "code": "ABCD-2345",
+        "deviceName": "Pixel 9 Pro",
+        "deviceKind": "mobile-android"
+      },
+      "status": 200,
+      "response": {
+        "deviceId": "dev-android-0001",
+        "token": "pb_dev_0123456789abcdef0123456789abcdef0123456789a",
+        "hostEpochId": "epoch-2025-12-17T13-40-00Z-0001",
+        "policy": {
+          "allowRemoteDiscard": false,
+          "forceApprovalForRemote": true,
+          "allowRemoteTerminal": false,
+          "allowRemoteExternalIde": false,
+          "deviceKind": "mobile-android"
+        }
+      }
+    },
+    "mobilePwaDefault": {
+      "request": {
+        "code": "WXYZ6789",
+        "deviceName": "Safari on iPhone"
+      },
+      "status": 200,
+      "response": {
+        "deviceId": "dev-pwa-0001",
+        "token": "pb_dev_0123456789abcdef0123456789abcdef0123456789a",
+        "hostEpochId": "epoch-2025-12-17T13-40-00Z-0001",
+        "policy": {
+          "allowRemoteDiscard": false,
+          "forceApprovalForRemote": true,
+          "allowRemoteTerminal": false,
+          "allowRemoteExternalIde": false,
+          "deviceKind": "mobile-pwa"
+        }
+      }
+    },
+    "remoteDesktop": {
+      "request": {
+        "code": "KLMN3456",
+        "deviceName": "ThinkPad X1",
+        "deviceKind": "remote-desktop"
+      },
+      "status": 200,
+      "response": {
+        "deviceId": "dev-desktop-0001",
+        "token": "pb_dev_0123456789abcdef0123456789abcdef0123456789a",
+        "hostEpochId": "epoch-2025-12-17T13-40-00Z-0001",
+        "policy": {
+          "allowRemoteDiscard": true,
+          "forceApprovalForRemote": false,
+          "allowRemoteTerminal": true,
+          "allowRemoteExternalIde": false,
+          "deviceKind": "remote-desktop"
+        }
+      }
+    }
+  },
+  "errors": [
+    {
+      "status": 400,
+      "reason": "malformed JSON or non-object body",
+      "response": {
+        "error": "Bad Request"
+      }
+    },
+    {
+      "status": 401,
+      "reason": "invalid/expired code, empty name, or unknown deviceKind",
+      "response": {
+        "error": "Unauthorized"
+      }
+    },
+    {
+      "status": 403,
+      "reason": "deviceKind exceeds ticket allowedKind (e.g. mobile ticket used for remote-desktop)",
+      "response": {
+        "error": "Forbidden"
+      }
+    },
+    {
+      "status": 413,
+      "reason": "body exceeds 64 KiB",
+      "response": {
+        "error": "Payload Too Large"
+      }
+    },
+    {
+      "status": 429,
+      "reason": "pairing rate-limited (5 failed attempts / 60s)",
+      "response": {
+        "error": "Too Many Requests"
+      }
+    }
+  ]
+}

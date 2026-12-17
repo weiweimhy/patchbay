@@ -11,9 +11,13 @@ import {
   X
 } from 'lucide-react'
 import type {
+  LanNetworkInterface,
+  LanTlsConfig,
   PairedDeviceInfo,
+  PairingAllowedKind,
   PairingTicketView,
   RemoteAuditEntry,
+  RemoteDeviceKind,
   RemoteGatewayConfig,
   RemoteGatewayStatus,
   TunnelProbeResult,
@@ -37,6 +41,12 @@ import {
   type AuditLogFilter
 } from '../utils/settingsHelpers'
 
+const DEFAULT_LAN_TLS_UI_CONFIG: LanTlsConfig = {
+  enabled: false,
+  port: 39282,
+  bindHost: ''
+}
+
 const DEFAULT_GATEWAY_UI_CONFIG: RemoteGatewayConfig = {
   enabled: false,
   host: '127.0.0.1',
@@ -48,8 +58,17 @@ const DEFAULT_GATEWAY_UI_CONFIG: RemoteGatewayConfig = {
   allowRemoteExternalIde: false,
   maxActiveConnections: 8,
   keepAwakeWhileRunning: false,
-  notifyOnNewDevice: true
+  notifyOnNewDevice: true,
+  lanTls: DEFAULT_LAN_TLS_UI_CONFIG
 }
+
+const REMOTE_DEVICE_KIND_LABELS: Record<RemoteDeviceKind, string> = {
+  'mobile-pwa': '手机 PWA',
+  'mobile-android': 'Android 客户端',
+  'remote-desktop': '副机桌面端'
+}
+
+type PairingQrMode = 'entry-url' | 'one-step-json'
 
 function formatCode(code: string): string {
   const clean = code.trim().toUpperCase()
@@ -67,6 +86,20 @@ function formatTime(ts: number | null): string {
 }
 
 function providerStatusLabel(info: TunnelProviderInfo): { text: string; color: string } {
+  switch (info.stage) {
+    case 'verified':
+      return { text: '已验证就绪', color: 'var(--green)' }
+    case 'forwarding':
+      return { text: '已转发 · 待验证', color: 'var(--amber)' }
+    case 'authenticated':
+      return { text: '已登录 · 未转发', color: 'var(--amber)' }
+    case 'installed':
+      return { text: '已安装', color: 'var(--amber)' }
+    case 'not-installed':
+      return { text: '未安装', color: 'var(--text-2)' }
+    default:
+      break
+  }
   switch (info.status) {
     case 'connected':
       return { text: '已连通', color: 'var(--green)' }
@@ -79,10 +112,41 @@ function providerStatusLabel(info: TunnelProviderInfo): { text: string; color: s
   }
 }
 
-const PairingQrGraphic: React.FC<{ payload: string; size?: number }> = ({ payload, size = 168 }) => {
+function providerExposureBadge(
+  info: TunnelProviderInfo
+): { text: string; color?: string; title: string } | null {
+  if (info.exposure === 'private-tailnet') {
+    return {
+      text: '私网',
+      color: 'var(--tone-success-text)',
+      title: '仅同 Tailnet 内已授权设备可访问'
+    }
+  }
+  if (info.exposure === 'public-funnel') {
+    return {
+      text: '公网 Funnel',
+      color: 'var(--tone-danger-text)',
+      title: '该端口已开启 Tailscale Funnel（面向公网开放），非私网入口；已禁止自动推荐'
+    }
+  }
+  if (info.exposure === 'temporary-public') {
+    return {
+      text: '临时公网',
+      color: 'var(--tone-warn-text)',
+      title: 'Quick Tunnel 会创建临时公网入口，非零信任私网；仅建议用于临时测试'
+    }
+  }
+  return null
+}
+
+const PairingQrGraphic: React.FC<{ payload: string; size?: number; maxVersion?: number }> = ({
+  payload,
+  size = 168,
+  maxVersion = 10
+}) => {
   const qr = useMemo(() => {
     try {
-      const matrix = encodeQrMatrix(payload)
+      const matrix = encodeQrMatrix(payload, maxVersion)
       const quiet = 4
       const total = matrix.size + quiet * 2
       const parts: string[] = []
@@ -107,7 +171,7 @@ const PairingQrGraphic: React.FC<{ payload: string; size?: number }> = ({ payloa
         error: err instanceof Error ? err.message : String(err)
       }
     }
-  }, [payload])
+  }, [payload, maxVersion])
 
   if (qr.error) {
     return <div className="gateway-error-box">二维码生成失败：{qr.error}</div>
@@ -151,7 +215,11 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
   const [refreshingAudit, setRefreshingAudit] = useState(false)
   const [showAudit, setShowAudit] = useState(false)
   const [ticket, setTicket] = useState<PairingTicketView | null>(null)
+  const [qrMode, setQrMode] = useState<PairingQrMode>('entry-url')
+  const [pairingAllowedKind, setPairingAllowedKind] = useState<PairingAllowedKind>('mobile')
   const [remainingSec, setRemainingSec] = useState(0)
+  const [lanInterfaces, setLanInterfaces] = useState<LanNetworkInterface[]>([])
+  const [rotatingCert, setRotatingCert] = useState(false)
   const [expandedTunnelCmds, setExpandedTunnelCmds] = useState<Record<string, boolean>>({})
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -164,6 +232,10 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
   const [allowIde, setAllowIde] = useState(currentCfg.allowRemoteExternalIde)
   const [keepAwake, setKeepAwake] = useState(currentCfg.keepAwakeWhileRunning === true)
   const [notifyOnNewDevice, setNotifyOnNewDevice] = useState(currentCfg.notifyOnNewDevice !== false)
+  const currentLanCfg: LanTlsConfig = currentCfg.lanTls ?? DEFAULT_LAN_TLS_UI_CONFIG
+  const [lanTlsEnabled, setLanTlsEnabled] = useState(currentLanCfg.enabled === true)
+  const [lanTlsPortInput, setLanTlsPortInput] = useState(String(currentLanCfg.port))
+  const [lanTlsBindHost, setLanTlsBindHost] = useState(currentLanCfg.bindHost ?? '')
 
   const [busy, setBusy] = useState(false)
   const [probingTunnels, setProbingTunnels] = useState(false)
@@ -235,6 +307,17 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
     if (prevNotify !== nextNotify) {
       setNotifyOnNewDevice((cur) => (cur === prevNotify ? nextNotify : cur))
     }
+    const prevLan = prev.lanTls ?? DEFAULT_LAN_TLS_UI_CONFIG
+    const nextLan = currentCfg.lanTls ?? DEFAULT_LAN_TLS_UI_CONFIG
+    if (prevLan.enabled !== nextLan.enabled) {
+      setLanTlsEnabled((cur) => (cur === prevLan.enabled ? nextLan.enabled === true : cur))
+    }
+    if (prevLan.port !== nextLan.port) {
+      setLanTlsPortInput((cur) => (cur === String(prevLan.port) ? String(nextLan.port) : cur))
+    }
+    if ((prevLan.bindHost ?? '') !== (nextLan.bindHost ?? '')) {
+      setLanTlsBindHost((cur) => (cur === (prevLan.bindHost ?? '') ? (nextLan.bindHost ?? '') : cur))
+    }
   }, [
     currentCfg,
     currentCfg.port,
@@ -244,7 +327,8 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
     currentCfg.allowRemoteTerminal,
     currentCfg.allowRemoteExternalIde,
     currentCfg.keepAwakeWhileRunning,
-    currentCfg.notifyOnNewDevice
+    currentCfg.notifyOnNewDevice,
+    currentCfg.lanTls
   ])
 
   const portValidation = useMemo(() => validateGatewayPortInput(portInput), [portInput])
@@ -252,6 +336,18 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
     () => validateGatewayPublicUrlInput(publicBaseUrlInput),
     [publicBaseUrlInput]
   )
+  const lanTlsPortValidation = useMemo(() => {
+    const check = validateGatewayPortInput(lanTlsPortInput)
+    if (!check.valid) return check
+    if (portValidation.valid && portValidation.port !== null && check.port === portValidation.port) {
+      return {
+        valid: false,
+        port: null,
+        error: `局域网 TLS 端口不可与主回环端口（${portValidation.port}）相同。`
+      }
+    }
+    return check
+  }, [lanTlsPortInput, portValidation.valid, portValidation.port])
 
   const isGatewayDirty = useMemo(() => {
     if (isRemoteMode) return false
@@ -263,7 +359,10 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       allowTerminal,
       allowIde,
       keepAwakeWhileRunning: keepAwake,
-      notifyOnNewDevice
+      notifyOnNewDevice,
+      lanTlsEnabled,
+      lanTlsPortInput,
+      lanTlsBindHost
     })
   }, [
     isRemoteMode,
@@ -275,7 +374,10 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
     allowTerminal,
     allowIde,
     keepAwake,
-    notifyOnNewDevice
+    notifyOnNewDevice,
+    lanTlsEnabled,
+    lanTlsPortInput,
+    lanTlsBindHost
   ])
 
   useEffect(() => {
@@ -286,13 +388,15 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
     if (isRemoteMode) return
     const reqSeq = ++refreshSeqRef.current
     try {
-      const [nextStatus, nextDevices] = await Promise.all([
+      const [nextStatus, nextDevices, nextIfaces] = await Promise.all([
         transport.getGatewayStatus(),
-        transport.listPairedDevices()
+        transport.listPairedDevices(),
+        transport.listLanInterfaces()
       ])
       if (!mountedRef.current || reqSeq !== refreshSeqRef.current) return
       setStatus(nextStatus)
       setDevices(nextDevices)
+      setLanInterfaces(nextIfaces)
     } catch (err) {
       if (!mountedRef.current || reqSeq !== refreshSeqRef.current) return
       setError(err instanceof Error ? err.message : String(err))
@@ -406,6 +510,21 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       setError(urlCheck.error ?? '零信任隧道入口地址格式无效。')
       return null
     }
+    const lanPortCheck = validateGatewayPortInput(lanTlsPortInput)
+    if (lanTlsEnabled && (!lanPortCheck.valid || lanPortCheck.port === null)) {
+      setError(lanPortCheck.error ?? `局域网 TLS 端口须为 ${MIN_GATEWAY_PORT}–${MAX_GATEWAY_PORT} 之间的整数。`)
+      return null
+    }
+    if (lanTlsEnabled && lanPortCheck.port === portCheck.port) {
+      setError(`局域网 TLS 端口不可与主回环端口（${portCheck.port}）相同。`)
+      return null
+    }
+    const resolvedLanPort =
+      lanPortCheck.valid && lanPortCheck.port !== null && lanPortCheck.port !== portCheck.port
+        ? lanPortCheck.port
+        : portCheck.port === DEFAULT_LAN_TLS_UI_CONFIG.port
+          ? DEFAULT_LAN_TLS_UI_CONFIG.port + 1
+          : DEFAULT_LAN_TLS_UI_CONFIG.port
     const nextConfig: RemoteGatewayConfig = {
       ...currentCfg,
       host: '127.0.0.1',
@@ -417,6 +536,11 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       allowRemoteExternalIde: allowIde,
       keepAwakeWhileRunning: keepAwake,
       notifyOnNewDevice,
+      lanTls: {
+        enabled: lanTlsEnabled,
+        port: resolvedLanPort,
+        bindHost: lanTlsBindHost.trim()
+      },
       ...overrides
     }
     await updateSettings({ remoteGateway: nextConfig })
@@ -435,7 +559,7 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
         const activeWs = status?.activeConnections ?? 0
         const confirmed = await confirmAction({
           title: '停止本地远程安全网关',
-          message: '停止本地网关后，所有远程连接的手机 PWA 与副机桌面端都将立即断开。',
+          message: '停止本地网关后，所有远程连接的手机客户端（PWA / Android）与副机桌面端都将立即断开。',
           details: [
             activeWs > 0
               ? `当前有 ${activeWs} 个活跃 WebSocket 远程连接将被强制中断。`
@@ -462,6 +586,7 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
           })
           if (!mountedRef.current) return
           setTicket(null)
+          setQrMode('entry-url')
           setFeedback('本地安全网关已停止')
         } else {
           setError(stopped.lastError ?? '停止本地安全网关失败，网关仍在运行。')
@@ -507,10 +632,16 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
     try {
       const saved = await persistGatewayConfig()
       if (!saved || !mountedRef.current) return
+      const synced = await transport.startGateway({ onlyIfRunning: true })
+      if (!mountedRef.current) return
       await refreshAll()
       await refreshTunnels()
       if (mountedRef.current) {
-        setFeedback('远端网关策略与入口地址已保存（若修改了端口请重启网关生效）')
+        if (synced.lanTls?.lastError) {
+          setError(`策略已保存，但 LAN TLS 未启动：${synced.lanTls.lastError}`)
+        } else {
+          setFeedback('远端网关策略与入口地址已保存（若修改了端口请重启网关生效）')
+        }
       }
     } catch (err) {
       if (mountedRef.current) {
@@ -551,10 +682,13 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       } else if (isGatewayDirty) {
         const saved = await persistGatewayConfig()
         if (!saved || !mountedRef.current) return
+        await transport.startGateway()
+        if (!mountedRef.current) return
       }
-      const nextTicket = await transport.createPairingCode()
+      const nextTicket = await transport.createPairingCode({ allowedKind: pairingAllowedKind })
       if (!mountedRef.current) return
       setTicket(nextTicket)
+      setQrMode('entry-url')
       await refreshAll()
       if (showAudit && mountedRef.current) void refreshAudit()
     } catch (err) {
@@ -569,6 +703,43 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
     }
   }
 
+  const handleRotateLanTlsCert = async () => {
+    if (busy || rotatingCert || actionInFlightRef.current) return
+    actionInFlightRef.current = true
+    try {
+      const confirmed = await confirmAction({
+        title: '轮换局域网 TLS 自签证书',
+        message: '确定重新生成局域网直连 TLS 证书与私钥吗？',
+        details: [
+          '轮换后当前正在通过局域网 TLS 连接的设备将被立即断开，监听器会自动使用新证书重启，并作废尚未兑换的配对码。',
+          '所有已绑定旧证书指纹（SPKI Pin）的 Android 客户端需在主机端重新生成配对码并扫码。',
+          '注意：轮换证书不会自动吊销已配对设备的长期 Token；若怀疑私钥泄露，请同步在下方设备列表中吊销对应设备。'
+        ],
+        confirmLabel: '确认轮换证书',
+        tone: 'danger'
+      })
+      if (!confirmed || !mountedRef.current) return
+      setRotatingCert(true)
+      setError(null)
+      setFeedback(null)
+      const nextStatus = await transport.rotateLanTlsCert()
+      if (!mountedRef.current) return
+      setStatus(nextStatus)
+      setTicket(null)
+      setQrMode('entry-url')
+      setFeedback('已轮换局域网 TLS 证书并重启 LAN 监听（旧设备需重新扫码）')
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      actionInFlightRef.current = false
+      if (mountedRef.current) {
+        setRotatingCert(false)
+      }
+    }
+  }
+
   const handleRevokeDevice = async (device: PairedDeviceInfo) => {
     if (busy || actionInFlightRef.current) return
     actionInFlightRef.current = true
@@ -577,7 +748,7 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
         title: '吊销已配对设备',
         message: `确定吊销设备「${device.name}」的远端访问凭据吗？`,
         details: [
-          `设备类型：${device.deviceKind} · Token 前缀：${device.tokenPrefix}…`,
+          `设备类型：${REMOTE_DEVICE_KIND_LABELS[device.deviceKind]} (${device.deviceKind}) · Token 前缀：${device.tokenPrefix}…`,
           device.activeConnections > 0
             ? `将立即踢断该设备的 ${device.activeConnections} 个活跃连接。`
             : '吊销后该设备需重新生成一次性配对码方可连接。'
@@ -595,6 +766,112 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       if (!mountedRef.current) return
       if (showAudit) void refreshAudit()
       setFeedback(`已吊销设备「${device.name}」并即时断开其活跃连接`)
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      actionInFlightRef.current = false
+      if (mountedRef.current) {
+        setBusy(false)
+      }
+    }
+  }
+
+  const handleConfigureTailscaleServe = async () => {
+    if (busy || actionInFlightRef.current) return
+    actionInFlightRef.current = true
+    setBusy(true)
+    setError(null)
+    setFeedback(null)
+    try {
+      if (
+        status?.running &&
+        portValidation.port !== null &&
+        status.port !== null &&
+        status.port !== portValidation.port
+      ) {
+        setError(
+          `当前网关仍在监听 ${status.port}，而输入框端口为 ${portValidation.port}。请先保存并重启本地网关切换到新端口，再执行一键配置。`
+        )
+        return
+      }
+      // Ensure local gateway is running before configuring so health verification can succeed.
+      if (!status?.running) {
+        const saved = await persistGatewayConfig({ enabled: false })
+        if (!saved || !mountedRef.current) return
+        const started = await transport.startGateway()
+        if (!mountedRef.current) return
+        setStatus(started)
+        if (!started.running) {
+          setError(started.lastError ?? '本地安全网关启动失败，无法配置 Tailscale Serve。')
+          return
+        }
+        await updateSettings({
+          remoteGateway: {
+            ...saved,
+            enabled: true
+          }
+        })
+        if (!mountedRef.current) return
+      }
+      const res = await transport.configureTailscaleServe()
+      if (!mountedRef.current) return
+      if (res.ok && res.verified && res.publicUrl) {
+        setPublicBaseUrlInput(res.publicUrl)
+        setFeedback(`${res.message} 已自动填入入口地址。`)
+      } else if (res.ok) {
+        setFeedback(res.message)
+      } else {
+        setError(res.message)
+      }
+      await refreshAll()
+      await refreshTunnels()
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      actionInFlightRef.current = false
+      if (mountedRef.current) {
+        setBusy(false)
+      }
+    }
+  }
+
+  const handleRemoveTailscaleServe = async () => {
+    if (busy || actionInFlightRef.current) return
+    actionInFlightRef.current = true
+    try {
+      const confirmed = await confirmAction({
+        title: '撤销 Patchbay 的 Tailscale Serve 转发',
+        message: '确定移除指向当前 Patchbay 网关的 Tailscale Serve 转发路由吗？',
+        details: [
+          '仅移除指向当前回环端口的根路径（/）路由，不会执行全局 serve reset，也不会影响你在 Tailscale 上配置的其他服务。',
+          '撤销后，外部设备将无法再通过该 Tailscale HTTPS 地址访问本机网关。'
+        ],
+        confirmLabel: '确认撤销转发',
+        tone: 'danger'
+      })
+      if (!confirmed || !mountedRef.current) return
+
+      setBusy(true)
+      setError(null)
+      setFeedback(null)
+      const res = await transport.removeTailscaleServe()
+      if (!mountedRef.current) return
+      const removedList = res.removedUrls ?? (res.removedUrl ? [res.removedUrl] : [])
+      const currentDraftUrl = publicBaseUrlInput.trim().replace(/\/+$/, '')
+      if (currentDraftUrl && removedList.includes(currentDraftUrl)) {
+        setPublicBaseUrlInput('')
+      }
+      if (res.ok) {
+        setFeedback(res.message)
+      } else {
+        setError(res.message)
+      }
+      await refreshAll()
+      await refreshTunnels()
     } catch (err) {
       if (mountedRef.current) {
         setError(err instanceof Error ? err.message : String(err))
@@ -755,8 +1032,10 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
         </label>
         <label className="gateway-field">
           <span className="gateway-field-label">
-            <span>零信任隧道入口地址</span>
-            <span className="gateway-field-hint">可选 · 用于生成手机扫码入口</span>
+            <span>远程访问入口地址</span>
+            <span className="gateway-field-hint">
+              跨设备必填（仅 HTTPS 根路径）· 控制浏览器 Origin 放行与扫码入口
+            </span>
           </span>
           <div className="gateway-url-input-row">
             <input
@@ -832,18 +1111,194 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
         </label>
       </div>
 
+      <div className="gateway-lan-tls-box">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+          <div className="gateway-sub-title" style={{ marginBottom: 0 }}>
+            局域网安全直连（TLS · 供原生 Android 客户端）
+          </div>
+          {status?.lanTls?.running ? (
+            <span className="badge" style={{ color: 'var(--tone-success-text)' }}>
+              TLS 运行中（:{status.lanTls.port}）
+            </span>
+          ) : (
+            <span className="badge">未监听</span>
+          )}
+        </div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+          <input
+            type="checkbox"
+            checked={lanTlsEnabled}
+            onChange={(e) => setLanTlsEnabled(e.target.checked)}
+          />
+          启用独立局域网 HTTPS/WSS 监听（默认关闭 · 仅暴露 API/WS，不托管静态 PWA）
+        </label>
+        <div className="gateway-form-grid">
+          <label className="gateway-field">
+            <span className="gateway-field-label">
+              <span>LAN TLS 端口</span>
+              <span className="gateway-field-hint">独立于主回环端口（默认 39282）</span>
+            </span>
+            <input
+              type="number"
+              min={MIN_GATEWAY_PORT}
+              max={MAX_GATEWAY_PORT}
+              className={lanTlsEnabled && !lanTlsPortValidation.valid ? 'input-invalid' : undefined}
+              value={lanTlsPortInput}
+              onChange={(e) => setLanTlsPortInput(e.target.value)}
+              disabled={!lanTlsEnabled}
+            />
+            {lanTlsEnabled && !lanTlsPortValidation.valid && (
+              <span className="settings-field-error">{lanTlsPortValidation.error}</span>
+            )}
+          </label>
+          <label className="gateway-field">
+            <span className="gateway-field-label">
+              <span>绑定网卡（仅私网 IPv4）</span>
+              <span className="gateway-field-hint">主网关仍严格绑定 127.0.0.1</span>
+            </span>
+            <select
+              value={lanTlsBindHost}
+              onChange={(e) => setLanTlsBindHost(e.target.value)}
+              disabled={!lanTlsEnabled}
+            >
+              <option value="">请选择私网网卡…</option>
+              {lanInterfaces.map((iface) => (
+                <option key={iface.address} value={iface.address}>
+                  {iface.address}（{iface.name}）
+                </option>
+              ))}
+              {lanTlsBindHost &&
+                lanTlsBindHost !== '0.0.0.0' &&
+                !lanInterfaces.some((i) => i.address === lanTlsBindHost) && (
+                  <option value={lanTlsBindHost}>{lanTlsBindHost}（当前未在线）</option>
+                )}
+            </select>
+          </label>
+        </div>
+        {status?.lanTls?.lastError && (
+          <div className="gateway-error-box" role="alert">
+            LAN TLS 异常：{status.lanTls.lastError}
+          </div>
+        )}
+        {status?.lanTls?.running && (
+          <div className="gateway-lan-tls-status">
+            <div>
+              <strong>可连接地址：</strong>
+              {status.lanTls.urls.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>
+                  {status.lanTls.urls.map((url) => (
+                    <div key={url} style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <code>{url}</code>
+                      <button
+                        type="button"
+                        className="ghost"
+                        style={{ fontSize: 11, padding: '1px 6px' }}
+                        onClick={() => void handleCopyText(url, '局域网地址', `lan-url-${url}`)}
+                      >
+                        {copiedKey === `lan-url-${url}` ? '已复制' : '复制'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <span style={{ color: 'var(--text-2)' }}>未检测到活跃私网 IPv4</span>
+              )}
+            </div>
+            {status.lanTls.tlsPinSha256 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <strong>证书 SPKI 指纹：</strong>
+                <code className="gateway-lan-tls-pin">{status.lanTls.tlsPinSha256}</code>
+                <button
+                  type="button"
+                  className="ghost"
+                  style={{ fontSize: 11, padding: '1px 6px' }}
+                  onClick={() =>
+                    void handleCopyText(status.lanTls!.tlsPinSha256!, '证书指纹', 'lan-pin')
+                  }
+                >
+                  {copiedKey === 'lan-pin' ? '已复制' : '复制指纹'}
+                </button>
+              </div>
+            )}
+            {status.lanTls.certSanMismatch && (
+              <div className="gateway-loopback-warn" role="status">
+                <AlertTriangle size={13} style={{ flexShrink: 0 }} />
+                <span>
+                  当前自签证书 SAN 未包含全部活跃局域网 IP；若 Android 客户端报主机名校验失败，请点击下方「轮换证书」重新签发并重新扫码。
+                </span>
+              </div>
+            )}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span style={{ color: 'var(--text-2)' }}>
+                到期时间：{formatTime(status.lanTls.certExpiresAt)}
+                {status.lanTls.keyProtection === 'os-protected'
+                  ? ' · 私钥已由系统安全存储加密（DPAPI/Keychain）'
+                  : ' · 私钥依赖当前系统用户目录权限隔离'}
+              </span>
+              <button
+                type="button"
+                className="danger"
+                style={{ fontSize: 11.5, padding: '2px 8px' }}
+                disabled={busy || rotatingCert}
+                onClick={() => void handleRotateLanTlsCert()}
+              >
+                <RefreshCw size={12} className={rotatingCert ? 'spin' : undefined} />
+                {rotatingCert ? '轮换中...' : '轮换证书'}
+              </button>
+            </div>
+          </div>
+        )}
+        <div style={{ fontSize: 11, color: 'var(--text-2)', lineHeight: 1.5 }}>
+          提示：首次开启时 Windows 防火墙可能会弹窗，建议仅勾选「专用网络」；如手机开启代理 App（Clash / sing-box 等），请放行局域网网段直连（Bypass LAN）。
+        </div>
+      </div>
+
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         <button
           type="button"
-          disabled={busy || !portValidation.valid || !publicUrlValidation.valid}
+          disabled={
+            busy ||
+            !portValidation.valid ||
+            !publicUrlValidation.valid ||
+            (lanTlsEnabled && !lanTlsPortValidation.valid)
+          }
           onClick={() => void handleSaveGatewayPolicy()}
         >
           保存网关策略
         </button>
+        <div
+          className="settings-segmented gateway-qr-mode-toggle"
+          role="radiogroup"
+          aria-label="配对目标设备类型"
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={pairingAllowedKind === 'mobile'}
+            className={pairingAllowedKind === 'mobile' ? 'active' : undefined}
+            onClick={() => setPairingAllowedKind('mobile')}
+          >
+            移动端（默认，不含终端）
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={pairingAllowedKind === 'remote-desktop'}
+            className={pairingAllowedKind === 'remote-desktop' ? 'active' : undefined}
+            onClick={() => setPairingAllowedKind('remote-desktop')}
+          >
+            副机桌面端
+          </button>
+        </div>
         <button
           type="button"
           className="primary"
-          disabled={busy || !portValidation.valid || !publicUrlValidation.valid}
+          disabled={
+            busy ||
+            !portValidation.valid ||
+            !publicUrlValidation.valid ||
+            (lanTlsEnabled && !lanTlsPortValidation.valid)
+          }
           onClick={() => void handleCreatePairingCode()}
         >
           {busy ? '处理中...' : '生成一次性配对码与二维码（120s）'}
@@ -857,11 +1312,18 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       {ticket && (
         <div className={`gateway-pairing-card ${isTicketExpired ? 'expired' : ''}`}>
           <div className={isTicketExpired ? 'gateway-qr-expired-wrap' : undefined}>
-            <PairingQrGraphic payload={ticket.qrPayload} />
+            {qrMode === 'one-step-json' ? (
+              <PairingQrGraphic payload={ticket.qrPayload} maxVersion={15} />
+            ) : (
+              <PairingQrGraphic payload={ticket.entryUrl || ticket.baseUrl} />
+            )}
           </div>
           <div className="gateway-pairing-meta">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span className="gateway-pairing-code">{formatCode(ticket.code)}</span>
+              <span className="badge">
+                {ticket.allowedKind === 'remote-desktop' ? '仅限副机桌面端' : '仅限移动端（不含终端）'}
+              </span>
               {isTicketExpired ? (
                 <span className="badge" style={{ color: 'var(--tone-danger-text)' }}>
                   已过期
@@ -898,6 +1360,16 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
                   </button>
                   <button
                     type="button"
+                    onClick={() =>
+                      void handleCopyText(ticket.entryUrl || ticket.baseUrl, '入口链接', 'pair-url')
+                    }
+                    title="复制可直接用浏览器打开的入口地址（不含配对码或 Token）"
+                  >
+                    {copiedKey === 'pair-url' ? <Check size={12} /> : <Copy size={12} />}
+                    {copiedKey === 'pair-url' ? '已复制链接' : '复制入口链接'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void handleCopyText(ticket.qrPayload, '配对 JSON', 'pair-json')}
                     title="复制完整配对 JSON（可直接粘贴到副机或手机配对页）"
                   >
@@ -910,6 +1382,30 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
             <div style={{ fontSize: 12, color: 'var(--text-1)' }}>
               入口地址：<code>{ticket.baseUrl}</code>
             </div>
+            <div
+              className="settings-segmented gateway-qr-mode-toggle"
+              role="radiogroup"
+              aria-label="二维码内容模式"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={qrMode === 'entry-url'}
+                className={qrMode === 'entry-url' ? 'active' : undefined}
+                onClick={() => setQrMode('entry-url')}
+              >
+                入口链接（默认）
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={qrMode === 'one-step-json'}
+                className={qrMode === 'one-step-json' ? 'active' : undefined}
+                onClick={() => setQrMode('one-step-json')}
+              >
+                原生 App 一步扫码（含短期码）
+              </button>
+            </div>
             {ticketIsLoopback && (
               <div className="gateway-loopback-warn" role="status">
                 <AlertTriangle size={13} style={{ flexShrink: 0 }} />
@@ -918,9 +1414,18 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
                 </span>
               </div>
             )}
-            <div style={{ fontSize: 11.5, color: 'var(--text-2)' }}>
-              一次性有效（单次兑换或 5 次输错立即作废）；二维码与配对 JSON 仅包含入口地址与短时配对码，绝不含长期 Token。
-            </div>
+            {qrMode === 'one-step-json' ? (
+              <div className="gateway-qr-secret-warn" role="status">
+                <AlertTriangle size={13} style={{ flexShrink: 0 }} />
+                <span>
+                  安全提示：该二维码包含 120s 一次性配对码（{ticket.lanUrls?.length ? 'v2 · 含局域网直连地址与 TLS 证书指纹' : 'v1'}），仅限本机现场扫码，切勿截屏或转发；单次兑换或 5 次输错立即作废。
+                </span>
+              </div>
+            ) : (
+              <div style={{ fontSize: 11.5, color: 'var(--text-2)' }}>
+                手机系统相机扫描二维码可直接打开入口网页，再输入上方 8 位一次性配对码（单次兑换或 5 次输错立即作废）；二维码仅含入口地址，绝不含配对码或长期 Token。
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -928,11 +1433,12 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       {/* Zero-Trust Tunnel Probe Wizard */}
       <div>
         <div className="gateway-sub-title">
-          零信任私网隧道探测向导（不自建公网中继 · 优先推荐 Tailscale）
+          远程隧道探测与配置向导（不自建公网中继 · 优先推荐 Tailscale 私网）
         </div>
         <div className="gateway-tunnel-grid">
           {(tunnels?.providers ?? []).map((provider) => {
             const badge = providerStatusLabel(provider)
+            const exposureBadge = providerExposureBadge(provider)
             const cmdExpanded = Boolean(expandedTunnelCmds[provider.id])
             const displayCommand = rewriteTunnelCommandPort(
               provider.suggestedCommand,
@@ -940,18 +1446,32 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
               previewPort
             )
             const cmdCopyKey = `tunnel-cmd-${provider.id}`
+            const isTailscale = provider.id === 'tailscale'
+            const canConfigureTailscale =
+              isTailscale && provider.stage === 'authenticated'
+            const canRemoveTailscale =
+              isTailscale && (provider.stage === 'forwarding' || provider.stage === 'verified')
             return (
               <div key={provider.id} className="gateway-tunnel-card">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <span className="status-dot" style={{ background: badge.color }} />
                   <strong>{provider.label}</strong>
                   {provider.recommended && <span className="badge">推荐</span>}
+                  {exposureBadge && (
+                    <span
+                      className="badge"
+                      style={exposureBadge.color ? { color: exposureBadge.color } : undefined}
+                      title={exposureBadge.title}
+                    >
+                      {exposureBadge.text}
+                    </span>
+                  )}
                   <span className="badge" style={{ marginLeft: 'auto' }}>
                     {badge.text}
                   </span>
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-2)' }}>{provider.message}</div>
-                {provider.publicUrl && (
+                {provider.publicUrl && provider.verified && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
                     <code className="ellipsis">{provider.publicUrl}</code>
                     <button
@@ -962,6 +1482,58 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
                     >
                       采用
                     </button>
+                  </div>
+                )}
+                {provider.publicUrl && !provider.verified && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--text-2)' }}>
+                    <code className="ellipsis">{provider.publicUrl}</code>
+                    <span>（未验证通过，暂不自动推荐）</span>
+                  </div>
+                )}
+                {!provider.publicUrl && provider.detectedDnsUrl && (
+                  <div style={{ fontSize: 11, color: 'var(--text-2)' }}>
+                    节点域名：<code>{provider.detectedDnsUrl}</code>（尚未配置转发）
+                  </div>
+                )}
+                {(canConfigureTailscale || canRemoveTailscale) && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+                    {canConfigureTailscale && (
+                      <button
+                        type="button"
+                        className="primary"
+                        style={{ fontSize: 11.5 }}
+                        disabled={busy || !portValidation.valid}
+                        onClick={() => void handleConfigureTailscaleServe()}
+                      >
+                        一键配置私网转发
+                      </button>
+                    )}
+                    {isTailscale && provider.stage === 'forwarding' && (
+                      <button
+                        type="button"
+                        style={{ fontSize: 11.5 }}
+                        disabled={busy || probingTunnels}
+                        onClick={() => void refreshTunnels()}
+                      >
+                        重新验证
+                      </button>
+                    )}
+                    {canRemoveTailscale && (
+                      <button
+                        type="button"
+                        className="danger"
+                        style={{ fontSize: 11.5 }}
+                        disabled={busy}
+                        onClick={() => void handleRemoveTailscaleServe()}
+                      >
+                        撤销 Patchbay 转发
+                      </button>
+                    )}
+                  </div>
+                )}
+                {isTailscale && canRemoveTailscale && (
+                  <div style={{ fontSize: 10.5, color: 'var(--text-2)' }}>
+                    提示：停止本地网关不会自动删除后台持续的 Tailscale Serve 转发，取消共享请点「撤销 Patchbay 转发」。
                   </div>
                 )}
                 <div className={`gateway-cmd-row ${cmdExpanded ? 'expanded' : ''}`}>
@@ -1015,7 +1587,9 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <strong>{dev.name}</strong>
-                    <span className="badge">{dev.deviceKind}</span>
+                    <span className="badge" title={dev.deviceKind}>
+                      {REMOTE_DEVICE_KIND_LABELS[dev.deviceKind]}
+                    </span>
                     <span className="badge" style={{ fontFamily: 'var(--mono)' }}>
                       {dev.tokenPrefix}…
                     </span>
@@ -1059,7 +1633,9 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <strong>{dev.name}</strong>
-                        <span className="badge">{dev.deviceKind}</span>
+                        <span className="badge" title={dev.deviceKind}>
+                      {REMOTE_DEVICE_KIND_LABELS[dev.deviceKind]}
+                    </span>
                         <span className="badge" style={{ fontFamily: 'var(--mono)' }}>
                           {dev.tokenPrefix}…
                         </span>

@@ -183,7 +183,7 @@ async function paired() {
     }
   })
   store.getState().openConnectView()
-  const saved = await store.getState().pairAndConnect({ ...core.createPairingCode(), alias: 'Studio', deviceName: '副机' })
+  const saved = await store.getState().pairAndConnect({ ...core.createPairingCode({ allowedKind: 'remote-desktop' }), alias: 'Studio', deviceName: '副机' })
   if (!saved) throw new Error(store.getState().error ?? 'Pairing failed')
   return { core, rootPath, project, session, store, saved, sockets, storage, localTransport, setActiveTransport,
     resetWorkspaceStores, bootstrapWorkspace, refreshWorkspace }

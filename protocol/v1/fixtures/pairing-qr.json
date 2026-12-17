@@ -1,0 +1,264 @@
+{
+  "$description": "Pairing QR payload (v1, v2 with LAN TLS, pure entry URL) and pairing code boundary vectors",
+  "notes": [
+    "Patchbay uses a 31-character alphabet (2-9, A-H, J-K, M-N, P-Z): excludes 0, 1, I, L, O and INCLUDES U (differs from standard 32-char Crockford Base32 which includes 0/1 and excludes U)."
+  ],
+  "referenceNow": 1765978800000,
+  "qrPayloads": {
+    "valid": [
+      {
+        "name": "v1-https-tailscale",
+        "raw": "{\"v\":1,\"baseUrl\":\"https://my-pc.tailnet.ts.net\",\"code\":\"ABCD2345\",\"expiresAt\":1765978920000}",
+        "expected": {
+          "v": 1,
+          "baseUrl": "https://my-pc.tailnet.ts.net",
+          "code": "ABCD2345",
+          "expiresAt": 1765978920000
+        }
+      },
+      {
+        "name": "v1-loopback-hyphenated-lowercase-code",
+        "raw": "{\"v\":1,\"baseUrl\":\"http://127.0.0.1:39281/\",\"code\":\"abcd-2345\",\"expiresAt\":1765978920000}",
+        "expected": {
+          "v": 1,
+          "baseUrl": "http://127.0.0.1:39281",
+          "code": "ABCD2345",
+          "expiresAt": 1765978920000
+        }
+      },
+      {
+        "name": "v1-strips-query-and-hash",
+        "raw": "{\"v\":1,\"baseUrl\":\"https://my-pc.tailnet.ts.net/?foo=1#bar\",\"code\":\"WXYZ 6789\",\"expiresAt\":0}",
+        "expected": {
+          "v": 1,
+          "baseUrl": "https://my-pc.tailnet.ts.net",
+          "code": "WXYZ6789",
+          "expiresAt": 0
+        }
+      },
+      {
+        "name": "v2-lan-tls-single-url",
+        "raw": "{\"v\":2,\"baseUrl\":\"https://my-pc.tailnet.ts.net\",\"code\":\"ABCD2345\",\"expiresAt\":1765978920000,\"lanUrls\":[\"https://192.168.1.100:39282\"],\"tlsPinSha256\":\"sha256/0123456789abcdef0123456789abcdef0123456789a=\"}",
+        "expected": {
+          "v": 2,
+          "baseUrl": "https://my-pc.tailnet.ts.net",
+          "code": "ABCD2345",
+          "expiresAt": 1765978920000,
+          "lanUrls": [
+            "https://192.168.1.100:39282"
+          ],
+          "tlsPinSha256": "sha256/0123456789abcdef0123456789abcdef0123456789a="
+        }
+      },
+      {
+        "name": "v2-lan-tls-multi-url-with-loopback-base",
+        "raw": "{\"v\":2,\"baseUrl\":\"http://127.0.0.1:39281\",\"code\":\"TUVWXYZ2\",\"expiresAt\":1765978920000,\"lanUrls\":[\"https://10.0.0.15:39282/\",\"https://192.168.1.100:39282\"],\"tlsPinSha256\":\"sha256/0123456789abcdef0123456789abcdef0123456789a=\"}",
+        "expected": {
+          "v": 2,
+          "baseUrl": "http://127.0.0.1:39281",
+          "code": "TUVWXYZ2",
+          "expiresAt": 1765978920000,
+          "lanUrls": [
+            "https://10.0.0.15:39282",
+            "https://192.168.1.100:39282"
+          ],
+          "tlsPinSha256": "sha256/0123456789abcdef0123456789abcdef0123456789a="
+        }
+      }
+    ],
+    "invalid": [
+      {
+        "name": "empty",
+        "raw": ""
+      },
+      {
+        "name": "invalid-json",
+        "raw": "{not-json"
+      },
+      {
+        "name": "array-root",
+        "raw": "[]"
+      },
+      {
+        "name": "pure-entry-url-not-json",
+        "raw": "https://my-pc.tailnet.ts.net"
+      },
+      {
+        "name": "unsupported-version",
+        "raw": "{\"v\":3,\"baseUrl\":\"https://my-pc.tailnet.ts.net\",\"code\":\"ABCD2345\",\"expiresAt\":1765978920000}"
+      },
+      {
+        "name": "missing-code",
+        "raw": "{\"v\":1,\"baseUrl\":\"https://my-pc.tailnet.ts.net\",\"expiresAt\":1765978920000}"
+      },
+      {
+        "name": "missing-baseUrl",
+        "raw": "{\"v\":1,\"code\":\"ABCD2345\",\"expiresAt\":1765978920000}"
+      },
+      {
+        "name": "expired",
+        "raw": "{\"v\":1,\"baseUrl\":\"https://my-pc.tailnet.ts.net\",\"code\":\"ABCD2345\",\"expiresAt\":1765978799999}"
+      },
+      {
+        "name": "plain-http-non-loopback",
+        "raw": "{\"v\":1,\"baseUrl\":\"http://192.168.1.100:39281\",\"code\":\"ABCD2345\",\"expiresAt\":1765978920000}"
+      },
+      {
+        "name": "ambiguous-char-in-code",
+        "raw": "{\"v\":1,\"baseUrl\":\"https://my-pc.tailnet.ts.net\",\"code\":\"ABCD234O\",\"expiresAt\":1765978920000}"
+      },
+      {
+        "name": "v2-empty-lanUrls",
+        "raw": "{\"v\":2,\"baseUrl\":\"https://my-pc.tailnet.ts.net\",\"code\":\"ABCD2345\",\"expiresAt\":1765978920000,\"lanUrls\":[],\"tlsPinSha256\":\"sha256/0123456789abcdef0123456789abcdef0123456789a=\"}"
+      },
+      {
+        "name": "v2-http-lanUrl-rejected",
+        "raw": "{\"v\":2,\"baseUrl\":\"https://my-pc.tailnet.ts.net\",\"code\":\"ABCD2345\",\"expiresAt\":1765978920000,\"lanUrls\":[\"http://192.168.1.100:39282\"],\"tlsPinSha256\":\"sha256/0123456789abcdef0123456789abcdef0123456789a=\"}"
+      },
+      {
+        "name": "v2-subpath-lanUrl-rejected",
+        "raw": "{\"v\":2,\"baseUrl\":\"https://my-pc.tailnet.ts.net\",\"code\":\"ABCD2345\",\"expiresAt\":1765978920000,\"lanUrls\":[\"https://192.168.1.100:39282/subpath\"],\"tlsPinSha256\":\"sha256/0123456789abcdef0123456789abcdef0123456789a=\"}"
+      },
+      {
+        "name": "v2-public-ip-lanUrl-rejected",
+        "raw": "{\"v\":2,\"baseUrl\":\"https://my-pc.tailnet.ts.net\",\"code\":\"ABCD2345\",\"expiresAt\":1765978920000,\"lanUrls\":[\"https://8.8.8.8:39282\"],\"tlsPinSha256\":\"sha256/0123456789abcdef0123456789abcdef0123456789a=\"}"
+      },
+      {
+        "name": "v2-domain-lanUrl-rejected",
+        "raw": "{\"v\":2,\"baseUrl\":\"https://my-pc.tailnet.ts.net\",\"code\":\"ABCD2345\",\"expiresAt\":1765978920000,\"lanUrls\":[\"https://evil.example:39282\"],\"tlsPinSha256\":\"sha256/0123456789abcdef0123456789abcdef0123456789a=\"}"
+      },
+      {
+        "name": "v2-loopback-lanUrl-rejected",
+        "raw": "{\"v\":2,\"baseUrl\":\"https://my-pc.tailnet.ts.net\",\"code\":\"ABCD2345\",\"expiresAt\":1765978920000,\"lanUrls\":[\"https://127.0.0.1:39282\"],\"tlsPinSha256\":\"sha256/0123456789abcdef0123456789abcdef0123456789a=\"}"
+      },
+      {
+        "name": "v2-missing-pin",
+        "raw": "{\"v\":2,\"baseUrl\":\"https://my-pc.tailnet.ts.net\",\"code\":\"ABCD2345\",\"expiresAt\":1765978920000,\"lanUrls\":[\"https://192.168.1.100:39282\"]}"
+      },
+      {
+        "name": "v2-invalid-pin-format",
+        "raw": "{\"v\":2,\"baseUrl\":\"https://my-pc.tailnet.ts.net\",\"code\":\"ABCD2345\",\"expiresAt\":1765978920000,\"lanUrls\":[\"https://192.168.1.100:39282\"],\"tlsPinSha256\":\"sha256/too-short\"}"
+      }
+    ]
+  },
+  "entryUrls": {
+    "valid": [
+      {
+        "raw": "",
+        "expectedNormalized": null
+      },
+      {
+        "raw": "https://my-pc.tailnet.ts.net",
+        "expectedNormalized": "https://my-pc.tailnet.ts.net"
+      },
+      {
+        "raw": "https://my-pc.tailnet.ts.net/",
+        "expectedNormalized": "https://my-pc.tailnet.ts.net"
+      },
+      {
+        "raw": "http://127.0.0.1:39281",
+        "expectedNormalized": "http://127.0.0.1:39281"
+      },
+      {
+        "raw": "http://localhost:39281",
+        "expectedNormalized": "http://localhost:39281"
+      },
+      {
+        "raw": "http://[::1]:39281",
+        "expectedNormalized": "http://[::1]:39281"
+      }
+    ],
+    "invalid": [
+      "http://192.168.1.10:39281",
+      "https://user:pass@my-pc.tailnet.ts.net",
+      "https://my-pc.tailnet.ts.net?token=abc",
+      "https://my-pc.tailnet.ts.net#frag",
+      "https://my-pc.tailnet.ts.net/subpath",
+      "ftp://my-pc.tailnet.ts.net",
+      "not-a-url"
+    ],
+    "wsUrls": [
+      {
+        "baseUrl": "https://my-pc.tailnet.ts.net",
+        "expectedWsUrl": "wss://my-pc.tailnet.ts.net/ws"
+      },
+      {
+        "baseUrl": "https://my-pc.tailnet.ts.net/ws",
+        "expectedWsUrl": "wss://my-pc.tailnet.ts.net/ws"
+      },
+      {
+        "baseUrl": "https://192.168.1.100:39282",
+        "expectedWsUrl": "wss://192.168.1.100:39282/ws"
+      },
+      {
+        "baseUrl": "http://127.0.0.1:39281",
+        "expectedWsUrl": "ws://127.0.0.1:39281/ws"
+      }
+    ],
+    "invalidWsUrls": [
+      "http://192.168.1.10:39281",
+      "ftp://my-pc.tailnet.ts.net"
+    ]
+  },
+  "pairingCodes": {
+    "alphabet": "23456789ABCDEFGHJKMNPQRSTUVWXYZ",
+    "ambiguousChars": [
+      "0",
+      "1",
+      "I",
+      "L",
+      "O"
+    ],
+    "valid": [
+      {
+        "raw": "ABCD2345",
+        "expectedNormalized": "ABCD2345",
+        "expectedDisplay": "ABCD-2345"
+      },
+      {
+        "raw": "abcd-2345",
+        "expectedNormalized": "ABCD2345",
+        "expectedDisplay": "ABCD-2345"
+      },
+      {
+        "raw": "  WXYZ 6789  ",
+        "expectedNormalized": "WXYZ6789",
+        "expectedDisplay": "WXYZ-6789"
+      },
+      {
+        "raw": "23456789",
+        "expectedNormalized": "23456789",
+        "expectedDisplay": "2345-6789"
+      },
+      {
+        "raw": "ABCDEFGH",
+        "expectedNormalized": "ABCDEFGH",
+        "expectedDisplay": "ABCD-EFGH"
+      },
+      {
+        "raw": "JKMNPQRS",
+        "expectedNormalized": "JKMNPQRS",
+        "expectedDisplay": "JKMN-PQRS"
+      },
+      {
+        "raw": "TUVWXYZ2",
+        "expectedNormalized": "TUVWXYZ2",
+        "expectedDisplay": "TUVW-XYZ2"
+      }
+    ],
+    "invalid": [
+      "",
+      "ABCD234",
+      "ABCD23456",
+      "ABCD2340",
+      "ABCD2341",
+      "ABCD234I",
+      "abcd234i",
+      "ABCD234L",
+      "abcd234l",
+      "ABCD234O",
+      "abcd234o",
+      "ABCD_234"
+    ]
+  }
+}

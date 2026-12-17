@@ -486,14 +486,28 @@ export class ElectronIpcTransport implements IPatchbayTransport {
 
   getGatewayStatus = () =>
     invoke<ReturnType<IPatchbayTransport['getGatewayStatus']>>('getGatewayStatus')
-  startGateway = () => invoke<ReturnType<IPatchbayTransport['startGateway']>>('startGateway')
+  startGateway = (options?: Parameters<IPatchbayTransport['startGateway']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['startGateway']>>('startGateway', options)
   stopGateway = () => invoke<ReturnType<IPatchbayTransport['stopGateway']>>('stopGateway')
-  createPairingCode = () =>
-    invoke<ReturnType<IPatchbayTransport['createPairingCode']>>('createPairingCode')
+  createPairingCode = (options?: Parameters<IPatchbayTransport['createPairingCode']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['createPairingCode']>>('createPairingCode', options)
   listPairedDevices = () =>
     invoke<ReturnType<IPatchbayTransport['listPairedDevices']>>('listPairedDevices')
   revokePairedDevice = (deviceId: string) => invoke<void>('revokePairedDevice', deviceId)
   probeTunnels = () => invoke<ReturnType<IPatchbayTransport['probeTunnels']>>('probeTunnels')
+  configureTailscaleServe = (
+    options?: Parameters<IPatchbayTransport['configureTailscaleServe']>[0]
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['configureTailscaleServe']>>(
+      'configureTailscaleServe',
+      options
+    )
+  removeTailscaleServe = (options?: Parameters<IPatchbayTransport['removeTailscaleServe']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['removeTailscaleServe']>>('removeTailscaleServe', options)
+  listLanInterfaces = () =>
+    invoke<ReturnType<IPatchbayTransport['listLanInterfaces']>>('listLanInterfaces')
+  rotateLanTlsCert = () =>
+    invoke<ReturnType<IPatchbayTransport['rotateLanTlsCert']>>('rotateLanTlsCert')
   listRemoteAuditLogs = (limit?: number) =>
     invoke<ReturnType<IPatchbayTransport['listRemoteAuditLogs']>>('listRemoteAuditLogs', limit)
 

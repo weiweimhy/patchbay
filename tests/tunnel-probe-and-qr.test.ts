@@ -18,7 +18,7 @@ function commands(outputs: Record<string, string>) {
 }
 
 describe('TunnelProbeService', () => {
-  it('selects the Serve mount that forwards this gateway rather than another port or machine', async () => {
+  it('selects the verified root HTTPS Serve mount rather than another port, machine, or subpath', async () => {
     const runner = commands({
       'tailscale version': '1.78.3\n  tailscale commit: test',
       'tailscale status --json': JSON.stringify(online),
@@ -26,29 +26,61 @@ describe('TunnelProbeService', () => {
         'other.ts.net:443': { Handlers: { '/': { Proxy: `http://127.0.0.1:${port}` } } },
         'host.ts.net:80': { Handlers: { '/': { Proxy: `http://127.0.0.1:${port}` } } },
         'host.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3000' } } },
-        'host.ts.net:8443': { Handlers: { '/patchbay': { Proxy: `http://127.0.0.1:${port}` } } }
+        'host.ts.net:8443': { Handlers: { '/': { Proxy: `http://127.0.0.1:${port}` } } }
       } }),
       'cloudflared --version': 'cloudflared version 2026.4.1 (built 2026-04-01)',
       'frpc --version': '0.61.2'
     })
-    const result = await new TunnelProbeService(runner).probeAll(port)
+    const healthOk = vi.fn(async () => true)
+    const result = await new TunnelProbeService(runner, healthOk).probeAll(port, { expectedHostEpochId: 'ep-1' })
+    expect(healthOk).toHaveBeenCalledWith('https://host.ts.net:8443', 'ep-1', expect.any(AbortSignal))
     expect(result).toMatchObject({
-      gatewayPort: port, recommendedProvider: 'tailscale', suggestedPublicUrl: 'https://host.ts.net:8443/patchbay',
+      gatewayPort: port, recommendedProvider: 'tailscale', suggestedPublicUrl: 'https://host.ts.net:8443',
       providers: [
-        { id: 'tailscale', recommended: true, status: 'connected', available: true, running: true,
-          publicUrl: 'https://host.ts.net:8443/patchbay', version: '1.78.3', suggestedCommand: `tailscale serve --bg http://127.0.0.1:${port}` },
-        { id: 'cloudflared', status: 'installed', available: true, running: false,
+        { id: 'tailscale', recommended: true, status: 'connected', stage: 'verified', exposure: 'private-tailnet',
+          verified: true, available: true, running: true,
+          publicUrl: 'https://host.ts.net:8443', version: '1.78.3', suggestedCommand: `tailscale serve --bg http://127.0.0.1:${port}` },
+        { id: 'cloudflared', status: 'installed', stage: 'installed', exposure: 'temporary-public',
+          verified: false, available: true, running: false,
           publicUrl: null, version: '2026.4.1', suggestedCommand: `cloudflared tunnel --url http://127.0.0.1:${port}` },
-        { id: 'frp', status: 'installed', available: true, running: false, publicUrl: null,
+        { id: 'frp', status: 'installed', stage: 'installed', exposure: 'custom',
+          verified: false, available: true, running: false, publicUrl: null,
           version: '0.61.2', suggestedCommand: `frpc http --local-ip 127.0.0.1 --local-port ${port}` }
       ]
     })
     expect(runner.mock.calls.filter(([name]) => name === 'frpc').map(([, args]) => args)).toEqual([['-v'], ['--version']])
   })
 
-  it('falls back to the DNS name when Serve is unavailable', async () => {
+  it('does not treat subpath-only Serve mounts as valid root publicUrl', async () => {
+    const runner = commands({
+      'tailscale version': '1.78.3',
+      'tailscale status --json': JSON.stringify(online),
+      'tailscale serve status --json': JSON.stringify({
+        TCP: { 8443: { HTTPS: true } },
+        Web: { 'host.ts.net:8443': { Handlers: { '/patchbay': { Proxy: `http://127.0.0.1:${port}` } } } }
+      })
+    })
+    const result = await new TunnelProbeService(runner, async () => true).probeAll(port)
+    expect(result.suggestedPublicUrl).toBeNull()
+    expect(result.providers[0]).toMatchObject({
+      stage: 'authenticated',
+      verified: false,
+      publicUrl: null,
+      detectedDnsUrl: 'https://host.ts.net'
+    })
+    expect(result.providers[0]?.message).toContain('/patchbay')
+  })
+
+  it('does not fall back to the DNS name when Serve is unavailable', async () => {
     const probe = new TunnelProbeService(commands({ 'tailscale version': '1.78.3', 'tailscale status --json': JSON.stringify(online) }))
-    await expect(probe.probeTailscale(port)).resolves.toMatchObject({ running: true, publicUrl: 'https://host.ts.net' })
+    await expect(probe.probeTailscale(port)).resolves.toMatchObject({
+      running: true,
+      status: 'installed',
+      stage: 'authenticated',
+      verified: false,
+      publicUrl: null,
+      detectedDnsUrl: 'https://host.ts.net'
+    })
   })
 
   it.each(['not json', JSON.stringify({ BackendState: 'NeedsLogin' }),

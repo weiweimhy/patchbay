@@ -150,6 +150,10 @@ const ALLOWED_CORE_METHOD_LIST = [
   'listPairedDevices',
   'revokePairedDevice',
   'probeTunnels',
+  'configureTailscaleServe',
+  'removeTailscaleServe',
+  'listLanInterfaces',
+  'rotateLanTlsCert',
   'listRemoteAuditLogs'
 ] as const satisfies readonly (keyof PatchbayCore)[]
 

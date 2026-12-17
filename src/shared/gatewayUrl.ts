@@ -1,3 +1,30 @@
+const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
+const LEADING_ZERO_RE = /^0\d/
+
+/**
+ * Returns true iff `ip` is a canonical RFC 1918 private IPv4 address
+ * (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`).
+ * Rejects loopback (`127.x`), link-local (`169.254.x`), unspecified (`0.0.0.0`),
+ * leading-zero octets, IPv6, hostnames, and public addresses.
+ */
+export function isPrivateIpv4(ip: string): boolean {
+  const match = IPV4_RE.exec(ip)
+  if (!match) return false
+  const octets: number[] = []
+  for (let i = 1; i <= 4; i++) {
+    const part = match[i]!
+    if (LEADING_ZERO_RE.test(part)) return false
+    const value = Number.parseInt(part, 10)
+    if (value < 0 || value > 255) return false
+    octets.push(value)
+  }
+  const [a, b] = octets
+  if (a === 10) return true
+  if (a === 172 && b! >= 16 && b! <= 31) return true
+  if (a === 192 && b === 168) return true
+  return false
+}
+
 export function isLoopbackHostname(hostname: string): boolean {
   const clean = hostname.trim().toLowerCase()
   return clean === 'localhost' || clean === '127.0.0.1' || clean === '[::1]' || clean === '::1'
@@ -6,6 +33,75 @@ export function isLoopbackHostname(hostname: string): boolean {
 export function requireSecureGateway(url: URL): void {
   if (['http:', 'ws:'].includes(url.protocol) && !isLoopbackHostname(url.hostname)) {
     throw new Error('非回环网关必须使用 HTTPS / WSS 加密连接。')
+  }
+}
+
+export interface GatewayPublicUrlValidationResult {
+  valid: boolean
+  normalized: string | null
+  error: string | null
+}
+
+/**
+ * Shared validation contract for host `remoteGateway.publicBaseUrl`.
+ * Empty values are allowed (meaning loopback-only).
+ * Non-empty values must be root-path URLs without credentials, query, or hash;
+ * non-loopback hosts must use `https://`.
+ */
+export function validateGatewayPublicBaseUrl(raw: string): GatewayPublicUrlValidationResult {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    return { valid: true, normalized: null, error: null }
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return {
+      valid: false,
+      normalized: null,
+      error: '入口地址格式无效，请输入完整的 https:// 根路径 URL。'
+    }
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return {
+      valid: false,
+      normalized: null,
+      error: '入口地址仅支持 https://（本机回环测试允许 http://）。'
+    }
+  }
+  if (parsed.username || parsed.password) {
+    return {
+      valid: false,
+      normalized: null,
+      error: '入口地址不允许携带内嵌账号密码凭据。'
+    }
+  }
+  if (parsed.protocol === 'http:' && !isLoopbackHostname(parsed.hostname)) {
+    return {
+      valid: false,
+      normalized: null,
+      error: '非回环入口地址必须使用 https:// 加密协议。'
+    }
+  }
+  if (parsed.search || parsed.hash) {
+    return {
+      valid: false,
+      normalized: null,
+      error: '入口地址不支持携带查询参数（?）或片段（#）。'
+    }
+  }
+  if (parsed.pathname.replace(/\/+$/, '') !== '') {
+    return {
+      valid: false,
+      normalized: null,
+      error: '入口地址仅支持根路径（例如 https://my-pc.tailnet.ts.net），暂不支持子路径。'
+    }
+  }
+  return {
+    valid: true,
+    normalized: parsed.origin,
+    error: null
   }
 }
 

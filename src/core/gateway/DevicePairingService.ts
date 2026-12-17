@@ -1,6 +1,16 @@
 import crypto from 'node:crypto'
 import type Database from 'better-sqlite3'
-import type { PairedDeviceInfo, PairExchangeRequest, PairingTicketView, RemoteDeviceKind } from '@shared/gateway'
+import type {
+  PairedDeviceInfo,
+  PairExchangeRequest,
+  PairingAllowedKind,
+  PairingTicketView,
+  RemoteDeviceKind
+} from '@shared/gateway'
+import { isPrivateIpv4, validateGatewayPublicBaseUrl } from '@shared/gatewayUrl'
+import { MAX_PAIRING_LAN_URLS, TLS_PIN_SHA256_RE } from '@shared/pairing'
+
+export type PairingSource = 'loopback' | 'lan'
 
 type RevocationListener = (deviceId: string, reason: string) => void
 interface PairingOptions {
@@ -40,9 +50,9 @@ const alphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'
 export class DevicePairingService {
   private readonly now: () => number
   private readonly listeners = new Set<RevocationListener>()
-  private ticket: { code: string; expiresAt: number; failures: number } | null = null
-  private failures: number[] = []
-  private lockedUntil = 0
+  private ticket: { code: string; expiresAt: number; failures: number; allowedKind: PairingAllowedKind } | null = null
+  private readonly pairFailures = new Map<PairingSource, { failures: number[]; lockedUntil: number }>()
+  private globalPairFailures: number[] = []
   private readonly authFailures = new Map<string, { failures: number[]; lockedUntil: number }>()
 
   constructor(private readonly db: Database.Database, private readonly options: PairingOptions = {}) {
@@ -55,38 +65,117 @@ export class DevicePairingService {
     return () => { this.listeners.delete(listener) }
   }
 
-  createPairingCode(baseUrl: string): PairingTicketView {
+  createPairingCode(
+    baseUrl: string,
+    options?: { lanUrls?: string[]; tlsPinSha256?: string; allowedKind?: PairingAllowedKind }
+  ): PairingTicketView {
     const code = Array.from({ length: 8 }, () => alphabet[crypto.randomInt(alphabet.length)]).join('')
     const ttlMs = this.options.pairingTtlMs ?? 120_000
     const expiresAt = this.now() + ttlMs
-    this.ticket = { code, expiresAt, failures: 0 }
-    return { code, ttlMs, expiresAt, baseUrl, qrPayload: JSON.stringify({ v: 1, baseUrl, code, expiresAt }) }
+    const allowedKind: PairingAllowedKind =
+      options?.allowedKind === 'remote-desktop' ? 'remote-desktop' : 'mobile'
+    this.ticket = { code, expiresAt, failures: 0, allowedKind }
+    const validLanUrls: string[] = []
+    if (Array.isArray(options?.lanUrls)) {
+      const seen = new Set<string>()
+      for (const raw of options.lanUrls) {
+        if (typeof raw !== 'string') continue
+        const validated = validateGatewayPublicBaseUrl(raw)
+        if (!validated.valid || !validated.normalized || !validated.normalized.startsWith('https://')) continue
+        if (!isPrivateIpv4(new URL(validated.normalized).hostname)) continue
+        if (seen.has(validated.normalized)) continue
+        seen.add(validated.normalized)
+        validLanUrls.push(validated.normalized)
+        if (validLanUrls.length >= MAX_PAIRING_LAN_URLS) break
+      }
+    }
+    const validPin =
+      typeof options?.tlsPinSha256 === 'string' && TLS_PIN_SHA256_RE.test(options.tlsPinSha256)
+        ? options.tlsPinSha256
+        : null
+    if (validLanUrls.length > 0 && validPin) {
+      return {
+        code,
+        ttlMs,
+        expiresAt,
+        baseUrl,
+        entryUrl: baseUrl,
+        allowedKind,
+        lanUrls: validLanUrls,
+        tlsPinSha256: validPin,
+        qrPayload: JSON.stringify({
+          v: 2,
+          baseUrl,
+          code,
+          expiresAt,
+          lanUrls: validLanUrls,
+          tlsPinSha256: validPin
+        })
+      }
+    }
+    return {
+      code,
+      ttlMs,
+      expiresAt,
+      baseUrl,
+      entryUrl: baseUrl,
+      allowedKind,
+      qrPayload: JSON.stringify({ v: 1, baseUrl, code, expiresAt })
+    }
   }
 
   clearPendingPairingTicket(): void {
     this.ticket = null
   }
 
-  exchangePairingCode(input: PairExchangeRequest & { remoteAddr?: string | null }) {
+  private getPairBucket(source: PairingSource) {
+    let bucket = this.pairFailures.get(source)
+    if (!bucket) {
+      bucket = { failures: [], lockedUntil: 0 }
+      this.pairFailures.set(source, bucket)
+    }
+    return bucket
+  }
+
+  exchangePairingCode(input: PairExchangeRequest & { remoteAddr?: string | null; source?: PairingSource }) {
     const now = this.now()
     const limit = this.options.maxFailedAttempts ?? 5
-    this.failures = this.failures.filter(ts => ts > now - 60_000)
+    const globalLimit = limit * 4
+    const source: PairingSource = input.source === 'lan' ? 'lan' : 'loopback'
+    const bucket = this.getPairBucket(source)
+    bucket.failures = bucket.failures.filter(ts => ts > now - 60_000)
+    this.globalPairFailures = this.globalPairFailures.filter(ts => ts > now - 60_000)
     if (this.ticket && now >= this.ticket.expiresAt) this.ticket = null
-    if (now < this.lockedUntil || this.failures.length >= limit) {
-      return { ok: false, rateLimited: true } as const
+    if (now < bucket.lockedUntil || bucket.failures.length >= limit || this.globalPairFailures.length >= globalLimit) {
+      return { ok: false, rateLimited: true, forbidden: false } as const
     }
     const code = typeof input.code === 'string' ? input.code.replace(/[\s-]/g, '').toUpperCase() : ''
     const bytes = Buffer.from(code)
     const name = typeof input.deviceName === 'string' ? input.deviceName.trim() : ''
     const kind = input.deviceKind ?? 'mobile-pwa'
-    if (!this.ticket || bytes.length !== 8 || !crypto.timingSafeEqual(bytes, Buffer.from(this.ticket.code)) ||
-        !name || name.length > 160 || (kind !== 'mobile-pwa' && kind !== 'remote-desktop')) {
-      this.failures.push(now)
+    const recordFailure = () => {
+      bucket.failures.push(now)
+      this.globalPairFailures.push(now)
       if (this.ticket && ++this.ticket.failures >= limit) {
         this.ticket = null
-        this.lockedUntil = now + (this.options.cooldownMs ?? 60_000)
       }
-      return { ok: false, rateLimited: this.failures.length >= limit || this.lockedUntil > now } as const
+      if (bucket.failures.length >= limit) {
+        bucket.lockedUntil = now + (this.options.cooldownMs ?? 60_000)
+      }
+      return bucket.failures.length >= limit || bucket.lockedUntil > now || this.globalPairFailures.length >= globalLimit
+    }
+    if (!this.ticket || bytes.length !== 8 || !crypto.timingSafeEqual(bytes, Buffer.from(this.ticket.code)) ||
+        !name ||
+        name.length > 160 ||
+        (kind !== 'mobile-pwa' && kind !== 'mobile-android' && kind !== 'remote-desktop')) {
+      return { ok: false, rateLimited: recordFailure(), forbidden: false } as const
+    }
+    const kindAllowed =
+      this.ticket.allowedKind === 'remote-desktop'
+        ? kind === 'remote-desktop'
+        : kind === 'mobile-pwa' || kind === 'mobile-android'
+    if (!kindAllowed) {
+      return { ok: false, rateLimited: recordFailure(), forbidden: true } as const
     }
     this.ticket = null
     const deviceId = crypto.randomUUID()

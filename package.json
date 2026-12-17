@@ -35,6 +35,7 @@
     "test": "vitest",
     "test:run": "vitest run",
     "sync:codex-types": "pwsh -NoProfile -File scripts/sync-codex-types.ps1",
+    "export:gateway-contract": "node scripts/export-gateway-contract.mjs",
     "pack:dir": "npm run build && electron-builder --win --dir --publish never --config electron-builder.yml",
     "dist:win": "npm run build && electron-builder --win nsis portable --x64 --publish never --config electron-builder.yml && npm run checksums:win && npm run checksums:win:verify",
     "dist:win:nsis": "npm run build && electron-builder --win nsis --x64 --publish never --config electron-builder.yml",

@@ -114,7 +114,7 @@ describe('G4.2 PatchbayCore collaborator split (SessionLifecycleService & Sessio
     expect(fs.existsSync(diffCoordFile)).toBe(true)
 
     const publicMethods = collectPublicMethodNames(coreFile, 'PatchbayCore')
-    expect(publicMethods).toHaveLength(138)
+    expect(publicMethods).toHaveLength(142)
 
     for (const required of [
       'getWorkspace',

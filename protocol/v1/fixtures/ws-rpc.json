@@ -1,0 +1,622 @@
+{
+  "$description": "WebSocket rpc.req / rpc.res success and error frames for MVP methods",
+  "notes": [
+    "Void RPC methods serialize data as explicit null (`data: data ?? null`).",
+    "Denied `sub.terminal` sends an rpc.res frame with synthetic id \"sub.terminal\"."
+  ],
+  "success": [
+    {
+      "method": "getWorkspace",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-1",
+        "method": "getWorkspace",
+        "args": []
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-1",
+        "ok": true,
+        "data": {
+          "projectGroups": [
+            {
+              "id": "pg-0001",
+              "name": "Work",
+              "color": "#3b82f6",
+              "sortOrder": 0,
+              "collapsed": false,
+              "createdAt": 1765892400000
+            }
+          ],
+          "projects": [
+            {
+              "id": "proj-0001",
+              "groupId": "pg-0001",
+              "name": "patchbay",
+              "rootPath": "D:\\WorkSapce\\apps\\patchbay",
+              "vcsType": "git",
+              "sortOrder": 0,
+              "defaultEngine": "agy",
+              "defaultModel": null,
+              "defaultMode": "approve-edits",
+              "createdAt": 1765892400000
+            }
+          ],
+          "sessionGroups": [],
+          "sessions": [
+            {
+              "id": "11111111-2222-4333-8444-555555555555",
+              "projectId": "proj-0001",
+              "groupId": null,
+              "title": "Implement Android gateway handshake",
+              "engine": "agy",
+              "externalSessionId": "ext-conv-001",
+              "model": "gemini-2.5-pro",
+              "mode": "approve-edits",
+              "status": "idle",
+              "unread": false,
+              "pinned": false,
+              "neverExpire": false,
+              "sortOrder": 0,
+              "tags": [
+                "android",
+                "gateway"
+              ],
+              "lastActiveAt": 1765978800000,
+              "archivedAt": null,
+              "createdAt": 1765978200000,
+              "parentSessionId": null,
+              "handoffPath": null,
+              "snoozedUntil": null,
+              "pinnedSkill": null
+            }
+          ],
+          "interruptedSessions": []
+        }
+      }
+    },
+    {
+      "method": "getSessionMessages",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-2",
+        "method": "getSessionMessages",
+        "args": [
+          "11111111-2222-4333-8444-555555555555"
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-2",
+        "ok": true,
+        "data": [
+          {
+            "id": "msg-1",
+            "sessionId": "11111111-2222-4333-8444-555555555555",
+            "role": "user",
+            "content": "Check the gateway handshake contract.",
+            "createdAt": 1765978680000
+          },
+          {
+            "id": "msg-2",
+            "sessionId": "11111111-2222-4333-8444-555555555555",
+            "role": "assistant",
+            "content": "Verified `auth.hello` and `auth.ok` payloads.",
+            "thinking": "Inspecting src/shared/gateway.ts",
+            "steps": [
+              {
+                "title": "Inspect gateway.ts",
+                "status": "done"
+              }
+            ],
+            "toolCalls": [
+              {
+                "callId": "call-1",
+                "name": "read_file",
+                "argsPreview": "src/shared/gateway.ts",
+                "status": "done",
+                "outputPreview": "268 lines read"
+              }
+            ],
+            "usage": {
+              "engine": "agy",
+              "inputTokens": 1200,
+              "outputTokens": 340,
+              "cachedReadTokens": 800,
+              "cachedWriteTokens": 0,
+              "reasoningTokens": 150,
+              "totalTokens": 1690,
+              "contextUsed": 4200,
+              "contextWindow": 200000,
+              "turnId": "turn-001",
+              "completeness": "exact",
+              "scope": "turn"
+            },
+            "durationMs": 2400,
+            "feedback": "up",
+            "turnId": "turn-001",
+            "createdAt": 1765978690000
+          }
+        ]
+      }
+    },
+    {
+      "method": "getSessionMessages",
+      "variant": "empty",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-2b",
+        "method": "getSessionMessages",
+        "args": [
+          "11111111-2222-4333-8444-555555555555"
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-2b",
+        "ok": true,
+        "data": []
+      }
+    },
+    {
+      "method": "getSessionRuntime",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-3",
+        "method": "getSessionRuntime",
+        "args": [
+          "11111111-2222-4333-8444-555555555555"
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-3",
+        "ok": true,
+        "data": {
+          "sessionId": "11111111-2222-4333-8444-555555555555",
+          "models": [
+            {
+              "id": "gemini-2.5-pro",
+              "label": "Gemini 2.5 Pro",
+              "isDefault": true
+            }
+          ],
+          "pendingApprovals": [
+            {
+              "sessionId": "11111111-2222-4333-8444-555555555555",
+              "requestId": "apr-001",
+              "kind": "command",
+              "summary": "Run unit test suite: npm run test:run",
+              "rawPayload": {
+                "command": "npm run test:run"
+              },
+              "createdAt": 1765978795000
+            }
+          ],
+          "recoverableError": null,
+          "historyCorruption": null,
+          "stalledSince": null,
+          "lastActivityLabel": "Waiting for approval",
+          "activeToolCount": 1,
+          "supportsSteer": true,
+          "latestSeq": 42,
+          "hasActiveTurn": true
+        }
+      }
+    },
+    {
+      "method": "createSession",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-4",
+        "method": "createSession",
+        "args": [
+          {
+            "projectId": "proj-0001",
+            "title": "New mobile task",
+            "engine": "agy",
+            "mode": "approve-edits"
+          }
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-4",
+        "ok": true,
+        "data": {
+          "id": "11111111-2222-4333-8444-555555555555",
+          "projectId": "proj-0001",
+          "groupId": null,
+          "title": "Implement Android gateway handshake",
+          "engine": "agy",
+          "externalSessionId": "ext-conv-001",
+          "model": "gemini-2.5-pro",
+          "mode": "approve-edits",
+          "status": "idle",
+          "unread": false,
+          "pinned": false,
+          "neverExpire": false,
+          "sortOrder": 0,
+          "tags": [
+            "android",
+            "gateway"
+          ],
+          "lastActiveAt": 1765978800000,
+          "archivedAt": null,
+          "createdAt": 1765978200000,
+          "parentSessionId": null,
+          "handoffPath": null,
+          "snoozedUntil": null,
+          "pinnedSkill": null
+        }
+      }
+    },
+    {
+      "method": "sendPrompt",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-5",
+        "method": "sendPrompt",
+        "args": [
+          {
+            "sessionId": "11111111-2222-4333-8444-555555555555",
+            "text": "Run tests please",
+            "mode": "approve-edits",
+            "model": null,
+            "attachments": []
+          }
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-5",
+        "ok": true,
+        "data": null
+      }
+    },
+    {
+      "method": "abortTurn",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-6",
+        "method": "abortTurn",
+        "args": [
+          "11111111-2222-4333-8444-555555555555"
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-6",
+        "ok": true,
+        "data": null
+      }
+    },
+    {
+      "method": "respondApproval",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-7",
+        "method": "respondApproval",
+        "args": [
+          {
+            "sessionId": "11111111-2222-4333-8444-555555555555",
+            "requestId": "apr-001",
+            "decision": "allow"
+          }
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-7",
+        "ok": true,
+        "data": null
+      }
+    },
+    {
+      "method": "respondUserInput",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-8",
+        "method": "respondUserInput",
+        "args": [
+          {
+            "sessionId": "11111111-2222-4333-8444-555555555555",
+            "requestId": "qreq-001",
+            "answers": {
+              "q-1": [
+                "Yes"
+              ]
+            }
+          }
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-8",
+        "ok": true,
+        "data": null
+      }
+    },
+    {
+      "method": "listSessionDiffs",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-9",
+        "method": "listSessionDiffs",
+        "args": [
+          "11111111-2222-4333-8444-555555555555"
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-9",
+        "ok": true,
+        "data": [
+          {
+            "relPath": "src/shared/gateway.ts",
+            "status": "modified",
+            "hasBaseline": true,
+            "externalConflict": false,
+            "hunkCount": 1,
+            "addedLineCount": 2,
+            "removedLineCount": 1,
+            "diskBytes": 7420,
+            "updatedAt": 1765978790000
+          }
+        ]
+      }
+    },
+    {
+      "method": "getFileDiff",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-10",
+        "method": "getFileDiff",
+        "args": [
+          "proj-0001",
+          "src/shared/gateway.ts",
+          {
+            "sessionId": "11111111-2222-4333-8444-555555555555",
+            "source": "session",
+            "maxFullBytes": 262144
+          }
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-10",
+        "ok": true,
+        "data": {
+          "relPath": "src/shared/gateway.ts",
+          "baselineSource": "session",
+          "baselineState": "snapshot",
+          "baselineContent": "export type RemoteDeviceKind = 'mobile-pwa' | 'remote-desktop'\n",
+          "diskContent": "export type RemoteDeviceKind = 'mobile-pwa' | 'mobile-android' | 'remote-desktop'\n",
+          "baselineExists": true,
+          "diskExists": true,
+          "isBinary": false,
+          "canMutate": true,
+          "canRevert": true,
+          "diskSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "baselineSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "lineEnding": "LF",
+          "encoding": "utf-8",
+          "hunks": [
+            {
+              "id": "hunk-0",
+              "index": 0,
+              "oldStart": 1,
+              "oldLines": 1,
+              "newStart": 1,
+              "newLines": 1,
+              "removedLines": [
+                "export type RemoteDeviceKind = 'mobile-pwa' | 'remote-desktop'"
+              ],
+              "addedLines": [
+                "export type RemoteDeviceKind = 'mobile-pwa' | 'mobile-android' | 'remote-desktop'"
+              ]
+            }
+          ],
+          "externalConflict": false,
+          "canUndo": false,
+          "latestUndoId": null,
+          "diskMtimeMs": 1765978790000
+        }
+      }
+    },
+    {
+      "method": "updateSession",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-11",
+        "method": "updateSession",
+        "args": [
+          "11111111-2222-4333-8444-555555555555",
+          {
+            "unread": false
+          }
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-11",
+        "ok": true,
+        "data": {
+          "id": "11111111-2222-4333-8444-555555555555",
+          "projectId": "proj-0001",
+          "groupId": null,
+          "title": "Implement Android gateway handshake",
+          "engine": "agy",
+          "externalSessionId": "ext-conv-001",
+          "model": "gemini-2.5-pro",
+          "mode": "approve-edits",
+          "status": "idle",
+          "unread": false,
+          "pinned": false,
+          "neverExpire": false,
+          "sortOrder": 0,
+          "tags": [
+            "android",
+            "gateway"
+          ],
+          "lastActiveAt": 1765978800000,
+          "archivedAt": null,
+          "createdAt": 1765978200000,
+          "parentSessionId": null,
+          "handoffPath": null,
+          "snoozedUntil": null,
+          "pinnedSkill": null
+        }
+      }
+    },
+    {
+      "method": "setSessionMode",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-12",
+        "method": "setSessionMode",
+        "args": [
+          "11111111-2222-4333-8444-555555555555",
+          "approve-edits"
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-12",
+        "ok": true,
+        "data": {
+          "id": "11111111-2222-4333-8444-555555555555",
+          "projectId": "proj-0001",
+          "groupId": null,
+          "title": "Implement Android gateway handshake",
+          "engine": "agy",
+          "externalSessionId": "ext-conv-001",
+          "model": "gemini-2.5-pro",
+          "mode": "approve-edits",
+          "status": "idle",
+          "unread": false,
+          "pinned": false,
+          "neverExpire": false,
+          "sortOrder": 0,
+          "tags": [
+            "android",
+            "gateway"
+          ],
+          "lastActiveAt": 1765978800000,
+          "archivedAt": null,
+          "createdAt": 1765978200000,
+          "parentSessionId": null,
+          "handoffPath": null,
+          "snoozedUntil": null,
+          "pinnedSkill": null
+        }
+      }
+    }
+  ],
+  "errors": [
+    {
+      "description": "L2/L3 policy denial (e.g. mobile-android calling createTerminal)",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-err-1",
+        "method": "createTerminal",
+        "args": [
+          "proj-0001"
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-err-1",
+        "ok": false,
+        "code": "REMOTE_POLICY_DENIED",
+        "error": "主机策略不允许此远端操作"
+      }
+    },
+    {
+      "description": "Denied sub.terminal frame responds with synthetic id \"sub.terminal\"",
+      "request": {
+        "type": "sub.terminal",
+        "subscribe": true
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "sub.terminal",
+        "ok": false,
+        "code": "REMOTE_POLICY_DENIED",
+        "error": "终端订阅未授权"
+      }
+    },
+    {
+      "description": "L3 host-only LAN TLS method denied remotely",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-err-2",
+        "method": "rotateLanTlsCert",
+        "args": []
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-err-2",
+        "ok": false,
+        "code": "REMOTE_POLICY_DENIED",
+        "error": "主机策略不允许此远端操作"
+      }
+    },
+    {
+      "description": "respondApproval race (already resolved by another client)",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-err-3",
+        "method": "respondApproval",
+        "args": [
+          {
+            "sessionId": "11111111-2222-4333-8444-555555555555",
+            "requestId": "apr-001",
+            "decision": "allow"
+          }
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-err-3",
+        "ok": false,
+        "code": "RPC_FAILED",
+        "error": "该审批已由其他端处理"
+      }
+    },
+    {
+      "description": "In-flight RPC concurrency limit (max 16 per connection)",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-err-4",
+        "method": "getWorkspace",
+        "args": []
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-err-4",
+        "ok": false,
+        "code": "RPC_FAILED",
+        "error": "并发请求过多，请稍后重试"
+      }
+    },
+    {
+      "description": "Generic RPC execution failure",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-err-5",
+        "method": "getSessionMessages",
+        "args": [
+          "missing"
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-err-5",
+        "ok": false,
+        "code": "RPC_FAILED",
+        "error": "主机执行此操作失败"
+      }
+    }
+  ]
+}

@@ -8,6 +8,9 @@ export interface PatchbayPaths {
   settingsPath: string
   logsDir: string
   backupsDir: string
+  certsDir: string
+  lanTlsCertPath: string
+  lanTlsKeyPath: string
   remoteAuditLogPath: string
   approvalAuditLogPath: string
   sessionsDir: string
@@ -65,6 +68,7 @@ export function createPatchbayPaths(customRoot?: string): PatchbayPaths {
   const settingsPath = path.join(dataRoot, 'settings.json')
   const logsDir = path.join(dataRoot, 'logs')
   const backupsDir = path.join(dataRoot, 'backups')
+  const certsDir = path.join(dataRoot, 'certs')
   const sessionsDir = path.join(dataRoot, 'sessions')
 
   const sessionDir = (sessionId: string): string =>
@@ -76,6 +80,9 @@ export function createPatchbayPaths(customRoot?: string): PatchbayPaths {
     settingsPath,
     logsDir,
     backupsDir,
+    certsDir,
+    lanTlsCertPath: path.join(certsDir, 'lan-cert.pem'),
+    lanTlsKeyPath: path.join(certsDir, 'lan-key.pem'),
     remoteAuditLogPath: path.join(logsDir, 'remote-audit.jsonl'),
     approvalAuditLogPath: path.join(logsDir, 'approval-audit.jsonl'),
     sessionsDir,

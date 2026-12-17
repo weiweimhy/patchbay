@@ -15,6 +15,8 @@ export {
   isValidPairingCode,
   normalizePairingCode,
   parsePairingQrPayload,
+  resolveEditedGatewayHostUrl as resolveEditedMobileHostUrl,
+  type EditedGatewayHostUrlDecision as EditedMobileHostUrlDecision,
   type ParsedPairingQrPayload
 } from '@shared/pairing'
 import { resolveBrowserStorage } from '../utils/browserStorage'

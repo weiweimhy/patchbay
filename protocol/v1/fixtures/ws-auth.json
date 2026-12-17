@@ -1,0 +1,90 @@
+{
+  "$description": "WebSocket /ws first-frame authentication handshake frames",
+  "notes": [
+    "Server authenticates token from DB and uses stored paired_devices.device_kind (ignores client-claimed clientKind for policy).",
+    "Token auth rate-limiting (8 failures / 60s per IP or 32 global) maps to code CONNECTION_LIMIT with WS close code 4008."
+  ],
+  "hello": {
+    "mobileAndroid": {
+      "type": "auth.hello",
+      "token": "pb_dev_0123456789abcdef0123456789abcdef0123456789a",
+      "clientVersion": "0.1.0-android",
+      "clientKind": "mobile-android"
+    },
+    "mobilePwa": {
+      "type": "auth.hello",
+      "token": "pb_dev_0123456789abcdef0123456789abcdef0123456789a",
+      "clientKind": "mobile-pwa"
+    },
+    "remoteDesktop": {
+      "type": "auth.hello",
+      "token": "pb_dev_0123456789abcdef0123456789abcdef0123456789a",
+      "clientVersion": "0.1.0",
+      "clientKind": "remote-desktop"
+    }
+  },
+  "ok": {
+    "mobileAndroid": {
+      "type": "auth.ok",
+      "deviceId": "dev-android-0001",
+      "deviceName": "Pixel 9 Pro",
+      "hostEpochId": "epoch-2025-12-17T13-40-00Z-0001",
+      "protocolVersion": 1,
+      "policy": {
+        "allowRemoteDiscard": false,
+        "forceApprovalForRemote": true,
+        "allowRemoteTerminal": false,
+        "allowRemoteExternalIde": false,
+        "deviceKind": "mobile-android"
+      }
+    },
+    "remoteDesktop": {
+      "type": "auth.ok",
+      "deviceId": "dev-desktop-0001",
+      "deviceName": "ThinkPad X1",
+      "hostEpochId": "epoch-2025-12-17T13-40-00Z-0001",
+      "protocolVersion": 1,
+      "policy": {
+        "allowRemoteDiscard": true,
+        "forceApprovalForRemote": false,
+        "allowRemoteTerminal": true,
+        "allowRemoteExternalIde": false,
+        "deviceKind": "remote-desktop"
+      }
+    }
+  },
+  "errors": [
+    {
+      "closeCode": 4001,
+      "frame": {
+        "type": "auth.err",
+        "code": "INVALID_TOKEN",
+        "message": "INVALID_TOKEN"
+      }
+    },
+    {
+      "closeCode": 4003,
+      "frame": {
+        "type": "auth.err",
+        "code": "REVOKED",
+        "message": "REVOKED"
+      }
+    },
+    {
+      "closeCode": 4008,
+      "frame": {
+        "type": "auth.err",
+        "code": "CONNECTION_LIMIT",
+        "message": "CONNECTION_LIMIT"
+      }
+    },
+    {
+      "closeCode": 4001,
+      "frame": {
+        "type": "auth.err",
+        "code": "AUTH_TIMEOUT",
+        "message": "AUTH_TIMEOUT"
+      }
+    }
+  ]
+}

@@ -26,7 +26,12 @@ const VERSION_SPECS_M: readonly QrVersionSpec[] = [
   { version: 7, size: 45, dataCodewords: 124, ecPerBlock: 18, group1Blocks: 4, group1DataLen: 31, group2Blocks: 0, group2DataLen: 0, alignmentCenters: [6, 22, 38] },
   { version: 8, size: 49, dataCodewords: 154, ecPerBlock: 22, group1Blocks: 2, group1DataLen: 38, group2Blocks: 2, group2DataLen: 39, alignmentCenters: [6, 24, 42] },
   { version: 9, size: 53, dataCodewords: 182, ecPerBlock: 22, group1Blocks: 3, group1DataLen: 36, group2Blocks: 2, group2DataLen: 37, alignmentCenters: [6, 26, 46] },
-  { version: 10, size: 57, dataCodewords: 216, ecPerBlock: 26, group1Blocks: 4, group1DataLen: 43, group2Blocks: 1, group2DataLen: 44, alignmentCenters: [6, 28, 50] }
+  { version: 10, size: 57, dataCodewords: 216, ecPerBlock: 26, group1Blocks: 4, group1DataLen: 43, group2Blocks: 1, group2DataLen: 44, alignmentCenters: [6, 28, 50] },
+  { version: 11, size: 61, dataCodewords: 254, ecPerBlock: 30, group1Blocks: 1, group1DataLen: 50, group2Blocks: 4, group2DataLen: 51, alignmentCenters: [6, 30, 54] },
+  { version: 12, size: 65, dataCodewords: 290, ecPerBlock: 22, group1Blocks: 6, group1DataLen: 36, group2Blocks: 2, group2DataLen: 37, alignmentCenters: [6, 32, 58] },
+  { version: 13, size: 69, dataCodewords: 334, ecPerBlock: 22, group1Blocks: 8, group1DataLen: 37, group2Blocks: 1, group2DataLen: 38, alignmentCenters: [6, 34, 62] },
+  { version: 14, size: 73, dataCodewords: 365, ecPerBlock: 24, group1Blocks: 4, group1DataLen: 40, group2Blocks: 5, group2DataLen: 41, alignmentCenters: [6, 26, 46, 66] },
+  { version: 15, size: 77, dataCodewords: 415, ecPerBlock: 24, group1Blocks: 5, group1DataLen: 41, group2Blocks: 5, group2DataLen: 42, alignmentCenters: [6, 26, 48, 70] }
 ]
 
 export interface QrMatrixResult {
@@ -85,15 +90,21 @@ function rsComputeRemainder(data: Uint8Array, ecLen: number): Uint8Array {
   return rem
 }
 
-function selectVersion(byteLen: number): QrVersionSpec {
+function selectVersion(byteLen: number, maxVersion = 10): QrVersionSpec {
+  const limit = Math.max(1, Math.min(15, Math.floor(maxVersion)))
+  let maxSpec = VERSION_SPECS_M[0]!
   for (const spec of VERSION_SPECS_M) {
+    if (spec.version > limit) break
+    maxSpec = spec
     const countBits = spec.version <= 9 ? 8 : 16
     const requiredBits = 4 + countBits + byteLen * 8
     if (requiredBits <= spec.dataCodewords * 8) {
       return spec
     }
   }
-  throw new Error(`QR 载荷过长（${byteLen} 字节），超出 Version 10 ECC-M 容量上限（213 字节）`)
+  const maxCountBits = maxSpec.version <= 9 ? 8 : 16
+  const maxBytes = Math.floor((maxSpec.dataCodewords * 8 - 4 - maxCountBits) / 8)
+  throw new Error(`QR 载荷过长（${byteLen} 字节），超出 Version ${maxSpec.version} ECC-M 容量上限（${maxBytes} 字节）`)
 }
 
 function encodeDataCodewords(bytes: Uint8Array, spec: QrVersionSpec): Uint8Array {
@@ -479,9 +490,9 @@ function evaluatePenalty(modules: boolean[][]): number {
   return penalty
 }
 
-export function encodeQrMatrix(text: string): QrMatrixResult {
+export function encodeQrMatrix(text: string, maxVersion = 10): QrMatrixResult {
   const bytes = new TextEncoder().encode(text)
-  const spec = selectVersion(bytes.length)
+  const spec = selectVersion(bytes.length, maxVersion)
   const dataCodewords = encodeDataCodewords(bytes, spec)
   const interleaved = interleaveBlocks(dataCodewords, spec)
 

@@ -1,0 +1,355 @@
+{
+  "$description": "WebSocket event.session frames covering all UnifiedEvent variants plus control frames",
+  "sessionEvents": [
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 1,
+        "timestamp": 1765978800000,
+        "event": {
+          "type": "session.meta",
+          "title": "Implement Android gateway handshake",
+          "tags": [
+            "android"
+          ],
+          "models": [
+            {
+              "id": "gemini-2.5-pro",
+              "label": "Gemini 2.5 Pro",
+              "isDefault": true
+            }
+          ],
+          "activeModel": "gemini-2.5-pro",
+          "commands": [
+            {
+              "name": "/plan",
+              "description": "Create implementation plan"
+            }
+          ],
+          "rateLimit": {
+            "limitId": "primary",
+            "planType": "pro",
+            "primary": {
+              "usedPercent": 18,
+              "windowDurationMins": 300,
+              "resetsAt": 1765982400000
+            }
+          },
+          "messagesRewound": false,
+          "snoozedUntil": null,
+          "pinnedSkill": null
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 2,
+        "timestamp": 1765978800100,
+        "event": {
+          "type": "turn.started",
+          "turnId": "turn-002"
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 3,
+        "timestamp": 1765978800200,
+        "event": {
+          "type": "turn.steered",
+          "messageId": "msg-steer-1",
+          "text": "Also cover v2 QR payloads.",
+          "turnId": "turn-002",
+          "createdAt": 1765978800200
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 4,
+        "timestamp": 1765978800300,
+        "event": {
+          "type": "text.delta",
+          "text": "Working on it..."
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 5,
+        "timestamp": 1765978800400,
+        "event": {
+          "type": "thinking.delta",
+          "text": "Checking pairing.ts contract"
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 6,
+        "timestamp": 1765978800500,
+        "event": {
+          "type": "steps.updated",
+          "explanation": "Updated progress after reading files",
+          "steps": [
+            {
+              "title": "Read contracts",
+              "status": "done"
+            },
+            {
+              "title": "Export fixtures",
+              "status": "in_progress"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 7,
+        "timestamp": 1765978800600,
+        "event": {
+          "type": "focus.updated",
+          "focus": "Exporting golden fixtures"
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 8,
+        "timestamp": 1765978800700,
+        "event": {
+          "type": "questions.updated",
+          "requestId": "qreq-001",
+          "questions": [
+            {
+              "id": "q-1",
+              "header": "Confirm",
+              "question": "Include v2 LAN TLS fixtures?",
+              "options": [
+                "Yes",
+                "No"
+              ],
+              "isMultiSelect": false,
+              "isSecret": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 9,
+        "timestamp": 1765978800800,
+        "event": {
+          "type": "tool.call",
+          "callId": "call-2",
+          "name": "run_command",
+          "argsPreview": "npm run test:run",
+          "status": "running",
+          "mutation": {
+            "kind": "paths",
+            "paths": [
+              "protocol/v1/manifest.json"
+            ]
+          },
+          "mayMutateFiles": true,
+          "autoReview": {
+            "decision": "escalated",
+            "reason": "Remote forced approval"
+          }
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 10,
+        "timestamp": 1765978800900,
+        "event": {
+          "type": "approval.request",
+          "requestId": "apr-001",
+          "kind": "command",
+          "summary": "Run unit test suite: npm run test:run",
+          "rawPayload": {
+            "command": "npm run test:run",
+            "cwd": "D:\\WorkSapce\\apps\\patchbay"
+          },
+          "escalationReason": "Remote client forced approval",
+          "diffPreviews": [
+            {
+              "path": "src/shared/gateway.ts",
+              "diff": "@@ -1,3 +1,3 @@\n-export type RemoteDeviceKind = ...\n+export type RemoteDeviceKind = ..."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 11,
+        "timestamp": 1765978801000,
+        "event": {
+          "type": "approval.resolved",
+          "requestId": "apr-001",
+          "decision": "allow",
+          "resolvedBy": "remote",
+          "deviceId": "dev-android-0001",
+          "resolvedAt": 1765978801000
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 12,
+        "timestamp": 1765978801100,
+        "event": {
+          "type": "usage.updated",
+          "usage": {
+            "engine": "agy",
+            "inputTokens": 1200,
+            "outputTokens": 340,
+            "cachedReadTokens": 800,
+            "cachedWriteTokens": 0,
+            "reasoningTokens": 150,
+            "totalTokens": 1690,
+            "contextUsed": 4200,
+            "contextWindow": 200000,
+            "turnId": "turn-001",
+            "completeness": "exact",
+            "scope": "turn"
+          }
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 13,
+        "timestamp": 1765978801200,
+        "event": {
+          "type": "warning",
+          "message": "Deprecated config key ignored by CLI."
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 14,
+        "timestamp": 1765978801300,
+        "event": {
+          "type": "turn.stalled",
+          "stalledSince": 1765978710000,
+          "silentMs": 91300,
+          "lastActivityLabel": "run_command",
+          "activeToolCount": 1
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 15,
+        "timestamp": 1765978801400,
+        "event": {
+          "type": "checkpoint.created",
+          "checkpointId": "ckpt-001",
+          "filePath": "checkpoints/ckpt-001.md",
+          "summaryMarkdown": "Compacted earlier turns.",
+          "triggerReason": "auto-threshold",
+          "createdAt": 1765978801400
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 16,
+        "timestamp": 1765978801500,
+        "event": {
+          "type": "turn.completed",
+          "turnId": "turn-002",
+          "usage": {
+            "engine": "agy",
+            "inputTokens": 1200,
+            "outputTokens": 340,
+            "cachedReadTokens": 800,
+            "cachedWriteTokens": 0,
+            "reasoningTokens": 150,
+            "totalTokens": 1690,
+            "contextUsed": 4200,
+            "contextWindow": 200000,
+            "turnId": "turn-001",
+            "completeness": "exact",
+            "scope": "turn"
+          },
+          "stopReason": "end_turn",
+          "model": "gemini-2.5-pro"
+        }
+      }
+    },
+    {
+      "type": "event.session",
+      "envelope": {
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "seq": 17,
+        "timestamp": 1765978801600,
+        "event": {
+          "type": "error",
+          "message": "Rate limit exceeded, please retry later.",
+          "fatal": false,
+          "recoverable": true,
+          "code": "rate-limit"
+        }
+      }
+    }
+  ],
+  "controlFrames": {
+    "sessionRevoked": {
+      "type": "session.revoked",
+      "reason": "设备已被主机吊销"
+    },
+    "projectRelocated": {
+      "type": "event.project_relocated",
+      "projectId": "proj-0001",
+      "previousRootPath": "D:\\Old\\patchbay",
+      "nextRootPath": "D:\\WorkSapce\\apps\\patchbay"
+    },
+    "ping": {
+      "type": "ping",
+      "ts": 1765978800000
+    },
+    "pong": {
+      "type": "pong",
+      "ts": 1765978800000,
+      "serverTs": 1765978800012
+    }
+  }
+}

@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import http from 'node:http'
+import https from 'node:https'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import WebSocket, { WebSocketServer } from 'ws'
@@ -20,6 +21,12 @@ import {
 import type { PatchbayCore } from '../services/PatchbayCore'
 import { formatDiagnosticError, type DiagnosticLogger } from '../utils/DiagnosticLogger'
 import type { DevicePairingService } from './DevicePairingService'
+import {
+  isAllowedLanBindHost,
+  isPrivateIpv4,
+  listPrivateLanInterfaces,
+  type LanTlsCertService
+} from './LanTlsCertService'
 import type { RemotePolicyGuard } from './RemotePolicyGuard'
 
 interface GatewayOptions {
@@ -27,6 +34,7 @@ interface GatewayOptions {
   pairing: DevicePairingService
   policyGuard: RemotePolicyGuard
   settings: SettingsStore
+  lanTlsCert?: LanTlsCertService
   hostEpochId: string
   version?: string
   staticDir?: string | null
@@ -38,6 +46,7 @@ interface GatewayOptions {
 interface Connection {
   ws: WebSocket
   remoteAddr: string | null
+  isLanTls?: boolean
   device?: PairedDeviceInfo
   timer?: NodeJS.Timeout
   authenticating?: boolean
@@ -102,6 +111,16 @@ function parseSwitchSessionEngineInput(raw: Record<string, unknown>): SwitchSess
 export class LocalGatewayServer {
   private server: http.Server | null = null
   private wsServer: WebSocketServer | null = null
+  private lanServer: https.Server | null = null
+  private lanWsServer: WebSocketServer | null = null
+  private lanBindHost: string | null = null
+  private lanUrls: string[] = []
+  private lanPinSha256: string | null = null
+  private lanCertExpiresAt: number | null = null
+  private lanCertSanMismatch = false
+  private lanLastError: string | null = null
+  private lanOpQueue: Promise<unknown> = Promise.resolve()
+  private lanOpSeq = 0
   private starting: Promise<RemoteGatewayStatus> | null = null
   private stopping: Promise<void> | null = null
   private removeRevocationListener?: () => void
@@ -120,26 +139,72 @@ export class LocalGatewayServer {
     return address && typeof address === 'object' ? address.port : null
   }
 
+  private get lanPort(): number | null {
+    const address = this.lanServer?.address()
+    return address && typeof address === 'object' ? address.port : null
+  }
+
   getStatus(): RemoteGatewayStatus {
     const { publicBaseUrl, maxActiveConnections } = this.config
     const port = this.port
-    return { running: port !== null, host: LOOPBACK, port, baseUrl: port ? 'http://127.0.0.1:' + port : null,
-      publicBaseUrl, maxActiveConnections, activeConnections: this.connections.size, hostEpochId: this.options.hostEpochId,
-      protocolVersion: 1, pairedDeviceCount: this.options.pairing.countActiveDevices(), startedAt: this.startedAt, lastError: this.lastError }
+    const lanPort = this.lanPort
+    const certInfo = lanPort === null ? (this.options.lanTlsCert?.getCertInfo() ?? null) : null
+    return {
+      running: port !== null,
+      host: LOOPBACK,
+      port,
+      baseUrl: port ? 'http://127.0.0.1:' + port : null,
+      publicBaseUrl,
+      maxActiveConnections,
+      activeConnections: this.connections.size,
+      hostEpochId: this.options.hostEpochId,
+      protocolVersion: 1,
+      pairedDeviceCount: this.options.pairing.countActiveDevices(),
+      startedAt: this.startedAt,
+      lastError: this.lastError,
+      lanTls: {
+        running: lanPort !== null,
+        port: lanPort,
+        bindHost: lanPort !== null ? this.lanBindHost : null,
+        urls: lanPort !== null ? [...this.lanUrls] : [],
+        tlsPinSha256: lanPort !== null ? this.lanPinSha256 : (certInfo?.tlsPinSha256 ?? null),
+        certExpiresAt: lanPort !== null ? this.lanCertExpiresAt : (certInfo?.expiresAt ?? null),
+        certSanMismatch: lanPort !== null ? this.lanCertSanMismatch : false,
+        keyProtection: this.options.lanTlsCert?.keyProtection ?? 'file-only',
+        lastError: this.lanLastError
+      }
+    }
   }
 
   activeConnectionCounts(): Map<string, number> {
     return new Map(Array.from(this.devices, ([id, conns]) => [id, conns.size]))
   }
 
-  async start(override: { host?: string; port?: number } = {}): Promise<RemoteGatewayStatus> {
+  private runLanExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.lanOpQueue.then(fn, fn)
+    this.lanOpQueue = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
+
+  async start(
+    override: { host?: string; port?: number; lanPort?: number; lanBindHost?: string; onlyIfRunning?: boolean } = {}
+  ): Promise<RemoteGatewayStatus> {
     const cfg = this.config
     if (cfg.host !== LOOPBACK || (override.host !== undefined && override.host !== LOOPBACK)) {
       throw new Error('Gateway must bind strictly to 127.0.0.1, refused: ' + (override.host ?? cfg.host))
     }
     if (this.stopping) await this.stopping
     if (this.starting) return this.starting
-    if (this.server?.listening) return this.getStatus()
+    if (override.onlyIfRunning && !this.server?.listening) {
+      return this.getStatus()
+    }
+    if (this.server?.listening) {
+      await this.syncLanTlsWithConfig(override)
+      return this.getStatus()
+    }
     const server = http.createServer((req, res) => {
       void this.handleHttp(req, res).catch((err) => {
         this.options.diagnostics?.debugThrottled(
@@ -197,7 +262,8 @@ export class LocalGatewayServer {
         this.lastError = null
         resolve()
       })
-    }).then(() => {
+    }).then(async () => {
+      await this.syncLanTlsWithConfig(override)
       const nextStatus = this.getStatus()
       this.notifyStatusChanged(nextStatus)
       return nextStatus
@@ -213,11 +279,221 @@ export class LocalGatewayServer {
     }
   }
 
-  private requestError(req: http.IncomingMessage): number {
+  syncLanTlsWithConfig(override: { lanPort?: number; lanBindHost?: string } = {}): Promise<void> {
+    return this.runLanExclusive(async () => {
+      const seq = ++this.lanOpSeq
+      if (!this.server?.listening) {
+        this.stopLanTlsSync()
+        return
+      }
+      const lanCfg = this.config.lanTls
+      const enabled = lanCfg?.enabled === true
+      if (!enabled) {
+        const wasRunning = this.lanServer !== null
+        if (wasRunning) this.options.pairing.clearPendingPairingTicket()
+        await this.stopLanTls()
+        if (this.lanOpSeq !== seq) return
+        this.lanLastError = null
+        if (wasRunning) this.notifyStatusChanged(this.getStatus())
+        return
+      }
+      const desiredHost = (override.lanBindHost ?? lanCfg?.bindHost ?? '').trim()
+      const desiredPort = override.lanPort ?? lanCfg?.port ?? 39282
+      if (
+        this.lanServer?.listening &&
+        this.lanBindHost === desiredHost &&
+        (desiredPort !== 0 ? this.lanPort === desiredPort : override.lanPort === undefined)
+      ) {
+        return
+      }
+      if (this.lanServer !== null) {
+        this.options.pairing.clearPendingPairingTicket()
+      }
+      await this.stopLanTls()
+      if (!this.server?.listening || this.lanOpSeq !== seq) return
+      await this.startLanTls(desiredHost, desiredPort, seq)
+      if (this.lanOpSeq === seq) {
+        this.notifyStatusChanged(this.getStatus())
+      }
+    })
+  }
+
+  rotateLanTlsCert(): Promise<RemoteGatewayStatus> {
+    return this.runLanExclusive(async () => {
+      if (!this.options.lanTlsCert) {
+        throw new Error('LAN TLS 证书服务未初始化')
+      }
+      const seq = ++this.lanOpSeq
+      const interfaces = listPrivateLanInterfaces()
+      const cfgHost = (this.config.lanTls?.bindHost ?? '').trim()
+      const activeHost = (this.lanBindHost ?? cfgHost).trim()
+      const sanIps =
+        activeHost && isPrivateIpv4(activeHost)
+          ? [activeHost]
+          : interfaces.map((iface) => iface.address)
+      this.options.lanTlsCert.rotate(sanIps)
+      this.options.pairing.clearPendingPairingTicket()
+      if (this.server?.listening && (this.lanServer?.listening || this.config.lanTls?.enabled === true)) {
+        const currentPort = this.lanPort ?? this.config.lanTls?.port ?? 39282
+        await this.stopLanTls()
+        if (this.server?.listening && this.lanOpSeq === seq) {
+          await this.startLanTls(activeHost, currentPort, seq)
+        }
+      }
+      const nextStatus = this.getStatus()
+      if (this.lanOpSeq === seq) {
+        this.notifyStatusChanged(nextStatus)
+      }
+      return nextStatus
+    })
+  }
+
+  private async startLanTls(bindHost: string, lanPort: number, seq: number): Promise<void> {
+    if (!this.server?.listening || this.lanOpSeq !== seq) return
+    if (!this.options.lanTlsCert) {
+      this.lanLastError = 'LAN TLS 证书服务未初始化'
+      return
+    }
+    if (!bindHost) {
+      this.lanLastError = '未选择局域网绑定网卡地址，请在设置中选择一个私网 IPv4 网卡'
+      return
+    }
+    if (!isAllowedLanBindHost(bindHost)) {
+      this.lanLastError = `局域网绑定地址无效或非本机私网 IPv4（禁止 0.0.0.0）：${bindHost}`
+      return
+    }
+    if (this.port !== null && lanPort === this.port) {
+      this.lanLastError = `局域网 TLS 端口（${lanPort}）不可与主回环网关端口（${this.port}）相同`
+      return
+    }
+    const sanIps = [bindHost]
+    let bundle
+    try {
+      bundle = this.options.lanTlsCert.ensureCert(sanIps)
+    } catch (err) {
+      this.lanLastError = err instanceof Error ? err.message : 'LAN TLS 证书初始化失败'
+      return
+    }
+    if (!this.server?.listening || this.lanOpSeq !== seq) return
+    const lanServer = https.createServer(
+      { key: bundle.keyPem, cert: bundle.certPem, minVersion: 'TLSv1.2', handshakeTimeout: 10_000 },
+      (req, res) => {
+        void this.handleHttp(req, res, true).catch((err) => {
+          this.options.diagnostics?.debugThrottled(
+            'gateway.lan-https.error',
+            formatDiagnosticError(err),
+            'gateway.lan-https.error'
+          )
+          if (!res.headersSent) json(res, 500, { error: 'Gateway request failed' })
+          else res.destroy()
+        })
+      }
+    )
+    lanServer.headersTimeout = 10_000
+    lanServer.requestTimeout = 30_000
+    lanServer.keepAliveTimeout = 5_000
+    const lanWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 })
+    this.lanServer = lanServer
+    this.lanWsServer = lanWss
+    this.lanBindHost = bindHost
+    this.lanPinSha256 = bundle.tlsPinSha256
+    this.lanCertExpiresAt = bundle.expiresAt
+
+    lanServer.on('upgrade', (req, socket, head) => {
+      let status = 0
+      try {
+        status = this.requestError(req, true) || (req.url?.split('?')[0] !== '/ws' ? 404 : 0)
+      } catch (err) {
+        this.options.diagnostics?.debugThrottled(
+          'gateway.lan-upgrade.error',
+          formatDiagnosticError(err),
+          'gateway.lan-upgrade.error'
+        )
+        status = 400
+      }
+      if (status || this.lanServer !== lanServer) {
+        const code = status || 503
+        socket.end('HTTP/1.1 ' + code + ' ' + http.STATUS_CODES[code] + '\r\nConnection: close\r\n\r\n')
+        return
+      }
+      lanWss.handleUpgrade(req, socket, head, (ws) =>
+        this.connected(ws, req.socket.remoteAddress ?? null, true)
+      )
+    })
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        lanServer.once('error', reject)
+        lanServer.listen(lanPort, bindHost, () => {
+          lanServer.removeListener('error', reject)
+          const addr = lanServer.address()
+          const actualPort = addr && typeof addr === 'object' ? addr.port : null
+          if (!this.server?.listening || this.lanServer !== lanServer || this.lanOpSeq !== seq || actualPort === null) {
+            lanWss.close()
+            lanServer.close()
+            reject(new Error('LAN TLS 监听启动已取消'))
+            return
+          }
+          const hosts = [bindHost]
+          const certSanSet = new Set(bundle.sanIps)
+          this.lanUrls = hosts.map((host) => `https://${host}:${actualPort}`)
+          this.lanCertSanMismatch = hosts.some((host) => !certSanSet.has(host))
+          this.lanLastError = null
+          resolve()
+        })
+      })
+    } catch (err) {
+      if (this.lanServer === lanServer && this.lanOpSeq === seq && this.server?.listening) {
+        this.lanLastError = err instanceof Error ? err.message : 'LAN TLS 监听启动失败'
+        this.stopLanTlsSync()
+      } else {
+        if (this.lanServer === lanServer) {
+          this.stopLanTlsSync()
+        } else {
+          lanWss.close()
+          if (lanServer.listening) lanServer.close()
+        }
+      }
+    }
+  }
+
+  private async stopLanTls(): Promise<void> {
+    const lanServer = this.lanServer
+    const closed = lanServer?.listening
+      ? new Promise<void>((done) => lanServer.once('close', done))
+      : undefined
+    this.stopLanTlsSync()
+    if (closed) await closed
+  }
+
+  private stopLanTlsSync(): void {
+    for (const conn of [...this.connections.values()]) {
+      if (conn.isLanTls) {
+        this.release(conn)
+        conn.ws.terminate()
+      }
+    }
+    for (const ws of this.lanWsServer?.clients ?? []) ws.terminate()
+    this.lanWsServer?.close()
+    this.lanWsServer = null
+    const lanServer = this.lanServer
+    this.lanServer = null
+    this.lanBindHost = null
+    this.lanUrls = []
+    this.lanPinSha256 = null
+    this.lanCertExpiresAt = null
+    this.lanCertSanMismatch = false
+    if (lanServer?.listening) lanServer.close()
+    lanServer?.closeAllConnections()
+  }
+
+  private requestError(req: http.IncomingMessage, isLanTls = false): number {
     const raw = req.url ?? ''
     if (!raw.startsWith('/') || raw.startsWith('//')) return 400
     const origin = req.headers.origin
     if (origin !== undefined) {
+      // LAN TLS does not serve a browser PWA; reject all browser Origin headers outright.
+      if (isLanTls) return 403
       const { publicBaseUrl } = this.config
       let allowedOrigin: string | null = null
       if (publicBaseUrl) {
@@ -227,7 +503,9 @@ export class LocalGatewayServer {
           allowedOrigin = null
         }
       }
-      if (origin !== 'http://127.0.0.1:' + this.port && (!allowedOrigin || origin !== allowedOrigin)) return 403
+      const isAllowedLoopback = origin === 'http://127.0.0.1:' + this.port
+      const isAllowedPublic = Boolean(allowedOrigin && origin === allowedOrigin)
+      if (!isAllowedLoopback && !isAllowedPublic) return 403
     }
     const separator = raw.indexOf('?')
     if (separator === -1) return 0
@@ -239,8 +517,8 @@ export class LocalGatewayServer {
     return 0
   }
 
-  private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const status = this.requestError(req)
+  private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse, isLanTls = false): Promise<void> {
+    const status = this.requestError(req, isLanTls)
     if (status) return json(res, status, { error: http.STATUS_CODES[status] })
     if (req.headers.origin) {
       res.setHeader('Vary', 'Origin')
@@ -286,9 +564,11 @@ export class LocalGatewayServer {
       if (!object(input)) return fail(400)
       const result = this.options.pairing.exchangePairingCode({
         code: input.code as string, deviceName: input.deviceName as string,
-        deviceKind: input.deviceKind as PairedDeviceInfo['deviceKind'] | undefined, remoteAddr
+        deviceKind: input.deviceKind as PairedDeviceInfo['deviceKind'] | undefined,
+        remoteAddr,
+        source: isLanTls ? 'lan' : 'loopback'
       })
-      if (!result.ok) return fail(result.rateLimited ? 429 : 401)
+      if (!result.ok) return fail(result.rateLimited ? 429 : result.forbidden ? 403 : 401)
       const { deviceId, deviceName, deviceKind, token } = result
       try {
         this.options.policyGuard.writeAudit({ event: 'pair.success', deviceId, deviceKind, remoteAddr, allowed: true })
@@ -303,6 +583,9 @@ export class LocalGatewayServer {
       })
       return json(res, 200, { deviceId, token, hostEpochId: this.options.hostEpochId,
         policy: this.options.policyGuard.effectivePolicy(this.config, deviceKind) })
+    }
+    if (isLanTls) {
+      return json(res, 404, { error: 'Not Found' })
     }
     const root = this.options.staticDir
     if (!root || route.startsWith('/api/') || route === '/ws' || !['HEAD', 'GET'].includes(req.method!)) {
@@ -344,17 +627,27 @@ export class LocalGatewayServer {
     else await pipeline(fs.createReadStream(file), res)
   }
 
-  private connected(ws: WebSocket, remoteAddr: string | null): void {
-    const conn: Connection = { ws, remoteAddr }
+  private connected(ws: WebSocket, remoteAddr: string | null, isLanTls = false): void {
+    const conn: Connection = { ws, remoteAddr, isLanTls }
     ws.on('error', () => ws.terminate())
     ws.once('close', () => this.release(conn))
     const maxActive = this.config.maxActiveConnections
-    const pendingLimit = maxActive <= 1 ? maxActive : Math.max(1, Math.floor(maxActive / 2))
+    const globalPendingLimit = maxActive <= 1 ? maxActive : Math.max(1, Math.floor(maxActive / 2))
+    const perSourcePendingLimit =
+      globalPendingLimit <= 1 ? globalPendingLimit : Math.max(1, Math.floor(globalPendingLimit / 2))
     let pendingCount = 0
+    let sourcePendingCount = 0
     for (const active of this.connections.values()) {
-      if (!active.device) pendingCount += 1
+      if (!active.device) {
+        pendingCount += 1
+        if (Boolean(active.isLanTls) === isLanTls) sourcePendingCount += 1
+      }
     }
-    if (this.connections.size >= maxActive || pendingCount >= pendingLimit) {
+    if (
+      this.connections.size >= maxActive ||
+      pendingCount >= globalPendingLimit ||
+      sourcePendingCount >= perSourcePendingLimit
+    ) {
       return this.authError(conn, 'CONNECTION_LIMIT', 4008)
     }
     this.connections.set(ws, conn)
@@ -659,21 +952,37 @@ export class LocalGatewayServer {
 
   stop(): Promise<void> {
     if (this.stopping) return this.stopping
+    this.lanOpSeq += 1
     const server = this.server
-    if (!server) return Promise.resolve()
+    const lanServer = this.lanServer
+    const pendingLan = this.lanOpQueue
+    if (!server && !lanServer) {
+      return Promise.allSettled([pendingLan]).then(() => {
+        this.stopLanTlsSync()
+      })
+    }
     const pending = this.starting
-    const closed = server.listening ? new Promise<void>(done => server.once('close', done)) : undefined
+    const closed = server?.listening ? new Promise<void>(done => server.once('close', done)) : undefined
+    const lanClosed = lanServer?.listening ? new Promise<void>(done => lanServer.once('close', done)) : undefined
     this.forceStopSync()
-    this.stopping = Promise.allSettled([closed, pending]).then(() => { this.stopping = null })
+    this.stopping = Promise.allSettled([closed, lanClosed, pending, pendingLan]).then(() => {
+      this.stopLanTlsSync()
+      this.lanLastError = null
+      this.stopping = null
+    })
     return this.stopping
   }
 
   forceStopSync(): void {
-    const wasRunning = this.port !== null || this.startedAt !== null
+    const wasRunning = this.port !== null || this.startedAt !== null || this.lanPort !== null
+    this.lanOpSeq += 1
+    this.options.pairing.clearPendingPairingTicket()
     this.removeRevocationListener?.()
     this.removeRevocationListener = undefined
     this.removeProjectRelocatedListener?.()
     this.removeProjectRelocatedListener = undefined
+    this.stopLanTlsSync()
+    this.lanLastError = null
     for (const conn of this.connections.values()) { this.release(conn); conn.ws.terminate() }
     for (const ws of this.wsServer?.clients ?? []) ws.terminate()
     this.wsServer?.close()

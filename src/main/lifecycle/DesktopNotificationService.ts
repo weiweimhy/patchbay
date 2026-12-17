@@ -4,7 +4,7 @@ import {
   sanitizeDesktopGuardSettings
 } from '@core/config/SettingsStore'
 import type { EventEnvelope } from '@shared/events'
-import type { RemoteDeviceSecurityEvent } from '@shared/gateway'
+import type { RemoteDeviceKind, RemoteDeviceSecurityEvent } from '@shared/gateway'
 import type { DesktopNotificationKind } from '@shared/ipc'
 import type { DesktopNotificationSettings, PatchbaySettings } from '@shared/types'
 
@@ -54,6 +54,11 @@ const MAX_BODY_CHARS = 140
 const MAX_SEEN_APPROVAL_IDS = 512
 const MAX_SEEN_SECURITY_IDS = 512
 const ABORTED_STOP_REASONS = new Set(['aborted', 'cancelled', 'canceled', 'interrupted', 'force-stopped'])
+const REMOTE_DEVICE_KIND_LABELS: Record<RemoteDeviceKind, string> = {
+  'mobile-pwa': '手机 PWA',
+  'mobile-android': 'Android 客户端',
+  'remote-desktop': '副机桌面端'
+}
 
 function truncateBody(raw: string): string {
   const compact = raw.replace(/\s+/g, ' ').trim()
@@ -254,7 +259,7 @@ export class DesktopNotificationService {
     }
 
     const safeName = sanitizeSecurityLabel(event.deviceName, '未命名设备')
-    const kindLabel = event.deviceKind === 'mobile-pwa' ? '手机 PWA' : '副机桌面端'
+    const kindLabel = REMOTE_DEVICE_KIND_LABELS[event.deviceKind]
     const sourceLabel = sanitizeSecurityLabel(event.remoteAddr ?? '', '未知来源')
     const title =
       event.kind === 'device.paired'

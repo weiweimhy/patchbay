@@ -104,7 +104,9 @@ async function pairDevice(
   deviceName = 'iPhone 16 Pro',
   deviceKind: RemoteDeviceKind = 'mobile-pwa'
 ): Promise<PairExchangeResponse> {
-  const ticket = core.createPairingCode()
+  const ticket = core.createPairingCode(
+    deviceKind === 'remote-desktop' ? { allowedKind: 'remote-desktop' } : undefined
+  )
   const res = await httpRequest(port, '/api/pair/exchange', {
     body: { code: ticket.code, deviceName, deviceKind }
   })

@@ -47,7 +47,7 @@ const hostOnly = new Set([
   'readExternalFile', 'openLocalPath',
   'runDoctorDiagnostics',
   'getGatewayStatus', 'startGateway', 'stopGateway', 'createPairingCode', 'listPairedDevices',
-  'revokePairedDevice', 'probeTunnels', 'listRemoteAuditLogs', 'listSessionApprovalRules',
+  'revokePairedDevice', 'probeTunnels', 'configureTailscaleServe', 'removeTailscaleServe', 'listLanInterfaces', 'rotateLanTlsCert', 'listRemoteAuditLogs', 'listSessionApprovalRules',
   'getBackupStatus', 'listBackups', 'createBackupNow', 'exportBackupArchive', 'restoreBackupArchive',
   'scanCliHistory', 'importCliHistory', 'scanLocalGlobalUsage', 'openDetachedWindow', 'focusPrimaryWindow',
   'dispatchDiffReviewAction'
@@ -135,7 +135,7 @@ function isRemoteAuditEventType(value: unknown): value is RemoteAuditEventType {
 }
 
 function isRemoteDeviceKind(value: unknown): value is RemoteDeviceKind {
-  return value === 'mobile-pwa' || value === 'remote-desktop'
+  return value === 'mobile-pwa' || value === 'mobile-android' || value === 'remote-desktop'
 }
 
 function isRemotePermissionLevel(value: unknown): value is RemotePermissionLevel {

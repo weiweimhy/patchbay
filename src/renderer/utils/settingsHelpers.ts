@@ -1,6 +1,7 @@
 import type { EngineId, UnifiedMode } from '@shared/events'
 import { sortKeysDeep } from '@shared/runtimeGuards'
 import type { RemoteAuditEntry, RemoteGatewayConfig } from '@shared/gateway'
+import { validateGatewayPublicBaseUrl } from '@shared/gatewayUrl'
 import {
   areShortcutSettingsEqual,
   DEFAULT_SHORTCUT_SETTINGS,
@@ -107,6 +108,9 @@ export interface GatewayDraftSnapshot {
   allowIde: boolean
   keepAwakeWhileRunning?: boolean
   notifyOnNewDevice?: boolean
+  lanTlsEnabled?: boolean
+  lanTlsPortInput?: string
+  lanTlsBindHost?: string
 }
 
 export interface ContextOverrideRow {
@@ -748,39 +752,7 @@ export function validateGatewayPublicUrlInput(raw: string): {
   normalized: string | null
   error: string | null
 } {
-  const trimmed = raw.trim()
-  if (!trimmed) {
-    return { valid: true, normalized: null, error: null }
-  }
-  let parsed: URL
-  try {
-    parsed = new URL(trimmed)
-  } catch {
-    return {
-      valid: false,
-      normalized: null,
-      error: '隧道入口地址格式无效，请输入完整的 https:// 或 http:// URL。'
-    }
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return {
-      valid: false,
-      normalized: null,
-      error: '隧道入口地址仅支持 https:// 或 http:// 协议。'
-    }
-  }
-  if (parsed.username || parsed.password) {
-    return {
-      valid: false,
-      normalized: null,
-      error: '隧道入口地址不允许携带内嵌账号密码凭据。'
-    }
-  }
-  return {
-    valid: true,
-    normalized: parsed.href.replace(/\/+$/, ''),
-    error: null
-  }
+  return validateGatewayPublicBaseUrl(raw)
 }
 
 export type AuditLogFilter = 'all' | 'allow' | 'deny'
@@ -815,6 +787,24 @@ export function isGatewayDraftDirty(
   if (
     draft.notifyOnNewDevice !== undefined &&
     draft.notifyOnNewDevice !== (baseline.notifyOnNewDevice !== false)
+  ) {
+    return true
+  }
+  if (
+    draft.lanTlsEnabled !== undefined &&
+    draft.lanTlsEnabled !== (baseline.lanTls?.enabled === true)
+  ) {
+    return true
+  }
+  if (
+    draft.lanTlsPortInput !== undefined &&
+    draft.lanTlsPortInput.trim() !== String(baseline.lanTls?.port ?? 39282)
+  ) {
+    return true
+  }
+  if (
+    draft.lanTlsBindHost !== undefined &&
+    draft.lanTlsBindHost.trim() !== (baseline.lanTls?.bindHost ?? '').trim()
   ) {
     return true
   }

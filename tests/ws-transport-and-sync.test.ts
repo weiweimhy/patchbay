@@ -77,7 +77,7 @@ afterEach(async () => {
 // hold RPC replies, so races have a deterministic wire-level synchronization point.
 function link(core: PatchbayCore, options: HeartbeatOptions & { tokenOverride?: string } = {}) {
   const { tokenOverride, ...wsOptions } = options
-  const ticket = core.createPairingCode()
+  const ticket = core.createPairingCode({ allowedKind: 'remote-desktop' })
   const device = core.pairing.exchangePairingCode({ code: ticket.code, deviceName: 'Desktop', deviceKind: 'remote-desktop' })
   if (!device.ok) throw new Error('Test pairing failed')
   const wire = {

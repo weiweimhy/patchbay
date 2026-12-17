@@ -107,7 +107,12 @@ export function sanitizeSettingsForBackupArchive(settings: PatchbaySettings): Pa
       allowRemoteDiscard: gw.allowRemoteDiscard === true,
       forceApprovalForRemote: gw.forceApprovalForRemote !== false,
       allowRemoteTerminal: gw.allowRemoteTerminal === true,
-      allowRemoteExternalIde: gw.allowRemoteExternalIde === true
+      allowRemoteExternalIde: gw.allowRemoteExternalIde === true,
+      lanTls: {
+        enabled: false,
+        port: DEFAULT_REMOTE_GATEWAY.lanTls?.port ?? 39282,
+        bindHost: ''
+      }
     }
   }
 }
