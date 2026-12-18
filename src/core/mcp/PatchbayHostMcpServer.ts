@@ -171,7 +171,7 @@ function sanitizeTags(raw: unknown): string[] | undefined {
   return result
 }
 
-function resolveTierAliasModel(
+export function resolveTierAliasModel(
   rawModel: string | null | undefined,
   engine: EngineId,
   cachedModels: readonly ModelOption[]
@@ -196,18 +196,21 @@ function resolveTierAliasModel(
   if (lower === 'flash_lite') {
     return (
       matchBy((m) => /flash[-_\s]?lite|\blite\b/i.test(`${m.id} ${m.label}`)) ??
-      matchBy((m) => /hydrogen|flash/i.test(`${m.id} ${m.label}`))
+      matchBy((m) => /hydrogen/i.test(`${m.id} ${m.label}`)) ??
+      matchBy((m) => /helium|flash/i.test(`${m.id} ${m.label}`))
     )
   }
   if (lower === 'flash') {
     return (
-      matchBy((m) => /hydrogen.*high|flash(?!.*lite)/i.test(`${m.id} ${m.label}`)) ??
+      matchBy((m) => /helium.*\bhigh\b/i.test(`${m.id} ${m.label}`)) ??
+      matchBy((m) => /helium/i.test(`${m.id} ${m.label}`)) ??
+      matchBy((m) => /hydrogen.*\bhigh\b|flash(?!.*lite)/i.test(`${m.id} ${m.label}`)) ??
       matchBy((m) => /hydrogen|flash/i.test(`${m.id} ${m.label}`))
     )
   }
   // 'pro'
   return (
-    matchBy((m) => /neon.*high|\bpro\b/i.test(`${m.id} ${m.label}`)) ??
+    matchBy((m) => /neon.*\bhigh\b|\bpro\b/i.test(`${m.id} ${m.label}`)) ??
     matchBy((m) => /neon|\bpro\b/i.test(`${m.id} ${m.label}`))
   )
 }

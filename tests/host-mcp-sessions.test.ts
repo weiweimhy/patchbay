@@ -19,6 +19,7 @@ import { classifyAgyToolCall, classifyCodexItem } from '@core/diff/toolMutationC
 import {
   PATCHBAY_HOST_MCP_SERVER_NAME,
   PATCHBAY_HOST_MCP_TOKEN_ENV_VAR,
+  resolveTierAliasModel,
   type HostMcpEndpoint
 } from '@core/mcp/PatchbayHostMcpServer'
 import { PatchbayCore } from '@core/services/PatchbayCore'
@@ -353,6 +354,37 @@ describe('PatchbayHostMcpServer protocol, security & session tools', () => {
     expect(projects.isError).toBe(false)
     expect(projects.payload.currentProjectId).toBe(project.id)
     expect((projects.payload.projects as Array<{ id: string }>)[0]?.id).toBe(project.id)
+  })
+
+  it('resolves agy tier aliases with Helium preferred for flash and without matching xhigh as high', () => {
+    const models = [
+      { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
+      { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+      { id: 'gemini-helium-xhigh', label: 'Gemini Helium (XHigh)' },
+      { id: 'gemini-helium-high', label: 'Gemini Helium (High)' },
+      { id: 'gemini-helium-medium', label: 'Gemini Helium (Medium)' },
+      { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+      { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' }
+    ]
+
+    expect(resolveTierAliasModel('flash', 'agy', models)).toBe('gemini-helium-high')
+    expect(resolveTierAliasModel('flash_lite', 'agy', models)).toBe('gemini-4-hydrogen-high')
+    expect(resolveTierAliasModel('pro', 'agy', models)).toBe('gemini-4-neon-high')
+    expect(resolveTierAliasModel('gemini-helium-medium', 'agy', models)).toBe(
+      'gemini-helium-medium'
+    )
+
+    const withoutHelium = [
+      { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
+      { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' }
+    ]
+    expect(resolveTierAliasModel('flash', 'agy', withoutHelium)).toBe('gemini-4-hydrogen-high')
+
+    const onlyHelium = models.filter((m) => m.id.includes('helium'))
+    expect(resolveTierAliasModel('flash_lite', 'agy', onlyHelium)).toBe('gemini-helium-xhigh')
+
+    expect(resolveTierAliasModel('flash', 'agy', [])).toBeUndefined()
+    expect(resolveTierAliasModel('flash', 'codex', models)).toBe('flash')
   })
 })
 
