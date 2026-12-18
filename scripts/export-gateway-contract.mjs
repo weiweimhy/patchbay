@@ -13,12 +13,22 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const GENERATOR_VERSION = '1.1.0'
+const GENERATOR_VERSION = '1.2.0'
+
+const cliArgs = process.argv.slice(2)
+const checkOnly = cliArgs.includes('--check')
+const unknownArgs = cliArgs.filter((arg) => arg !== '--check')
+if (unknownArgs.length > 0) {
+  console.error(`Unknown argument(s): ${unknownArgs.join(', ')}. Usage: node scripts/export-gateway-contract.mjs [--check]`)
+  process.exit(1)
+}
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 const repoRoot = path.resolve(__dirname, '..')
-const outDir = path.join(repoRoot, 'protocol', 'v1')
+const outDir = process.env.PATCHBAY_CONTRACT_OUT_DIR
+  ? path.resolve(process.env.PATCHBAY_CONTRACT_OUT_DIR)
+  : path.join(repoRoot, 'protocol', 'v1')
 const fixturesDir = path.join(outDir, 'fixtures')
 
 const SOURCE_FILES = [
@@ -37,6 +47,12 @@ const SAMPLE_TOKEN = 'pb_dev_0123456789abcdef0123456789abcdef0123456789a'
 const SAMPLE_PIN = 'sha256/0123456789abcdef0123456789abcdef0123456789a='
 const SAMPLE_PROJECT_ID = 'proj-0001'
 const SAMPLE_SESSION_ID = '11111111-2222-4333-8444-555555555555'
+
+const sampleGatewayBaseline = "export type RemoteDeviceKind = 'mobile-pwa' | 'remote-desktop'\n"
+const sampleGatewayDisk = "export type RemoteDeviceKind = 'mobile-pwa' | 'mobile-android' | 'remote-desktop'\n"
+
+const sampleGatewayBaselineBytes = Buffer.byteLength(sampleGatewayBaseline, 'utf8')
+const sampleGatewayDiskBytes = Buffer.byteLength(sampleGatewayDisk, 'utf8')
 
 const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
 
@@ -185,7 +201,7 @@ const fixtures = {
       { status: 401, reason: 'invalid/expired code, empty name, or unknown deviceKind', response: { error: 'Unauthorized' } },
       { status: 403, reason: 'deviceKind exceeds ticket allowedKind (e.g. mobile ticket used for remote-desktop)', response: { error: 'Forbidden' } },
       { status: 413, reason: 'body exceeds 64 KiB', response: { error: 'Payload Too Large' } },
-      { status: 429, reason: 'pairing rate-limited (5 failed attempts / 60s)', response: { error: 'Too Many Requests' } }
+      { status: 429, reason: 'pairing rate-limited (5 failed attempts / 60s)', headers: { 'Retry-After': '60' }, response: { error: 'Too Many Requests' } }
     ]
   },
 
@@ -466,10 +482,12 @@ const fixtures = {
             relPath: 'src/shared/gateway.ts',
             baselineSource: 'session',
             baselineState: 'snapshot',
-            baselineContent: "export type RemoteDeviceKind = 'mobile-pwa' | 'remote-desktop'\n",
-            diskContent: "export type RemoteDeviceKind = 'mobile-pwa' | 'mobile-android' | 'remote-desktop'\n",
+            baselineContent: sampleGatewayBaseline,
+            diskContent: sampleGatewayDisk,
             baselineExists: true,
             diskExists: true,
+            baselineBytes: sampleGatewayBaselineBytes,
+            diskBytes: sampleGatewayDiskBytes,
             isBinary: false,
             canMutate: true,
             canRevert: true,
@@ -515,6 +533,134 @@ const fixtures = {
           args: [SAMPLE_SESSION_ID, 'approve-edits']
         },
         response: { type: 'rpc.res', id: 'rpc-12', ok: true, data: sampleSession }
+      },
+      {
+        method: 'getVcsStatus',
+        request: {
+          type: 'rpc.req',
+          id: 'rpc-13',
+          method: 'getVcsStatus',
+          args: [SAMPLE_PROJECT_ID]
+        },
+        response: {
+          type: 'rpc.res',
+          id: 'rpc-13',
+          ok: true,
+          data: [
+            {
+              relPath: 'src/shared/gateway.ts',
+              status: 'modified',
+              staged: false
+            },
+            {
+              relPath: 'src/core/gateway/LanTlsCertService.ts',
+              status: 'untracked'
+            },
+            {
+              relPath: 'src/shared/gatewayUrl.ts',
+              status: 'renamed',
+              staged: true,
+              origPath: 'src/shared/url.ts'
+            }
+          ]
+        }
+      },
+      {
+        method: 'acceptDiffHunk',
+        request: {
+          type: 'rpc.req',
+          id: 'rpc-14',
+          method: 'acceptDiffHunk',
+          args: [
+            SAMPLE_SESSION_ID,
+            'src/shared/gateway.ts',
+            0,
+            {
+              expectedProjectId: SAMPLE_PROJECT_ID,
+              expectedDiskSha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              expectedBaselineSha256: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+              expectedHunkId: 'hunk-0'
+            }
+          ]
+        },
+        response: {
+          type: 'rpc.res',
+          id: 'rpc-14',
+          ok: true,
+          data: {
+            view: {
+              relPath: 'src/shared/gateway.ts',
+              baselineSource: 'session',
+              baselineState: 'snapshot',
+              baselineContent: sampleGatewayDisk,
+              diskContent: sampleGatewayDisk,
+              baselineExists: true,
+              diskExists: true,
+              baselineBytes: sampleGatewayDiskBytes,
+              diskBytes: sampleGatewayDiskBytes,
+              isBinary: false,
+              canMutate: true,
+              canRevert: true,
+              diskSha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              baselineSha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              lineEnding: 'LF',
+              encoding: 'utf-8',
+              hunks: [],
+              externalConflict: false,
+              canUndo: true,
+              latestUndoId: 'undo-0001',
+              diskMtimeMs: REF_NOW - 10_000
+            },
+            undoId: 'undo-0001'
+          }
+        }
+      },
+      {
+        method: 'acceptAllDiff',
+        request: {
+          type: 'rpc.req',
+          id: 'rpc-15',
+          method: 'acceptAllDiff',
+          args: [
+            SAMPLE_SESSION_ID,
+            'src/shared/gateway.ts',
+            {
+              expectedProjectId: SAMPLE_PROJECT_ID,
+              expectedDiskSha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+            }
+          ]
+        },
+        response: {
+          type: 'rpc.res',
+          id: 'rpc-15',
+          ok: true,
+          data: {
+            view: {
+              relPath: 'src/shared/gateway.ts',
+              baselineSource: 'session',
+              baselineState: 'snapshot',
+              baselineContent: sampleGatewayDisk,
+              diskContent: sampleGatewayDisk,
+              baselineExists: true,
+              diskExists: true,
+              baselineBytes: sampleGatewayDiskBytes,
+              diskBytes: sampleGatewayDiskBytes,
+              isBinary: false,
+              canMutate: true,
+              canRevert: true,
+              diskSha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              baselineSha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              lineEnding: 'LF',
+              encoding: 'utf-8',
+              hunks: [],
+              externalConflict: false,
+              canUndo: true,
+              latestUndoId: 'undo-0002',
+              diskMtimeMs: REF_NOW - 10_000
+            },
+            undoId: 'undo-0002'
+          }
+        }
       }
     ],
     errors: [
@@ -1246,14 +1392,12 @@ const fixtures = {
   }
 }
 
-fs.mkdirSync(fixturesDir, { recursive: true })
-
 const fixtureNames = Object.keys(fixtures).sort()
+const serializedFixtures = new Map()
 const contractHasher = crypto.createHash('sha256')
 for (const name of fixtureNames) {
-  const target = path.join(fixturesDir, name)
   const serialized = JSON.stringify(fixtures[name], null, 2) + '\n'
-  fs.writeFileSync(target, serialized, 'utf8')
+  serializedFixtures.set(name, serialized)
   contractHasher.update(`fixtures/${name}\n`)
   contractHasher.update(serialized, 'utf8')
 }
@@ -1268,7 +1412,6 @@ function readGitMetadata() {
   }
 }
 
-const { gitCommit, dirty } = readGitMetadata()
 const sourceFiles = {}
 for (const rel of SOURCE_FILES) {
   const abs = path.join(repoRoot, rel)
@@ -1279,13 +1422,11 @@ for (const rel of SOURCE_FILES) {
   }
 }
 
-const manifest = {
+const expectedContract = {
   protocolVersion: 1,
   generatorVersion: GENERATOR_VERSION,
   packageName: pkg.name,
   version: pkg.version,
-  gitCommit,
-  dirty,
   contractHash: {
     algorithm: 'sha256',
     sha256: contractHasher.digest('hex')
@@ -1294,5 +1435,86 @@ const manifest = {
   fixtures: fixtureNames.map((name) => `fixtures/${name}`)
 }
 
-fs.writeFileSync(path.join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8')
+const manifestPath = path.join(outDir, 'manifest.json')
+
+if (checkOnly) {
+  const drifts = []
+  for (const [name, expectedText] of serializedFixtures.entries()) {
+    const target = path.join(fixturesDir, name)
+    if (!fs.existsSync(target)) {
+      drifts.push(`Missing fixture: fixtures/${name}`)
+      continue
+    }
+    const actualText = fs.readFileSync(target, 'utf8')
+    if (actualText !== expectedText) {
+      drifts.push(`Fixture drift: fixtures/${name}`)
+    }
+  }
+  if (fs.existsSync(fixturesDir)) {
+    for (const entry of fs.readdirSync(fixturesDir)) {
+      if (!serializedFixtures.has(entry)) {
+        drifts.push(`Unexpected extra fixture: fixtures/${entry}`)
+      }
+    }
+  }
+  if (!fs.existsSync(manifestPath)) {
+    drifts.push('Missing manifest: protocol/v1/manifest.json')
+  } else {
+    try {
+      const actualManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+      if (!actualManifest || typeof actualManifest !== 'object' || Array.isArray(actualManifest)) {
+        drifts.push('Manifest must be a JSON object')
+      } else {
+        // Ignore gitCommit / dirty values so routine commits or local edits do not cause false drift alarms,
+        // while still rejecting any unknown top-level keys.
+        const allowedKeys = new Set([...Object.keys(expectedContract), 'gitCommit', 'dirty'])
+        for (const key of Object.keys(actualManifest)) {
+          if (!allowedKeys.has(key)) {
+            drifts.push(`Unexpected top-level manifest key "${key}"`)
+          }
+        }
+        for (const key of Object.keys(expectedContract)) {
+          if (JSON.stringify(actualManifest[key]) !== JSON.stringify(expectedContract[key])) {
+            drifts.push(`Manifest mismatch on "${key}"`)
+          }
+        }
+      }
+    } catch (err) {
+      drifts.push(`Failed to parse manifest.json: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  if (drifts.length > 0) {
+    console.error('Gateway contract v1 is out of date:')
+    for (const line of drifts) console.error(`  - ${line}`)
+    console.error('Run "npm run export:gateway-contract" to regenerate.')
+    process.exit(1)
+  }
+  console.log(`Gateway contract v1 check passed (${fixtureNames.length} fixtures, sha256=${expectedContract.contractHash.sha256.slice(0, 12)}...).`)
+  process.exit(0)
+}
+
+fs.mkdirSync(fixturesDir, { recursive: true })
+for (const [name, serialized] of serializedFixtures.entries()) {
+  fs.writeFileSync(path.join(fixturesDir, name), serialized, 'utf8')
+}
+for (const entry of fs.readdirSync(fixturesDir)) {
+  if (!serializedFixtures.has(entry)) {
+    fs.rmSync(path.join(fixturesDir, entry), { recursive: true, force: true })
+  }
+}
+
+const { gitCommit, dirty } = readGitMetadata()
+const manifest = {
+  protocolVersion: expectedContract.protocolVersion,
+  generatorVersion: expectedContract.generatorVersion,
+  packageName: expectedContract.packageName,
+  version: expectedContract.version,
+  gitCommit,
+  dirty,
+  contractHash: expectedContract.contractHash,
+  sourceFiles: expectedContract.sourceFiles,
+  fixtures: expectedContract.fixtures
+}
+
+fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8')
 console.log(`Exported Patchbay gateway contract v1 (${fixtureNames.length} fixtures) to ${path.relative(repoRoot, outDir)}`)

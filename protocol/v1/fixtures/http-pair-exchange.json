@@ -95,6 +95,9 @@
     {
       "status": 429,
       "reason": "pairing rate-limited (5 failed attempts / 60s)",
+      "headers": {
+        "Retry-After": "60"
+      },
       "response": {
         "error": "Too Many Requests"
       }

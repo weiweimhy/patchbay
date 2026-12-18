@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -56,8 +57,8 @@ function makeCore(staticDir?: string): PatchbayCore {
 function httpRequest(
   port: number,
   urlPath: string,
-  options: { method?: string; body?: unknown } = {}
-): Promise<{ status: number; body: string }> {
+  options: { method?: string; headers?: Record<string, string>; body?: unknown } = {}
+): Promise<{ status: number; body: string; headers: http.IncomingHttpHeaders }> {
   return new Promise((resolve, reject) => {
     const payload = options.body !== undefined ? JSON.stringify(options.body) : undefined
     const req = http.request(
@@ -66,12 +67,15 @@ function httpRequest(
         port,
         path: urlPath,
         method: options.method ?? (payload ? 'POST' : 'GET'),
-        headers: payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}
+        headers: {
+          ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) } : {}),
+          ...(options.headers ?? {})
+        }
       },
       (res) => {
         const chunks: Buffer[] = []
         res.on('data', (c: Buffer) => chunks.push(c))
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }))
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'), headers: res.headers }))
       }
     )
     req.on('error', reject)
@@ -84,7 +88,7 @@ function httpsRequestWithPin(
   port: number,
   urlPath: string,
   options: { hostname?: string; method?: string; headers?: Record<string, string>; body?: unknown } = {}
-): Promise<{ status: number; body: string; peerPin: string }> {
+): Promise<{ status: number; body: string; peerPin: string; headers: http.IncomingHttpHeaders }> {
   return new Promise((resolve, reject) => {
     let capturedPin: string | null = null
     const payload = options.body !== undefined ? JSON.stringify(options.body) : undefined
@@ -121,7 +125,7 @@ function httpsRequestWithPin(
             reject(new Error('Missing peer X509Certificate'))
             return
           }
-          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'), peerPin: capturedPin })
+          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'), peerPin: capturedPin, headers: res.headers })
         })
       }
     )
@@ -326,12 +330,77 @@ describe('P0-1: Gateway protocol contract & golden fixtures', () => {
     )
     expect(pairFx.cases.mobileAndroid.request.deviceKind).toBe('mobile-android')
     expect(pairFx.cases.mobileAndroid.response.policy.allowRemoteTerminal).toBe(false)
+    const pair429 = pairFx.errors.find((e: { status: number }) => e.status === 429)
+    expect(pair429?.headers?.['Retry-After']).toBe('60')
 
     const rpcFx = JSON.parse(fs.readFileSync(path.join(protocolDir, 'fixtures', 'ws-rpc.json'), 'utf8'))
     const rpcMethods = new Set(rpcFx.success.map((s: { method: string }) => s.method))
     expect(rpcMethods.has('respondApproval')).toBe(true)
     expect(rpcMethods.has('getFileDiff')).toBe(true)
     expect(rpcMethods.has('getWorkspace')).toBe(true)
+    expect(rpcMethods.has('getVcsStatus')).toBe(true)
+    expect(rpcMethods.has('acceptDiffHunk')).toBe(true)
+    expect(rpcMethods.has('acceptAllDiff')).toBe(true)
+    for (const method of ['getFileDiff', 'acceptDiffHunk', 'acceptAllDiff'] as const) {
+      const entry = rpcFx.success.find((s: { method: string }) => s.method === method)
+      const view = method === 'getFileDiff' ? entry.response.data : entry.response.data.view
+      // DiffService.getFileDiff guarantees canRevert === canMutate for session source regardless of hunks.length.
+      expect(view.canRevert, `${method}.canRevert`).toBe(view.canMutate)
+      expect(view.baselineBytes, `${method}.baselineBytes`).toBe(Buffer.byteLength(view.baselineContent, 'utf8'))
+      expect(view.diskBytes, `${method}.diskBytes`).toBe(Buffer.byteLength(view.diskContent, 'utf8'))
+    }
+  })
+
+  it('passes export-gateway-contract.mjs --check and rejects drift, unknown manifest keys, CRLF, missing files, and stale dirs', () => {
+    const scriptPath = path.join(repoRoot, 'scripts', 'export-gateway-contract.mjs')
+    const output = execFileSync(process.execPath, [scriptPath, '--check'], { cwd: repoRoot, encoding: 'utf8' })
+    expect(output).toContain('check passed')
+
+    const badArg = spawnSync(process.execPath, [scriptPath, '--unknown'], { cwd: repoRoot, encoding: 'utf8' })
+    expect(badArg.status).toBe(1)
+    expect(badArg.stderr).toContain('Unknown argument')
+
+    const tmpOut = makeTempDir('patchbay-contract-check-')
+    const env = { ...process.env, PATCHBAY_CONTRACT_OUT_DIR: tmpOut }
+    const exported = spawnSync(process.execPath, [scriptPath], { cwd: repoRoot, env, encoding: 'utf8' })
+    expect(exported.status).toBe(0)
+    expect(spawnSync(process.execPath, [scriptPath, '--check'], { cwd: repoRoot, env, encoding: 'utf8' }).status).toBe(0)
+
+    // Unknown top-level key in manifest must fail --check
+    const manifestFile = path.join(tmpOut, 'manifest.json')
+    const parsedManifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+    fs.writeFileSync(manifestFile, JSON.stringify({ ...parsedManifest, unexpectedKey: 1 }, null, 2) + '\n', 'utf8')
+    const extraKeyRes = spawnSync(process.execPath, [scriptPath, '--check'], { cwd: repoRoot, env, encoding: 'utf8' })
+    expect(extraKeyRes.status).toBe(1)
+    expect(extraKeyRes.stderr).toContain('Unexpected top-level manifest key "unexpectedKey"')
+
+    // CRLF fixture drift must fail --check (matching raw-byte SHA-256 contract hash)
+    fs.writeFileSync(manifestFile, JSON.stringify(parsedManifest, null, 2) + '\n', 'utf8')
+    const healthFile = path.join(tmpOut, 'fixtures', 'http-health.json')
+    const originalHealth = fs.readFileSync(healthFile, 'utf8')
+    fs.writeFileSync(healthFile, originalHealth.replace(/\n/g, '\r\n'), 'utf8')
+    const crlfRes = spawnSync(process.execPath, [scriptPath, '--check'], { cwd: repoRoot, env, encoding: 'utf8' })
+    expect(crlfRes.status).toBe(1)
+    expect(crlfRes.stderr).toContain('Fixture drift: fixtures/http-health.json')
+
+    // Missing fixture must fail --check
+    fs.unlinkSync(healthFile)
+    const missingRes = spawnSync(process.execPath, [scriptPath, '--check'], { cwd: repoRoot, env, encoding: 'utf8' })
+    expect(missingRes.status).toBe(1)
+    expect(missingRes.stderr).toContain('Missing fixture: fixtures/http-health.json')
+
+    // Unexpected subdirectory inside fixtures/ must fail --check and be cleaned cleanly on re-export
+    const staleDir = path.join(tmpOut, 'fixtures', 'stale-dir')
+    fs.mkdirSync(staleDir, { recursive: true })
+    fs.writeFileSync(path.join(staleDir, 'a.txt'), 'x', 'utf8')
+    const staleDirRes = spawnSync(process.execPath, [scriptPath, '--check'], { cwd: repoRoot, env, encoding: 'utf8' })
+    expect(staleDirRes.status).toBe(1)
+    expect(staleDirRes.stderr).toContain('Unexpected extra fixture: fixtures/stale-dir')
+
+    const reExport = spawnSync(process.execPath, [scriptPath], { cwd: repoRoot, env, encoding: 'utf8' })
+    expect(reExport.status).toBe(0)
+    expect(fs.existsSync(staleDir)).toBe(false)
+    expect(spawnSync(process.execPath, [scriptPath, '--check'], { cwd: repoRoot, env, encoding: 'utf8' }).status).toBe(0)
   })
 })
 
@@ -697,6 +766,80 @@ describe('P0-4 & P0-5: LanTlsCertService, LAN TLS listener, and v2 pairing paylo
     expect(afterUnrelated.remoteGateway?.lanTls?.bindHost).toBe('192.168.250.250')
   })
 
+  it('computes retryAfterSec across sliding window, unlock boundary, and longer cooldownMs', () => {
+    const core = makeCore()
+    let fakeNow = 1_700_000_000_000
+    const timed = new DevicePairingService(core.database.db, {
+      now: () => fakeNow,
+      maxFailedAttempts: 2,
+      cooldownMs: 30_000
+    })
+    timed.createPairingCode('https://host.ts.net')
+    expect(timed.exchangePairingCode({ code: 'WRONG234', deviceName: 'A', deviceKind: 'mobile-android', source: 'lan' })).toEqual({
+      ok: false,
+      rateLimited: false,
+      forbidden: false
+    })
+    const secondFail = timed.exchangePairingCode({ code: 'WRONG234', deviceName: 'A', deviceKind: 'mobile-android', source: 'lan' })
+    expect(secondFail).toEqual({ ok: false, rateLimited: true, forbidden: false, retryAfterSec: 60 })
+    fakeNow += 15_200
+    const lockedAgain = timed.exchangePairingCode({ code: 'WRONG234', deviceName: 'A', deviceKind: 'mobile-android', source: 'lan' })
+    expect(lockedAgain).toEqual({ ok: false, rateLimited: true, forbidden: false, retryAfterSec: 45 })
+
+    // Longer cooldownMs (> 60s) dominates the 60s sliding window
+    let cooldownNow = 1_700_001_000_000
+    const longCooldown = new DevicePairingService(core.database.db, {
+      now: () => cooldownNow,
+      maxFailedAttempts: 1,
+      cooldownMs: 90_000
+    })
+    const first = longCooldown.exchangePairingCode({ code: 'WRONG234', deviceName: 'B', deviceKind: 'mobile-android', source: 'lan' })
+    expect(first).toEqual({ ok: false, rateLimited: true, forbidden: false, retryAfterSec: 90 })
+    cooldownNow += 70_000
+    expect(longCooldown.exchangePairingCode({ code: 'WRONG234', deviceName: 'B', deviceKind: 'mobile-android', source: 'lan' })).toEqual({
+      ok: false,
+      rateLimited: true,
+      forbidden: false,
+      retryAfterSec: 20
+    })
+
+    // Global failure limit (limit * 4) is unreachable with only 2 sources ('loopback' | 'lan') when each bucket caps at limit,
+    // so verify exact window unlock boundary (at +60_000ms) instead.
+    fakeNow = 1_700_000_060_000
+    expect(timed.exchangePairingCode({ code: 'WRONG234', deviceName: 'A', deviceKind: 'mobile-android', source: 'lan' })).toEqual({
+      ok: false,
+      rateLimited: false,
+      forbidden: false
+    })
+  })
+
+  it('returns Retry-After and CORS Access-Control-Expose-Headers on loopback 429 without requiring a LAN NIC', async () => {
+    const core = makeCore()
+    core.updateSettings({
+      remoteGateway: {
+        ...DEFAULT_REMOTE_GATEWAY,
+        publicBaseUrl: 'https://host.ts.net'
+      }
+    })
+    const status = await core.gateway.start({ port: 0 })
+    const port = status.port!
+    core.createPairingCode()
+    for (let i = 1; i <= 5; i++) {
+      const res = await httpRequest(port, '/api/pair/exchange', {
+        headers: { Origin: 'https://host.ts.net' },
+        body: { code: 'WRONG234', deviceName: 'Browser', deviceKind: 'mobile-pwa' }
+      })
+      expect(res.status).toBe(i === 5 ? 429 : 401)
+      if (i === 5) {
+        const retryAfter = Number(res.headers['retry-after'])
+        expect(Number.isInteger(retryAfter)).toBe(true)
+        expect(retryAfter).toBeGreaterThanOrEqual(1)
+        expect(retryAfter).toBeLessThanOrEqual(60)
+        expect(res.headers['access-control-expose-headers']).toBe('Retry-After')
+      }
+    }
+  })
+
   const hostLanIp = listPrivateLanInterfaces()[0]?.address
 
   it.skipIf(!hostLanIp)('serves /api/health over LAN TLS with matching pin, blocks static files & all Origins, isolates rate limits, rotates & stops cleanly', async () => {
@@ -787,6 +930,12 @@ describe('P0-4 & P0-5: LanTlsCertService, LAN TLS listener, and v2 pairing paylo
         body: { code: 'WRONG234', deviceName: 'Attacker', deviceKind: 'mobile-android' }
       })
       expect(r.status).toBe(i === 5 ? 429 : 401)
+      if (i === 5) {
+        const retryAfter = Number(r.headers['retry-after'])
+        expect(Number.isInteger(retryAfter)).toBe(true)
+        expect(retryAfter).toBeGreaterThanOrEqual(1)
+        expect(retryAfter).toBeLessThanOrEqual(60)
+      }
     }
     const freshLoopTicket = core.createPairingCode()
     const lanLocked = await httpsRequestWithPin(lanPort!, '/api/pair/exchange', {
@@ -794,6 +943,7 @@ describe('P0-4 & P0-5: LanTlsCertService, LAN TLS listener, and v2 pairing paylo
       body: { code: freshLoopTicket.code, deviceName: 'Blocked', deviceKind: 'mobile-android' }
     })
     expect(lanLocked.status).toBe(429)
+    expect(Number(lanLocked.headers['retry-after'])).toBeGreaterThanOrEqual(1)
     const loopOk = await httpRequest(mainPort, '/api/pair/exchange', {
       body: { code: freshLoopTicket.code, deviceName: 'Loopback OK', deviceKind: 'mobile-android' }
     })

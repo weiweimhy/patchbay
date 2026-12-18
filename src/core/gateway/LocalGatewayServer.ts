@@ -568,7 +568,15 @@ export class LocalGatewayServer {
         remoteAddr,
         source: isLanTls ? 'lan' : 'loopback'
       })
-      if (!result.ok) return fail(result.rateLimited ? 429 : result.forbidden ? 403 : 401)
+      if (!result.ok) {
+        if (result.rateLimited && result.retryAfterSec !== undefined) {
+          res.setHeader('Retry-After', String(result.retryAfterSec))
+          if (req.headers.origin) {
+            res.setHeader('Access-Control-Expose-Headers', 'Retry-After')
+          }
+        }
+        return fail(result.rateLimited ? 429 : result.forbidden ? 403 : 401)
+      }
       const { deviceId, deviceName, deviceKind, token } = result
       try {
         this.options.policyGuard.writeAudit({ event: 'pair.success', deviceId, deviceKind, remoteAddr, allowed: true })

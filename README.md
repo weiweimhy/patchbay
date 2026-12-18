@@ -48,7 +48,7 @@ Get-Content .\SHA256SUMS.txt
 
 ## 移动端与远程访问状态（Beta — 当前不推荐启用）
 
-> **实验性警告**：远端安全网关与移动端 PWA 目前仍为 **Beta** 状态。截至当前，**移动端真机配对、私网隧道端到端连通与设备吊销演练（`M-P4.3b` / `M-P5.2` / `M-P6.2`）尚未完成实机核验**（详见 [docs/roadmap/02-人工实机核验清单.md](docs/roadmap/02-人工实机核验清单.md)）。
+> **实验性警告**：远端安全网关、移动端 PWA 与原生 Android 伴侣客户端（独立仓库 `patchbay-android`）目前仍为 **Beta** 状态。截至当前，**移动端 PWA（`M-P4.3b` / `M-P5.2` / `M-P6.2`）与原生 Android 真机联调（`M-AND.1`）尚未完成实机核验**（详见 [docs/roadmap/02-人工实机核验清单.md](docs/roadmap/02-人工实机核验清单.md)）。
 >
 > **当前不推荐在日常工作或含敏感代码的环境中启用该功能**，且切勿直接暴露至公网；仅建议开发者在受控本地/私网测试环境中按需试验。
 
@@ -87,8 +87,9 @@ Get-Content .\SHA256SUMS.txt
 - **长程运行守护、配额观测与数据维护**：
   - 支持运行中关窗保护与系统托盘最小化、失焦 OS 原生通知、看门狗卡死检测、Workflow 预算熔断、免会话双引擎配额查询与 `≤ 20%` 低水位预警；
   - `usage_records` 永久落库 SQLite 并提供多维可视化报表与 CSV/JSON 导出，配套双阈值自动上下文压缩、分级 TTL 清理、`.patchbay-backup.json.gz` 备份/安全还原、本机 CLI 历史扫描导入、零凭证 Patchbay Doctor 自检面板及全工作台外部 IDE（VS Code / Antigravity IDE / Rider / 自定义）`file:line:col` 直达。
-- **远端安全网关与移动端 PWA（Beta，真机配对与吊销尚未核验，当前不推荐启用）**：
-  - 实现本地安全网关、配对码鉴权、设备吊销、远端只读/强审批/强杀 Force Stop、防休眠守护（`PowerAwakeGuard`）与轻量移动端 PWA 伴侣页（默认关闭，仅建议受控测试环境通过私网/隧道评估）。
+- **远端安全网关、移动端 PWA 与原生 Android 协议对接（Beta，真机尚未核验，当前不推荐启用）**：
+  - 实现本地安全网关、配对码鉴权（`v:1` / `v:2` 一步扫码与 `allowedKind` 约束）、设备吊销、独立 LAN TLS 私网直连（ECDSA P-256 自签证书 + SPKI SHA-256 Pin）、Tailscale Serve 生命周期管控、远端只读/强审批/强杀 Force Stop、防休眠守护（`PowerAwakeGuard`）与轻量移动端 PWA 伴侣页（默认关闭，仅建议受控测试环境通过私网/隧道评估）。
+  - 面向独立仓库 `patchbay-android` 提供只读网关契约包 `protocol/v1/`（含 `manifest.json` 与 Golden Fixtures），通过 `npm run export:gateway-contract` 导出、`npm run check:gateway-contract` 校验防漂移（已接入 CI）。
 
 ## 前置依赖（Windows）
 

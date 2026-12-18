@@ -1343,7 +1343,12 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
                 <button
                   type="button"
                   className="primary"
-                  disabled={busy || !portValidation.valid || !publicUrlValidation.valid}
+                  disabled={
+                    busy ||
+                    !portValidation.valid ||
+                    !publicUrlValidation.valid ||
+                    (lanTlsEnabled && !lanTlsPortValidation.valid)
+                  }
                   onClick={() => void handleCreatePairingCode()}
                 >
                   <RefreshCw size={12} className={busy ? 'spin' : undefined} />
@@ -1379,9 +1384,39 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
                 </>
               )}
             </div>
-            <div style={{ fontSize: 12, color: 'var(--text-1)' }}>
+            <div style={{ fontSize: 12, color: 'var(--text-1)', wordBreak: 'break-all' }}>
               入口地址：<code>{ticket.baseUrl}</code>
             </div>
+            {ticket.lanUrls && ticket.lanUrls.length > 0 && (
+              <div style={{ fontSize: 12, color: 'var(--text-1)', wordBreak: 'break-all' }}>
+                局域网直连：<code>{ticket.lanUrls.join(', ')}</code>
+              </div>
+            )}
+            {ticket.tlsPinSha256 && (
+              <div
+                style={{
+                  fontSize: 12,
+                  color: 'var(--text-1)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  flexWrap: 'wrap',
+                  wordBreak: 'break-all'
+                }}
+              >
+                <span>
+                  证书指纹：<code>{ticket.tlsPinSha256}</code>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyText(ticket.tlsPinSha256!, 'TLS 证书指纹', 'pair-pin')}
+                  title="复制 SPKI SHA-256 指纹，用于与 Android 扫码确认弹窗对照"
+                >
+                  {copiedKey === 'pair-pin' ? <Check size={11} /> : <Copy size={11} />}
+                  {copiedKey === 'pair-pin' ? '已复制' : '复制指纹'}
+                </button>
+              </div>
+            )}
             <div
               className="settings-segmented gateway-qr-mode-toggle"
               role="radiogroup"
@@ -1410,7 +1445,11 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
               <div className="gateway-loopback-warn" role="status">
                 <AlertTriangle size={13} style={{ flexShrink: 0 }} />
                 <span>
-                  当前入口为本机回环地址，仅限本机测试；若需手机或副机跨设备访问，请先在上方填写零信任隧道入口地址（如 Tailscale HTTPS / Cloudflare Tunnel）并重新生成配对码。
+                  {ticket.lanUrls && ticket.lanUrls.length > 0 && ticket.allowedKind !== 'remote-desktop'
+                    ? qrMode === 'one-step-json'
+                      ? '当前公网入口为本机回环地址，但当前二维码已包含局域网 v2 TLS 直连信息，可直接用 Android 原生 App 扫码；若需经浏览器或跨网访问，请在上方填写零信任隧道入口地址（如 Tailscale HTTPS / Cloudflare Tunnel）并重新生成配对码。'
+                      : '当前入口为本机回环地址，Android 原生 App 可切换上方「原生 App 一步扫码（含短期码）」走局域网 v2 TLS 直连；若需经浏览器或跨网访问，请在上方填写零信任隧道入口地址（如 Tailscale HTTPS / Cloudflare Tunnel）并重新生成配对码。'
+                    : '当前入口为本机回环地址，仅限本机测试；若需手机或副机跨设备访问，请先在上方填写零信任隧道入口地址（如 Tailscale HTTPS / Cloudflare Tunnel）并重新生成配对码。'}
                 </span>
               </div>
             )}

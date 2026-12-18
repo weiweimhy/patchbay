@@ -145,9 +145,21 @@ export class DevicePairingService {
     const bucket = this.getPairBucket(source)
     bucket.failures = bucket.failures.filter(ts => ts > now - 60_000)
     this.globalPairFailures = this.globalPairFailures.filter(ts => ts > now - 60_000)
+    const computeRetryAfterSec = () => {
+      const candidates: number[] = []
+      if (bucket.lockedUntil > now) candidates.push(bucket.lockedUntil - now)
+      if (bucket.failures.length >= limit && bucket.failures[0] !== undefined) {
+        candidates.push(bucket.failures[0] + 60_000 - now)
+      }
+      if (this.globalPairFailures.length >= globalLimit && this.globalPairFailures[0] !== undefined) {
+        candidates.push(this.globalPairFailures[0] + 60_000 - now)
+      }
+      const waitMs = candidates.length > 0 ? Math.max(...candidates) : (this.options.cooldownMs ?? 60_000)
+      return Math.max(1, Math.ceil(waitMs / 1000))
+    }
     if (this.ticket && now >= this.ticket.expiresAt) this.ticket = null
     if (now < bucket.lockedUntil || bucket.failures.length >= limit || this.globalPairFailures.length >= globalLimit) {
-      return { ok: false, rateLimited: true, forbidden: false } as const
+      return { ok: false, rateLimited: true, forbidden: false, retryAfterSec: computeRetryAfterSec() } as const
     }
     const code = typeof input.code === 'string' ? input.code.replace(/[\s-]/g, '').toUpperCase() : ''
     const bytes = Buffer.from(code)
@@ -168,14 +180,16 @@ export class DevicePairingService {
         !name ||
         name.length > 160 ||
         (kind !== 'mobile-pwa' && kind !== 'mobile-android' && kind !== 'remote-desktop')) {
-      return { ok: false, rateLimited: recordFailure(), forbidden: false } as const
+      const rateLimited = recordFailure()
+      return { ok: false, rateLimited, forbidden: false, ...(rateLimited ? { retryAfterSec: computeRetryAfterSec() } : {}) } as const
     }
     const kindAllowed =
       this.ticket.allowedKind === 'remote-desktop'
         ? kind === 'remote-desktop'
         : kind === 'mobile-pwa' || kind === 'mobile-android'
     if (!kindAllowed) {
-      return { ok: false, rateLimited: recordFailure(), forbidden: true } as const
+      const rateLimited = recordFailure()
+      return { ok: false, rateLimited, forbidden: true, ...(rateLimited ? { retryAfterSec: computeRetryAfterSec() } : {}) } as const
     }
     this.ticket = null
     const deviceId = crypto.randomUUID()

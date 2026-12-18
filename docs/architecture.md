@@ -186,6 +186,7 @@ export interface IVcsProvider {
 1. **Core 零 Electron 依赖**：所有核心业务服务（项目/会话管理、Agent 调度、Diff、VCS、PTY、SQLite DAO、配置）统一位于 `src/core/`，严禁 `import` 任何 `electron` 模块；`src/main/` 仅负责 Electron 生命周期、窗口与极薄 IPC 转发。
 2. **Renderer 经 `IPatchbayTransport` 通信**：渲染层与 Zustand Store 不直接散调 `window.electronAPI`，而是统一依赖 `IPatchbayTransport` 抽象接口（`P0–P3` 默认注入 `ElectronIpcTransport`，`P4` 扩展 `WebSocketTransport`）。
 3. **事件流带序号与环形缓冲**：所有实时事件均封装为 `EventEnvelope`（含单调递增 `seq`），由 Core 维护短时内存环形缓冲，为未来移动网络切后台/断线重连提供按 `lastSeq` 增量追帧能力。
+4. **LAN TLS 直连与 `protocol/v1` 契约导出（原生 Android 伴侣）**：`LocalGatewayServer` 除主回环监听（供本机与 Tailscale Serve 等零信任隧道转发）外，支持独立的私网 IPv4 LAN TLS 监听（由 `LanTlsCertService` 生成零依赖 ECDSA P-256 自签证书并暴露 SPKI SHA-256 指纹，拒绝一切带 `Origin` 的浏览器请求，仅面向 `mobile-android` 等原生客户端）。`src/shared/` 中 5 份网关契约源文件为单一真相源，经 `npm run export:gateway-contract` 产出 `protocol/v1/` 供独立仓库 `patchbay-android` 同步校验，CI 通过 `npm run check:gateway-contract` 阻止契约静默漂移。
 
 ---
 

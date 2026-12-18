@@ -394,6 +394,8 @@
           "diskContent": "export type RemoteDeviceKind = 'mobile-pwa' | 'mobile-android' | 'remote-desktop'\n",
           "baselineExists": true,
           "diskExists": true,
+          "baselineBytes": 63,
+          "diskBytes": 82,
           "isBinary": false,
           "canMutate": true,
           "canRevert": true,
@@ -509,6 +511,136 @@
           "handoffPath": null,
           "snoozedUntil": null,
           "pinnedSkill": null
+        }
+      }
+    },
+    {
+      "method": "getVcsStatus",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-13",
+        "method": "getVcsStatus",
+        "args": [
+          "proj-0001"
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-13",
+        "ok": true,
+        "data": [
+          {
+            "relPath": "src/shared/gateway.ts",
+            "status": "modified",
+            "staged": false
+          },
+          {
+            "relPath": "src/core/gateway/LanTlsCertService.ts",
+            "status": "untracked"
+          },
+          {
+            "relPath": "src/shared/gatewayUrl.ts",
+            "status": "renamed",
+            "staged": true,
+            "origPath": "src/shared/url.ts"
+          }
+        ]
+      }
+    },
+    {
+      "method": "acceptDiffHunk",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-14",
+        "method": "acceptDiffHunk",
+        "args": [
+          "11111111-2222-4333-8444-555555555555",
+          "src/shared/gateway.ts",
+          0,
+          {
+            "expectedProjectId": "proj-0001",
+            "expectedDiskSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "expectedBaselineSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "expectedHunkId": "hunk-0"
+          }
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-14",
+        "ok": true,
+        "data": {
+          "view": {
+            "relPath": "src/shared/gateway.ts",
+            "baselineSource": "session",
+            "baselineState": "snapshot",
+            "baselineContent": "export type RemoteDeviceKind = 'mobile-pwa' | 'mobile-android' | 'remote-desktop'\n",
+            "diskContent": "export type RemoteDeviceKind = 'mobile-pwa' | 'mobile-android' | 'remote-desktop'\n",
+            "baselineExists": true,
+            "diskExists": true,
+            "baselineBytes": 82,
+            "diskBytes": 82,
+            "isBinary": false,
+            "canMutate": true,
+            "canRevert": true,
+            "diskSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "baselineSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "lineEnding": "LF",
+            "encoding": "utf-8",
+            "hunks": [],
+            "externalConflict": false,
+            "canUndo": true,
+            "latestUndoId": "undo-0001",
+            "diskMtimeMs": 1765978790000
+          },
+          "undoId": "undo-0001"
+        }
+      }
+    },
+    {
+      "method": "acceptAllDiff",
+      "request": {
+        "type": "rpc.req",
+        "id": "rpc-15",
+        "method": "acceptAllDiff",
+        "args": [
+          "11111111-2222-4333-8444-555555555555",
+          "src/shared/gateway.ts",
+          {
+            "expectedProjectId": "proj-0001",
+            "expectedDiskSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      },
+      "response": {
+        "type": "rpc.res",
+        "id": "rpc-15",
+        "ok": true,
+        "data": {
+          "view": {
+            "relPath": "src/shared/gateway.ts",
+            "baselineSource": "session",
+            "baselineState": "snapshot",
+            "baselineContent": "export type RemoteDeviceKind = 'mobile-pwa' | 'mobile-android' | 'remote-desktop'\n",
+            "diskContent": "export type RemoteDeviceKind = 'mobile-pwa' | 'mobile-android' | 'remote-desktop'\n",
+            "baselineExists": true,
+            "diskExists": true,
+            "baselineBytes": 82,
+            "diskBytes": 82,
+            "isBinary": false,
+            "canMutate": true,
+            "canRevert": true,
+            "diskSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "baselineSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "lineEnding": "LF",
+            "encoding": "utf-8",
+            "hunks": [],
+            "externalConflict": false,
+            "canUndo": true,
+            "latestUndoId": "undo-0002",
+            "diskMtimeMs": 1765978790000
+          },
+          "undoId": "undo-0002"
         }
       }
     }
