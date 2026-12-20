@@ -358,7 +358,8 @@ describe('P11.4 FTS5 10k-message benchmark, corruption resilience & Windows nati
       const reopenLatencyMs = performance.now() - tReopen
       expect(reopenedRes.searchEngine).toBe('fts5')
       expect(reopenedRes.hits.map((h) => h.messageId)).toEqual(['s995-m8', 's42-m7'])
-      expect(reopenLatencyMs).toBeLessThan(200)
+      const reopenBudgetMs = process.env.CI ? 500 : 200
+      expect(reopenLatencyMs).toBeLessThan(reopenBudgetMs)
       expect(searchReopened.getIndexStatus().indexedMessages).toBe(TOTAL_MESSAGES)
     },
     45_000

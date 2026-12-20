@@ -6,7 +6,7 @@
 
 Instead of rebuilding a full IDE, LSP, or debugger, Patchbay plugs your existing local CLI coding agents—Google Antigravity CLI (`agy`) and/or OpenAI Codex CLI (`codex`)—into one desktop workbench with multi-project control, hunk-level CodeMirror 6 inline Diff review, Git & SVN views, Token/Context observability, and long-running safeguards.
 
-> **Release Status**: **`v0.2.0` is now released (`2026-12-20`)**, targeting **Windows 10/11 x64**. Prebuilt NSIS installer and Portable executables (with `SHA256SUMS.txt`) are available on [GitHub Releases](https://github.com/weiweimhy/patchbay/releases). See [README.md](README.md) for the full feature breakdown.
+> **Release Status**: **`v0.2.1` is now released (`2026-12-20`)**, targeting **Windows 10/11 x64**. Prebuilt NSIS installer and Portable executables (with `SHA256SUMS.txt`) are available on [GitHub Releases](https://github.com/weiweimhy/patchbay/releases). See [README.md](README.md) for the full feature breakdown.
 
 ## 3-Step Read-Only Quickstart (Only One CLI Needed)
 
@@ -21,19 +21,19 @@ You do **not** need both `agy` and `codex`—having **either one** installed and
 - **Official trusted sources only**: Obtain source code or future prebuilt packages strictly from the official GitHub repository and GitHub Releases—never from third-party mirrors:
   - Repository: [https://github.com/weiweimhy/patchbay](https://github.com/weiweimhy/patchbay)
   - Releases: [https://github.com/weiweimhy/patchbay/releases](https://github.com/weiweimhy/patchbay/releases)
-- **Windows x64 packages (`v0.2.0`)**:
-  - **NSIS installer**: `Patchbay-0.2.0-win-x64-setup.exe` (custom install path; uninstall preserves `%APPDATA%\patchbay\` history and usage ledger by default)
-  - **Portable build**: `Patchbay-0.2.0-win-x64-portable.exe` (data also stays isolated in `%APPDATA%\patchbay\`)
+- **Windows x64 packages (`v0.2.1`)**:
+  - **NSIS installer**: `Patchbay-0.2.1-win-x64-setup.exe` (custom install path; uninstall preserves `%APPDATA%\patchbay\` history and usage ledger by default)
+  - **Portable build**: `Patchbay-0.2.1-win-x64-portable.exe` (data also stays isolated in `%APPDATA%\patchbay\`)
 - **Dual-package SHA-256 verification**: Verify your downloaded NSIS and/or Portable binary against the official `SHA256SUMS.txt` before running:
 
 ```powershell
 # Verify NSIS installer and/or Portable executable (pass only the file you downloaded if you grabbed one)
-Get-FileHash -Algorithm SHA256 .\Patchbay-0.2.0-win-x64-setup.exe, .\Patchbay-0.2.0-win-x64-portable.exe
+Get-FileHash -Algorithm SHA256 .\Patchbay-0.2.1-win-x64-setup.exe, .\Patchbay-0.2.1-win-x64-portable.exe
 Get-Content .\SHA256SUMS.txt
 ```
 
 - **Unsigned Binary Risk & Windows SmartScreen**:
-  - Current open-source builds (`v0.2.0`) do **not** carry a commercial code-signing certificate. Windows **SmartScreen** or endpoint security tools may warn or block unsigned executables because publisher identity cannot be verified via an OS trust chain.
+  - Current open-source builds (`v0.2.1`) do **not** carry a commercial code-signing certificate. Windows **SmartScreen** or endpoint security tools may warn or block unsigned executables because publisher identity cannot be verified via an OS trust chain.
   - **Do not blindly bypass OS security warnings.** Verify official GitHub Releases provenance and `SHA256SUMS.txt`, or—if your security policy does not allow unsigned binaries—audit the repository and build locally from source.
 
 ## Build & Run from Source (Windows x64)
@@ -63,7 +63,7 @@ node scripts/smoke-packaged-win.cjs
 
 - **Local isolation, zero repository pollution**: Sessions, Diff baselines, cross-agent handoff packs, soft-delete recovery (`trash/`), and the SQLite token ledger (`usage_records`) are stored exclusively under `%APPDATA%\patchbay\`. Patchbay never writes temporary files into your project repositories.
 - **No built-in telemetry**: Patchbay does not collect or upload your source code, conversations, or usage data. **Patchbay Doctor** outputs redacted diagnostics without secrets.
-- **External traffic**: Prompts and context are sent directly by your local `agy` or `codex` CLI to their respective upstream providers (Google / OpenAI) under your local CLI credentials. Optional pinned web plugins in the sandboxed Global Plugin Dock can contact third-party web services. The remote gateway is disabled by default. See [SECURITY.md](SECURITY.md) for full security boundaries and private vulnerability reporting.
+- **External traffic**: Prompts and context are sent directly by your local `agy` or `codex` CLI to their respective upstream providers (Google / OpenAI) under your local CLI credentials. By default, the desktop app sends a read-only GitHub Releases API check 15s after launch (24h cooldown; can be disabled in Settings → General → Updates), and manual CLI update checks query npm registry / GitHub Releases API on demand. Optional pinned web plugins in the sandboxed Global Plugin Dock can contact third-party web services. The remote gateway is disabled by default. See [SECURITY.md](SECURITY.md) for full security boundaries and private vulnerability reporting.
 
 ## Remote Gateway & Mobile PWA (Beta — Not Recommended Yet)
 

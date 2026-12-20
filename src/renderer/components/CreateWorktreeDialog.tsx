@@ -286,7 +286,7 @@ export const CreateWorktreeDialog: React.FC<CreateWorktreeDialogProps> = ({
           groupId: sourceSession.groupId,
           title: trimmedTitle || undefined,
           engine,
-          model: sourceSession.model,
+          model: engine === sourceSession.engine ? sourceSession.model : undefined,
           mode: sourceSession.mode,
           worktree: worktreeBinding
         })

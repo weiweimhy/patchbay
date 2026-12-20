@@ -443,19 +443,9 @@ export function redactDiagnosticTextWithStats(
     : raw.replace(/[\u0000-\u001f\u007f]+/g, ' ')
   let redactions = 0
 
-  for (const rule of UNIFIED_REDACT_RULES) {
-    const res = applyPatternWithCount(out, rule.pattern, rule.replacement)
-    out = res.text
-    redactions += res.count
-    if (rule.name === 'pem-private-key') {
-      const orphanRes = scrubOrphanPemTailBlocks(out)
-      out = orphanRes.text
-      redactions += orphanRes.count
-    }
-  }
-
   const homeDir = options?.homeDir === undefined ? resolveDefaultHomeDir() : options.homeDir
-  if (homeDir && homeDir.length >= 4) {
+  const applyHomeDirRedaction = (): void => {
+    if (!homeDir || homeDir.length < 4) return
     const variants = new Set<string>([
       homeDir,
       homeDir.replace(/\\/g, '\\\\'),
@@ -469,6 +459,27 @@ export function redactDiagnosticTextWithStats(
       out = res.text
       redactions += res.count
     }
+  }
+
+  let homeDirApplied = false
+  for (const rule of UNIFIED_REDACT_RULES) {
+    // Run exact homeDir replacement before generic user-path rules so Windows usernames
+    // with spaces (e.g. "C:\Users\John Doe" without trailing slash) are redacted cleanly.
+    if (!homeDirApplied && rule.name === 'windows-user-path-nested') {
+      applyHomeDirRedaction()
+      homeDirApplied = true
+    }
+    const res = applyPatternWithCount(out, rule.pattern, rule.replacement)
+    out = res.text
+    redactions += res.count
+    if (rule.name === 'pem-private-key') {
+      const orphanRes = scrubOrphanPemTailBlocks(out)
+      out = orphanRes.text
+      redactions += orphanRes.count
+    }
+  }
+  if (!homeDirApplied) {
+    applyHomeDirRedaction()
   }
 
   const username =

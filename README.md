@@ -6,7 +6,7 @@
 
 它不试图重造全功能 IDE / LSP / 调试器，而是把本机已有的 CLI Coding Agent（Google Antigravity `agy`、OpenAI `codex`，**只需安装并登录其一即可使用**）插在同一块“跳线盘”上，补齐官方客户端在**多项目并发总控、全文内联逐块 Diff 与批注闭环、Git/SVN 双版本控制与历史追溯、Token/Context 与配额精准观测、长程运行守护及常驻插件栏**上的核心短板。
 
-> **发布状态**：**`v0.2.0` 已于 `2026-12-20` 正式发布**（目标平台 **Windows 10/11 x64**）。当前已完成 `P0`–`P13` 全功能建设（含 Git Worktree 托管、FTS5 全文索引与脱敏诊断 ZIP、待发截图 Canvas 轻标注及 GitHub Releases 应用检查更新）、`R` 阶段两轮全仓代码审查收敛与 `G` 阶段全仓架构治理，可在 [GitHub Releases](https://github.com/weiweimhy/patchbay/releases) 下载 NSIS 安装包与 Portable 便携版（附 `SHA256SUMS.txt`）。进度与核验边界见 [docs/Roadmap.md](docs/Roadmap.md) 与 [docs/roadmap/02-人工实机核验清单.md](docs/roadmap/02-人工实机核验清单.md)。
+> **发布状态**：**`v0.2.1` 已于 `2026-12-20` 正式发布**（目标平台 **Windows 10/11 x64**）。当前已完成 `P0`–`P13` 全功能建设（含 Git Worktree 托管、FTS5 全文索引与脱敏诊断 ZIP、待发截图 Canvas 轻标注及 GitHub Releases 应用检查更新）、`R` 阶段两轮全仓代码审查收敛与 `G` 阶段全仓架构治理，可在 [GitHub Releases](https://github.com/weiweimhy/patchbay/releases) 下载 NSIS 安装包与 Portable 便携版（附 `SHA256SUMS.txt`）。进度与核验边界见 [docs/Roadmap.md](docs/Roadmap.md) 与 [docs/roadmap/02-人工实机核验清单.md](docs/roadmap/02-人工实机核验清单.md)。
 
 ## 三步上手（仅需一个 CLI，首轮建议只读）
 
@@ -21,19 +21,19 @@
 - **官方可信来源**：请**仅**通过官方仓库获取源码或后续发布的预编译产物，切勿从第三方镜像或搬运站下载未校验文件：
   - 官方仓库：[https://github.com/weiweimhy/patchbay](https://github.com/weiweimhy/patchbay)
   - 官方发布页：[https://github.com/weiweimhy/patchbay/releases](https://github.com/weiweimhy/patchbay/releases)
-- **Windows x64 双包产物（`v0.2.0`）**：
-  - **安装包（NSIS）**：`Patchbay-0.2.0-win-x64-setup.exe`（支持自定义安装路径，卸载默认保留 `%APPDATA%\patchbay\` 下的历史配置与 Token 账本）
-  - **免安装便携版（Portable）**：`Patchbay-0.2.0-win-x64-portable.exe`（数据同样隔离在 `%APPDATA%\patchbay\`，不污染业务目录）
+- **Windows x64 双包产物（`v0.2.1`）**：
+  - **安装包（NSIS）**：`Patchbay-0.2.1-win-x64-setup.exe`（支持自定义安装路径，卸载默认保留 `%APPDATA%\patchbay\` 下的历史配置与 Token 账本）
+  - **免安装便携版（Portable）**：`Patchbay-0.2.1-win-x64-portable.exe`（数据同样隔离在 `%APPDATA%\patchbay\`，不污染业务目录）
 - **双包 SHA-256 校验**：下载产物后请务必将所下载的 NSIS 安装包与/或 Portable 便携版与同版本官方 `SHA256SUMS.txt` 逐字符核对一致：
 
 ```powershell
 # 核对 NSIS 安装包与 Portable 便携版的 SHA-256（如仅下载其一，仅保留对应文件名即可）
-Get-FileHash -Algorithm SHA256 .\Patchbay-0.2.0-win-x64-setup.exe, .\Patchbay-0.2.0-win-x64-portable.exe
+Get-FileHash -Algorithm SHA256 .\Patchbay-0.2.1-win-x64-setup.exe, .\Patchbay-0.2.1-win-x64-portable.exe
 Get-Content .\SHA256SUMS.txt
 ```
 
 - **未签名二进制风险与 Windows SmartScreen 说明**：
-  - 当前开源版本（`v0.2.0`）尚未配备商业代码签名证书，操作系统无法通过商业发布者证书链验证二进制身份，首次运行时 **Windows SmartScreen** 或安全软件可能发出未签名拦截警告。
+  - 当前开源版本（`v0.2.1`）尚未配备商业代码签名证书，操作系统无法通过商业发布者证书链验证二进制身份，首次运行时 **Windows SmartScreen** 或安全软件可能发出未签名拦截警告。
   - **请勿盲目忽略或绕过系统安全警告**。除坚持仅从官方 GitHub Releases 下载并核对 `SHA256SUMS.txt` 外，如果你的安全策略或使用环境不接受未签名可执行文件，请直接审查本仓库源码并在本地自行构建（`npm ci` 后执行 `npm run dev` 或 `npm run dist:win`）。
 
 ## 数据流与隐私边界
@@ -42,6 +42,7 @@ Get-Content .\SHA256SUMS.txt
 - **零内置遥测**：Patchbay 自身不收集用户源码、对话或 Token 数据，无内置云端统计与遥测上传；**Patchbay Doctor** 诊断输出经过脱敏，分享前仍请检查输出。
 - **外部通信透明说明**：
   - **模型对话与上下文**：由你本机已登录的外部 CLI（`agy` / `codex`）按其各自的本机账号配置与上游服务商（Google / OpenAI）隐私条款发送至对应服务端；
+  - **更新与 CLI 版本检查**：桌面端默认启动 15 秒后静默只读请求 GitHub Releases API（24h 冷却，可在「设置 → 常规与外观 → 版本与更新」随时关闭）；仅在你手动点击「检查 CLI 新版」时只读查询 npm registry / GitHub Releases API；
   - **插件栏（Global Plugin Dock）**：仅在你主动固定第三方网页插件时，由硬沙箱独立分区的 `<webview>` 与对应网页服务方通信；
   - **远端安全网关**：默认关闭，仅在你显式启用并自行配置私网或隧道时监听访问。
 - 完整安全边界、只读锁纵深防御与漏洞私密上报方式见 [SECURITY.md](SECURITY.md)。

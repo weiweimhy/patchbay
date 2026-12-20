@@ -2,6 +2,19 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.1] - 2026-12-20
+
+基于 `v0.2.0` 增量代码审查与云端发布门禁复核的收口版本（Windows x64 正式发布包）：
+
+### Fixed
+
+- 修复「常规与外观」修改应用更新开关时误亮「缓存与备份」未保存红点的问题；
+- 修复关闭「包含预发布版本」通道后，`AppUpdateService` 旧预发布缓存未立即失效的问题；
+- 修复空会话「Fork 到新 Worktree」切换引擎时沿用旧引擎 `model` 的问题；
+- 修复 Windows 含空格用户名路径（无尾随反斜杠）在诊断脱敏中残留后半段用户名的问题；
+- 为共享 CI 虚机下的 FTS5 冷重开性能回归补齐环境感知阈值，并在 `.github/workflows/release.yml` 补齐 `npm run check:gateway-contract` 发布前契约门禁；
+- 在中英 README「外部通信透明说明」中明确披露默认启动检查 GitHub Releases API 与手动探测 `codex` CLI 新版请求。
+
 ## [0.2.0] - 2026-12-20
 
 Patchbay 首个主推功能大版本（Windows x64），新增 Git Worktree 托管、SQLite FTS5 全文搜索与脱敏诊断 ZIP、待发截图 Canvas 轻标注弹窗、GitHub Releases 应用检查更新与 CLI 兼容基线治理，并补齐多层前端/远端安全加固。

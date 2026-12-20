@@ -280,12 +280,20 @@ describe('P11.2 DiagnosticRedactor — blacklist, unified redaction & post-audit
       expect(text, `leaked fragment: ${frag}`).not.toContain(frag)
     }
 
-    // Custom homeDir and username path scrubbing
+    // Custom homeDir and username path scrubbing (including Windows usernames with spaces & no trailing slash)
     const customPath = redactDiagnosticText(
       'err at D:\\Profiles\\specialuser99\\work and E:\\repos\\specialuser99\\proj',
       { currentUsername: 'specialuser99', homeDir: 'D:\\Profiles\\specialuser99' }
     )
     expect(customPath).not.toContain('specialuser99')
+
+    const spacedHomePath = redactDiagnosticText('home=C:\\Users\\John Doe end', {
+      currentUsername: 'John Doe',
+      homeDir: 'C:\\Users\\John Doe'
+    })
+    expect(spacedHomePath).toBe('home=<user-home> end')
+    expect(spacedHomePath).not.toContain('John')
+    expect(spacedHomePath).not.toContain('Doe')
   })
 
   it('catches residual leaks in post-sanitize audit gate and aborts when un-erasable', () => {

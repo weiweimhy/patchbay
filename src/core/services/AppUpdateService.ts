@@ -248,10 +248,17 @@ export class AppUpdateService {
   }
 
   getCachedStatus(): AppUpdateCheckResult | null {
+    const includePrerelease = this.getIncludePrerelease()
     if (this.cachedSnapshot) {
+      if (this.cachedSnapshot.includePrerelease !== includePrerelease) {
+        return null
+      }
       return this.materializeSnapshot(this.cachedSnapshot, true)
     }
     if (this.lastResult) {
+      if (this.lastResult.prerelease && !includePrerelease) {
+        return null
+      }
       return {
         ...this.lastResult,
         skippedVersion: normalizeSemverString(this.getSkippedVersion())

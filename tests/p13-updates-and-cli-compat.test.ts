@@ -431,7 +431,9 @@ describe('P13 Settings persistence, RemotePolicyGuard & PatchbayCore wiring', ()
       updateAutoCheckEnabled: false,
       updateIncludePrerelease: true
     })
-    expect(getDirtySettingsTabs(baseline, modified, false).has('general')).toBe(true)
+    const dirtyTabs = getDirtySettingsTabs(baseline, modified, false)
+    expect(dirtyTabs.has('general')).toBe(true)
+    expect(dirtyTabs.has('cache')).toBe(false)
 
     const reset = resetSettingsDraftTabToDefaults(modified, 'general')
     expect(reset.updateAutoCheckEnabled).toBe(true)
@@ -444,5 +446,32 @@ describe('P13 Settings persistence, RemotePolicyGuard & PatchbayCore wiring', ()
     expect(searchSettingsCatalog('github').some((e) => e.sectionId === 'section-app-updates')).toBe(
       true
     )
+  })
+
+  it('invalidates cached prerelease status immediately when includePrerelease channel is turned off', async () => {
+    let includePrerelease = true
+    const fetchMock = vi.fn(async () =>
+      makeMockResponse(200, [
+        {
+          tag_name: 'v0.3.0-beta.1',
+          name: 'Patchbay v0.3.0-beta.1',
+          html_url: 'https://github.com/weiweimhy/patchbay/releases/tag/v0.3.0-beta.1',
+          prerelease: true,
+          draft: false,
+          assets: []
+        }
+      ])
+    )
+    const svc = new AppUpdateService({
+      appVersion: '0.2.0',
+      fetchFn: fetchMock,
+      getIncludePrerelease: () => includePrerelease
+    })
+    const pre = await svc.checkForUpdates({ force: true })
+    expect(pre.status).toBe('update-available')
+    expect(svc.getCachedStatus()?.latestVersion).toBe('0.3.0-beta.1')
+
+    includePrerelease = false
+    expect(svc.getCachedStatus()).toBeNull()
   })
 })

@@ -411,9 +411,7 @@ export function getDirtySettingsTabs(
     baseline.ttlAcceptedBaselinesDays.trim() !== current.ttlAcceptedBaselinesDays.trim() ||
     baseline.ttlPendingBaselinesDays.trim() !== current.ttlPendingBaselinesDays.trim() ||
     baseline.ttlCheckpointsAndHandoffDays.trim() !== current.ttlCheckpointsAndHandoffDays.trim() ||
-    baseline.ttlMaxDiskGb.trim() !== current.ttlMaxDiskGb.trim() ||
-    baseline.updateAutoCheckEnabled !== current.updateAutoCheckEnabled ||
-    baseline.updateIncludePrerelease !== current.updateIncludePrerelease
+    baseline.ttlMaxDiskGb.trim() !== current.ttlMaxDiskGb.trim()
   ) {
     dirty.add('cache')
   }
