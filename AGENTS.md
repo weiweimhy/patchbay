@@ -4,7 +4,7 @@
 
 - **定位**：跨 Agent 编排与审阅桌面工作台（**只做编排、全文内联 Diff 审阅、Git/SVN 视图与 Token/Context 观测；绝不做全能代码编辑器 / LSP / 调试器 / 内置重型浏览器**）。
 - **已定稿技术栈（待 P0 初始化）**：Electron + TypeScript + React 19 + Vite + Zustand + CodeMirror 6（`@codemirror/merge` `unifiedMergeView`）+ `better-sqlite3` + `node-pty`。
-- **底层 CLI 实测基线**：Windows 环境，立项基线为 `agy 1.5.21`（本机现已升级至 `agy 1.6.0`，`agy acp` / `agy usage --json`）与 `codex-cli 0.172.0`（本机现已升级至 `0.177.3`，`codex app-server` / `codex exec --json`）。
+- **底层 CLI 实测基线**：Windows 环境，立项基线为 `agy 1.5.21`（本机现已升级至 `agy 1.6.1`，`agy acp` / `agy usage --json`）与 `codex-cli 0.172.0`（本机现已升级至 `0.179.0`，`codex app-server` / `codex exec --json`）。
 
 ## 2. 命令与契约脚本（已实测）
 

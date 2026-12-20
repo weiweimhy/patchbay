@@ -879,6 +879,11 @@ export function classifyCodexTurnError(rawError: unknown): {
         code: 'spend-limit',
         message: appendDetail('当前组织已达到 OpenAI 消费限额，请联系管理员或调整预算后重试。')
       }
+    case 'gatewaySpendLimitExceeded':
+      return {
+        code: 'spend-limit',
+        message: appendDetail('当前网关已达到消费限额，请联系管理员或调整网关预算后重试。')
+      }
     case 'sessionBudgetExceeded':
       return {
         code: 'spend-limit',

@@ -742,6 +742,7 @@ describe('P8.1 CodexErrorInfo classification & model/rerouted notification', () 
       { info: 'apiKeySpendLimitExceeded', expectedCode: 'spend-limit', expectedText: 'API Key' },
       { info: 'projectSpendLimitExceeded', expectedCode: 'spend-limit', expectedText: '项目已达到' },
       { info: 'organizationSpendLimitExceeded', expectedCode: 'spend-limit', expectedText: '组织已达到' },
+      { info: 'gatewaySpendLimitExceeded', expectedCode: 'spend-limit', expectedText: '网关已达到' },
       { info: 'sessionBudgetExceeded', expectedCode: 'spend-limit', expectedText: '预算上限' },
       { info: 'contextWindowExceeded', expectedCode: 'context-window', expectedText: '压缩上下文' },
       { info: 'modelNotFound', expectedCode: 'model-not-found', expectedText: '不存在或已退役' },
