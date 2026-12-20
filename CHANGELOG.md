@@ -2,9 +2,9 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [0.1.0] - 待发布（Unreleased）
+## [0.1.0] - 2026-12-20
 
-Patchbay 首个开源版本（Windows x64 优先，尚待正式发布），完成从双引擎底座到审阅批注、运行守护、远程协同（Beta）与两轮全仓发布审查的完整闭环。
+Patchbay 首个开源版本（Windows x64 优先），完成从双引擎底座到审阅批注、运行守护、远程协同（Beta）、两轮全仓发布审查与架构治理的完整闭环。
 
 ### Added
 

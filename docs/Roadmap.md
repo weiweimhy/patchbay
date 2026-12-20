@@ -7,16 +7,16 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：立项至 G 的 116 项自动阶段已归档；Windows v0.1.0 本地 RC 构建及自动验证完成，尚未正式发布。
+- **当前阶段**：立项至 G 的 116 项自动阶段已归档；`v0.1.0`（Windows x64）已于 `2026-12-20` 完成隔离实机验收并正式开源发布。
 - **最新交接与治理基线**：[Windows RC 验收](handoff/V0.1-RC.md) · [handoff/G.FINAL-architecture-governance-closure.md](handoff/G.FINAL-architecture-governance-closure.md) · [reviews/governance-closure-report.md](reviews/governance-closure-report.md) · [reviews/release-readiness-report.md](reviews/release-readiness-report.md) · [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) · [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md)。
-- **下一步直接执行**：按 [RC 交接](handoff/V0.1-RC.md) 复核工具链告警、公开前检查与远程 CI，按 [人工清单](roadmap/02-人工实机核验清单.md) 验收最终双包及移动端；发布操作另行授权。
+- **下一步直接执行**：按 [人工清单](roadmap/02-人工实机核验清单.md) 择机补齐移动端 PWA / Android 真机联调（Beta），或在 [04-远期扩展Backlog.md](roadmap/04-远期扩展Backlog.md) 中规划 `v0.2.0` / `P10`。
 
 ## 细分专题索引（`docs/roadmap/`）
 
 | 细分文档 | 职责与内容 |
 |---|---|
 | [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) | 立项（`Pre.1`–`Pre.4`）、`P0`–`P9`、`R` 与 `G` 共 116 项已闭环阶段明细及全部 `docs/handoff/` 交接链接 |
-| [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) | 人工 GUI / 移动端真机 / 打包终审核验台账（已手测 15 项，待核验 1 项最终双包、3 项移动端 PWA、1 项 Android 真机；独立于自动队列） |
+| [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) | 人工 GUI / 移动端真机 / 打包终审核验台账（已核验 16 项桌面端含 `M-RC.1`，待核验 3 项移动端 PWA、1 项 Android 真机；独立于自动队列） |
 | [03-核心痛点与任务对照.md](roadmap/03-核心痛点与任务对照.md) | 立项 15 项核心痛点与各里程碑/施工图模块落点对照矩阵 |
 | [04-远期扩展Backlog.md](roadmap/04-远期扩展Backlog.md) | `v0.2.0` / `P10` 候选方向（Worktree 托管、多目录项目、FTS5 等，不进入当前自动队列） |
 

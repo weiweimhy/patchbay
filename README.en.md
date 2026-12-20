@@ -6,7 +6,7 @@
 
 Instead of rebuilding a full IDE, LSP, or debugger, Patchbay plugs your existing local CLI coding agents—Google Antigravity CLI (`agy`) and/or OpenAI Codex CLI (`codex`)—into one desktop workbench with multi-project control, hunk-level CodeMirror 6 inline Diff review, Git & SVN views, Token/Context observability, and long-running safeguards.
 
-> **Release Status**: **`v0.1.0` is pending release (unreleased)**, targeting **Windows 10/11 x64**. Prebuilt installers are not yet published on GitHub Releases; until published, build and run from source below. See [README.md](README.md) for the full feature breakdown.
+> **Release Status**: **`v0.1.0` is now released (`2026-12-20`)**, targeting **Windows 10/11 x64**. Prebuilt NSIS installer and Portable executables (with `SHA256SUMS.txt`) are available on [GitHub Releases](https://github.com/weiweimhy/patchbay/releases). See [README.md](README.md) for the full feature breakdown.
 
 ## 3-Step Read-Only Quickstart (Only One CLI Needed)
 
@@ -20,8 +20,8 @@ You do **not** need both `agy` and `codex`—having **either one** installed and
 
 - **Official trusted sources only**: Obtain source code or future prebuilt packages strictly from the official GitHub repository and GitHub Releases—never from third-party mirrors:
   - Repository: [https://github.com/weiweimhy/patchbay](https://github.com/weiweimhy/patchbay)
-  - Releases (`v0.1.0` pending publication): [https://github.com/weiweimhy/patchbay/releases](https://github.com/weiweimhy/patchbay/releases)
-- **Planned Windows x64 packages** (once `v0.1.0` is published):
+  - Releases: [https://github.com/weiweimhy/patchbay/releases](https://github.com/weiweimhy/patchbay/releases)
+- **Windows x64 packages (`v0.1.0`)**:
   - **NSIS installer**: `Patchbay-0.1.0-win-x64-setup.exe` (custom install path; uninstall preserves `%APPDATA%\patchbay\` history and usage ledger by default)
   - **Portable build**: `Patchbay-0.1.0-win-x64-portable.exe` (data also stays isolated in `%APPDATA%\patchbay\`)
 - **Dual-package SHA-256 verification**: Verify your downloaded NSIS and/or Portable binary against the official `SHA256SUMS.txt` before running:
