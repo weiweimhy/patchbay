@@ -19,6 +19,7 @@ import {
   LanTlsCertService,
   listPrivateLanInterfaces
 } from '@core/gateway/LanTlsCertService'
+import { resolveSafeRemoteRpcErrorMessage } from '@core/gateway/LocalGatewayServer'
 import { createPatchbayPaths } from '@core/paths'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import { DesktopNotificationService } from '../src/main/lifecycle/DesktopNotificationService'
@@ -1083,5 +1084,55 @@ describe('P0-4 & P0-5: LanTlsCertService, LAN TLS listener, and v2 pairing paylo
         badUrl
       ).toBe(false)
     }
+  })
+
+  it('passes through allowlisted user-facing RPC conflict errors while masking internal details', () => {
+    expect(
+      resolveSafeRemoteRpcErrorMessage(
+        'sendPrompt',
+        new Error('当前会话已有进行中的回合，请先等待完成或点击停止。')
+      )
+    ).toBe('当前会话已有进行中的回合，请先等待完成或点击停止。')
+    expect(
+      resolveSafeRemoteRpcErrorMessage(
+        'acceptDiffHunk',
+        new Error('目标 Hunk 已改变，请先刷新 Diff 视图。')
+      )
+    ).toBe('目标 Hunk 已改变，请先刷新 Diff 视图。')
+    expect(
+      resolveSafeRemoteRpcErrorMessage(
+        'acceptAllDiff',
+        new Error('磁盘或基线已改变，请先刷新 Diff 视图。')
+      )
+    ).toBe('磁盘或基线已改变，请先刷新 Diff 视图。')
+    expect(
+      resolveSafeRemoteRpcErrorMessage(
+        'acceptDiffHunk',
+        new Error('hunkIndex 越界：3（当前共 2 块）')
+      )
+    ).toBe('hunkIndex 越界：3（当前共 2 块）')
+    expect(
+      resolveSafeRemoteRpcErrorMessage(
+        'respondApproval',
+        new Error('该审批已由其他端处理')
+      )
+    ).toBe('该审批已由其他端处理')
+
+    // Arbitrary internal errors, paths, or cross-method messages must remain masked
+    expect(
+      resolveSafeRemoteRpcErrorMessage('sendPrompt', new Error('ENOENT: C:\\Users\\secret\\file.ts'))
+    ).toBe('主机执行此操作失败')
+    expect(
+      resolveSafeRemoteRpcErrorMessage(
+        'acceptDiffHunk',
+        new Error('跨项目操作已拦截：会话 s1 归属项目 p1，与当前工作台项目 p2 不一致')
+      )
+    ).toBe('主机执行此操作失败')
+    expect(
+      resolveSafeRemoteRpcErrorMessage(
+        'getWorkspace',
+        new Error('当前会话已有进行中的回合，请先等待完成或点击停止。')
+      )
+    ).toBe('主机执行此操作失败')
   })
 })

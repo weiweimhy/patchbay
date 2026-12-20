@@ -1258,4 +1258,40 @@ describe('P1.4 Full-File Inline Diff, Baseline Isolation, CRLF & Undo Stack', ()
     expect(classifySessionDiffRefreshTrigger(wrEvent!)).toBe('debounced')
     expect(classifySessionDiffRefreshTrigger(endEvent!)).toBe('immediate')
   })
+
+  it('returns an integer diskMtimeMs from getFileDiff for Windows NTFS compatibility', async () => {
+    const repoDir = initGitRepo()
+    const filePath = path.join(repoDir, 'hello.ts')
+    fs.writeFileSync(filePath, 'export const a = 1\n', 'utf8')
+    execFileSync('git', ['add', 'hello.ts'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
+    fs.writeFileSync(filePath, 'export const a = 2\n', 'utf8')
+
+    const core = new PatchbayCore({
+      dataRoot: makeTempDir('patchbay-mtime-int-data-'),
+      adapters: { agy: createFakeAdapter(async () => {}) }
+    })
+    cores.push(core)
+
+    const proj = core.createProject({ rootPath: repoDir, name: 'MtimeRepo' })
+    const sess = core.createSession({ projectId: proj.id, engine: 'agy', mode: 'turbo' })
+    const sessionView = await core.getFileDiff(proj.id, 'hello.ts', {
+      sessionId: sess.id,
+      source: 'session'
+    })
+    expect(typeof sessionView.diskMtimeMs).toBe('number')
+    expect(Number.isInteger(sessionView.diskMtimeMs)).toBe(true)
+
+    const vcsView = await core.getFileDiff(proj.id, 'hello.ts', { source: 'vcs' })
+    expect(typeof vcsView.diskMtimeMs).toBe('number')
+    expect(Number.isInteger(vcsView.diskMtimeMs)).toBe(true)
+
+    const omittedView = await core.getFileDiff(proj.id, 'hello.ts', {
+      source: 'vcs',
+      maxFullBytes: 1
+    })
+    expect(omittedView.contentOmitted).toBe(true)
+    expect(typeof omittedView.diskMtimeMs).toBe('number')
+    expect(Number.isInteger(omittedView.diskMtimeMs)).toBe(true)
+  })
 })

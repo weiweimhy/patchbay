@@ -57,6 +57,41 @@ interface Connection {
 }
 const MAX_IN_FLIGHT_RPC_PER_CONN = 16
 const LOOPBACK = '127.0.0.1'
+const SAFE_REMOTE_SEND_PROMPT_ERRORS = new Set([
+  '当前会话正在切换引擎，请等待切换完成后再发送。',
+  '当前会话正在强杀进程，请稍候重试。',
+  '当前会话正在恢复，请等待恢复完成。',
+  '当前会话正在执行上下文压缩，请等待压缩完成后再发送下一轮指令。',
+  '当前会话已有进行中的回合，请先等待完成或点击停止。',
+  '不能同时指定编辑重发节点与原位重试消息。',
+  '未找到要编辑重发的历史消息，请刷新会话后重试。',
+  '仅支持从用户消息节点编辑重发。'
+])
+const SAFE_REMOTE_DIFF_ERRORS = new Set([
+  '目标 Hunk 已改变，请先刷新 Diff 视图。',
+  '磁盘或基线已改变，请先刷新 Diff 视图。',
+  '磁盘文件已发生外部变更，请先刷新 Diff 视图后再执行逐块操作。',
+  '目标路径不是普通文件，已禁止 Diff 变更操作。',
+  '目标路径不是普通文件，已禁止逐块 Diff 操作。'
+])
+const SAFE_REMOTE_HUNK_INDEX_RE = /^hunkIndex 越界：\d+（当前共 \d+ 块）$/
+
+export function resolveSafeRemoteRpcErrorMessage(method: string, err: unknown): string {
+  if (!(err instanceof Error)) return '主机执行此操作失败'
+  if (method === 'respondApproval' && /^(该审批已由|只读模式锁)/.test(err.message)) {
+    return err.message
+  }
+  if (method === 'sendPrompt' && SAFE_REMOTE_SEND_PROMPT_ERRORS.has(err.message)) {
+    return err.message
+  }
+  if (
+    (method === 'acceptDiffHunk' || method === 'acceptAllDiff') &&
+    (SAFE_REMOTE_DIFF_ERRORS.has(err.message) || SAFE_REMOTE_HUNK_INDEX_RE.test(err.message))
+  ) {
+    return err.message
+  }
+  return '主机执行此操作失败'
+}
 const mime: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.json': 'application/json',
@@ -902,8 +937,7 @@ export class LocalGatewayServer {
       result = { type: 'rpc.res', id, ok: true, data: data ?? null }
     } catch (err) {
       entry.reason = 'RPC_FAILED'
-      const message = method === 'respondApproval' && err instanceof Error && /^(该审批已由|只读模式锁)/.test(err.message)
-        ? err.message : '主机执行此操作失败'
+      const message = resolveSafeRemoteRpcErrorMessage(method, err)
       result = { type: 'rpc.res', id, ok: false, code: 'RPC_FAILED', error: message }
     }
     if (level !== 'L0') this.audit(conn, { ...entry, durationMs: Date.now() - start })

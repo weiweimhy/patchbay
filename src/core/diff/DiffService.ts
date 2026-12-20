@@ -668,7 +668,7 @@ export class DiffService {
       return {
         relPath: normalized, baselineSource: opts.source, baselineState: state, baselineExists: state === 'snapshot',
         diskExists, contentOmitted: true, baselineBytes, diskBytes, baselineContent: '', diskContent: '',
-        diskSha256: '', diskMtimeMs: diskStat?.mtimeMs ?? null, isBinary: isRasterImage, canMutate: false,
+        diskSha256: '', diskMtimeMs: diskStat ? Math.round(diskStat.mtimeMs) : null, isBinary: isRasterImage, canMutate: false,
         canRevert: false, canUndo: false, hunks: [], lineEnding: 'LF', externalConflict: false,
         ...(imageDiff ? { imageDiff } : {})
       }
@@ -725,14 +725,14 @@ export class DiffService {
           hunks: [],
           externalConflict: false,
           canUndo: resolveCanUndo(),
-          diskMtimeMs: diskStat?.mtimeMs ?? null
+          diskMtimeMs: diskStat ? Math.round(diskStat.mtimeMs) : null
         }
       }
     }
 
     const diskBuf = diskExists ? await safeReadFileAsync(absPath) : null
     const diskSha256 = sha256Buffer(diskBuf)
-    const diskMtimeMs = diskExists ? (diskStat?.mtimeMs ?? null) : null
+    const diskMtimeMs = diskExists && diskStat ? Math.round(diskStat.mtimeMs) : null
 
     let baselineState: DiffBaselineState = 'unavailable'
     let baselineExists = false
@@ -1481,7 +1481,7 @@ export class DiffService {
       hunks,
       externalConflict: false,
       canUndo: this.canUndoVcs(projectRoot, relPath),
-      diskMtimeMs: diskStat?.mtimeMs ?? null
+      diskMtimeMs: diskStat ? Math.round(diskStat.mtimeMs) : null
     }
 
     return {
