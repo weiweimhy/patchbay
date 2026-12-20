@@ -356,6 +356,8 @@ export interface ApprovalAuditEntry {
   summary: string
 }
 
+export type CliCompatibilityStatus = 'compatible' | 'outdated' | 'unknown' | 'missing'
+
 export interface CliProbeItem {
   name: 'agy' | 'codex' | 'git' | 'svn'
   available: boolean
@@ -363,6 +365,12 @@ export interface CliProbeItem {
   executablePath: string | null
   message: string
   details?: Record<string, unknown>
+  /** Recommended minimum version baseline for protocol compatibility (agy / codex). */
+  minRecommendedVersion?: string | null
+  /** Local compatibility status against Patchbay's recommended baseline. */
+  compatibility?: CliCompatibilityStatus
+  /** Concise manual upgrade command reference for users. */
+  upgradeCommand?: string | null
 }
 
 export interface EnvironmentProbeResult {
@@ -383,6 +391,64 @@ export interface DoctorCliCheckItem {
   executablePath: string | null
   message: string
   upgradeHint: string
+  minRecommendedVersion?: string | null
+  compatibility?: CliCompatibilityStatus
+}
+
+export type AppUpdateStatus = 'up-to-date' | 'update-available' | 'skipped' | 'error'
+
+export type AppUpdateAssetKind = 'nsis' | 'portable' | 'checksums' | 'other'
+
+export interface AppUpdateAssetSummary {
+  name: string
+  sizeBytes: number
+  downloadUrl: string
+  kind: AppUpdateAssetKind
+}
+
+export interface AppUpdateCheckOptions {
+  force?: boolean
+  includePrerelease?: boolean
+}
+
+export interface AppUpdateCheckResult {
+  status: AppUpdateStatus
+  currentVersion: string
+  latestVersion: string | null
+  releaseTag: string | null
+  releaseName: string | null
+  releaseUrl: string | null
+  publishedAt: string | null
+  prerelease: boolean
+  releaseNotes: string | null
+  assets: AppUpdateAssetSummary[]
+  checkedAt: number
+  fromCache: boolean
+  skippedVersion: string | null
+  errorMessage: string | null
+}
+
+export type CliRemoteUpdateStatus = 'up-to-date' | 'update-available' | 'unsupported' | 'error'
+
+export interface CliRemoteUpdateItem {
+  name: 'codex' | 'agy'
+  availableLocally: boolean
+  currentVersion: string | null
+  minRecommendedVersion: string | null
+  compatibility: CliCompatibilityStatus
+  remoteStatus: CliRemoteUpdateStatus
+  latestVersion: string | null
+  releaseUrl: string | null
+  upgradeCommand: string
+  alternativeUpgradeCommand?: string | null
+  message: string
+  checkedAt: number
+}
+
+export interface CliUpdatesCheckResult {
+  checkedAt: number
+  codex: CliRemoteUpdateItem
+  agy: CliRemoteUpdateItem
 }
 
 export interface DoctorSettingsCheckResult {
@@ -613,6 +679,15 @@ export interface WorkbenchPreferencesSettings {
   terminalFontSize: number
 }
 
+export interface UpdateCheckSettings {
+  /** Automatically check GitHub Releases shortly after desktop startup (24h cooldown). */
+  autoCheckEnabled: boolean
+  /** Include GitHub pre-release versions when checking for Patchbay updates. */
+  includePrerelease: boolean
+  /** Normalized version skipped by user (e.g. "0.2.0"), or null when none skipped. */
+  skippedVersion: string | null
+}
+
 export interface PatchbaySettings {
   svnPath: string | null
   defaultEngine: EngineId
@@ -646,6 +721,8 @@ export interface PatchbaySettings {
   worktreeRootDir?: string | null
   /** Maximum linked worktrees allowed per project for guarded/automated creation (default 10). */
   maxManagedWorktreesPerProject?: number
+  /** Lightweight GitHub Releases update-check preferences persisted in settings.json. */
+  updates?: UpdateCheckSettings
 }
 
 export interface FileTreeEntry {

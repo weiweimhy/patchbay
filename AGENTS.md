@@ -77,5 +77,6 @@
 | 规划或执行 P10 Git Worktree 托管与「Fork 会话到新 Worktree」 | [docs/specs/15-P10-GitWorktree托管施工图.md](docs/specs/15-P10-GitWorktree托管施工图.md) |
 | 规划或执行 P11 SQLite FTS5 持久化全文索引与脱敏诊断 ZIP 导出 | [docs/specs/16-P11-FTS5全文索引与脱敏诊断ZIP施工图.md](docs/specs/16-P11-FTS5全文索引与脱敏诊断ZIP施工图.md) |
 | 规划或执行 P12 待发截图应用内 Canvas 轻标注弹窗 | [docs/specs/17-P12-待发截图Canvas轻标注施工图.md](docs/specs/17-P12-待发截图Canvas轻标注施工图.md) |
+| 规划或执行 P13 GitHub Releases 应用检查更新与 CLI 兼容基线治理 | [docs/specs/18-P13-应用更新检查与CLI兼容治理施工图.md](docs/specs/18-P13-应用更新检查与CLI兼容治理施工图.md) |
 | 查看当前发布审查缺陷台账与收敛进度 | [docs/reviews/release-review-ledger.md](docs/reviews/release-review-ledger.md) |
-| 查看最近一次跨会话交接背景 | [docs/handoff/P12.3-canvas-annotation-closure.md](docs/handoff/P12.3-canvas-annotation-closure.md) |
+| 查看最近一次跨会话交接背景 | [docs/handoff/P13.3-app-updates-and-cli-compat-closure.md](docs/handoff/P13.3-app-updates-and-cli-compat-closure.md) |

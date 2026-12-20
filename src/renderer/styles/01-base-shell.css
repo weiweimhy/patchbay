@@ -1611,6 +1611,17 @@ button.statusbar-unread-btn:hover:not(:disabled) {
   color: var(--tone-success-text-strong);
 }
 
+.statusbar-update-btn {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-weight: 550;
+}
+
+button.statusbar-update-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  color: var(--text-0);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .status-dot.running,
   .status-dot.completed-unread,

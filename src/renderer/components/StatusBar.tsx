@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { BarChart3, Bell, BellOff, Monitor, Radio, Settings } from 'lucide-react'
+import { ArrowUpCircle, BarChart3, Bell, BellOff, Monitor, Radio, Settings } from 'lucide-react'
 import { decodeTruthyIdSig, encodeTruthyIdSig } from '@shared/runtimeGuards'
 import { useChatStore } from '../stores/chatStore'
 import { useRemoteCapabilities, useRemoteHostStore } from '../stores/remoteHostStore'
@@ -16,18 +16,22 @@ export const StatusBar: React.FC = () => {
     sessions,
     activeSessionId,
     settings,
+    appUpdate,
     selectSession,
     setSettingsOpen,
     openSettingsTab,
+    openSettingsSection,
     updateSettings
   } = useWorkspaceStore(
     useShallow((s) => ({
       sessions: s.sessions,
       activeSessionId: s.activeSessionId,
       settings: s.settings,
+      appUpdate: s.appUpdate,
       selectSession: s.selectSession,
       setSettingsOpen: s.setSettingsOpen,
       openSettingsTab: s.openSettingsTab,
+      openSettingsSection: s.openSettingsSection,
       updateSettings: s.updateSettings
     }))
   )
@@ -171,6 +175,19 @@ export const StatusBar: React.FC = () => {
       </div>
 
       <div className="statusbar-right">
+        {appUpdate?.status === 'update-available' && appUpdate.latestVersion && (
+          <button
+            type="button"
+            className="statusbar-item statusbar-update-btn"
+            title={`发现 Patchbay 新版本 v${appUpdate.latestVersion}（点击查看更新日志与下载链接）`}
+            aria-label={`发现新版本 v${appUpdate.latestVersion}，点击查看更新`}
+            onClick={() => openSettingsSection('general', 'section-app-updates')}
+          >
+            <ArrowUpCircle size={12} strokeWidth={1.9} />
+            <span>更新 v{appUpdate.latestVersion}</span>
+          </button>
+        )}
+
         <button
           type="button"
           className="statusbar-item"

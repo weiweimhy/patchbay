@@ -60,6 +60,12 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     options?: Parameters<IPatchbayTransport['exportDiagnosticsZip']>[0]
   ) =>
     invoke<ReturnType<IPatchbayTransport['exportDiagnosticsZip']>>('exportDiagnosticsZip', options)
+  getAppUpdateStatus = () =>
+    invoke<ReturnType<IPatchbayTransport['getAppUpdateStatus']>>('getAppUpdateStatus')
+  checkAppUpdates = (options?: Parameters<IPatchbayTransport['checkAppUpdates']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['checkAppUpdates']>>('checkAppUpdates', options)
+  checkCliUpdates = () =>
+    invoke<ReturnType<IPatchbayTransport['checkCliUpdates']>>('checkCliUpdates')
   listEngineModels = (
     engine: Parameters<IPatchbayTransport['listEngineModels']>[0],
     options?: Parameters<IPatchbayTransport['listEngineModels']>[1]

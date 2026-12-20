@@ -43,6 +43,9 @@ import type {
 const ALLOWED_CORE_METHOD_LIST = [
   'probeEnvironment',
   'runDoctorDiagnostics',
+  'getAppUpdateStatus',
+  'checkAppUpdates',
+  'checkCliUpdates',
   'listEngineModels',
   'getComposerCatalog',
   'getSettings',

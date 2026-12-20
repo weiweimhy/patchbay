@@ -36,6 +36,7 @@ import {
   TERMINAL_SHELL_OPTIONS
 } from '../../utils/settingsHelpers'
 import { TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN } from '../../utils/vcsUiHelpers'
+import { CliUpdateControls } from './CliUpdateControls'
 import { DoctorDiagnosticZipControls } from './DoctorDiagnosticZipControls'
 import { SearchIndexStatusCard } from './SearchIndexStatusCard'
 import { useSettingsDraft } from './SettingsDraftContext'
@@ -870,26 +871,39 @@ export const WorkbenchSettingsTab: React.FC = () => {
 
         <div className="settings-probe-grid">
           {probe &&
-            [probe.agy, probe.codex, probe.git, probe.svn].map((item) => (
-              <div key={item.name} className="settings-probe-card">
-                <div className="settings-probe-head">
-                  <span
-                    className="status-dot"
-                    style={{ background: item.available ? 'var(--green)' : 'var(--amber)' }}
-                  />
-                  <strong>{item.name.toUpperCase()}</strong>
-                  {item.version && <span className="badge">{item.version}</span>}
+            [probe.agy, probe.codex, probe.git, probe.svn].map((item) => {
+              const isOutdated = item.compatibility === 'outdated'
+              const dotColor = !item.available || isOutdated ? 'var(--amber)' : 'var(--green)'
+              return (
+                <div key={item.name} className="settings-probe-card">
+                  <div className="settings-probe-head">
+                    <span className="status-dot" style={{ background: dotColor }} />
+                    <strong>{item.name.toUpperCase()}</strong>
+                    {item.version && <span className="badge">{item.version}</span>}
+                    {isOutdated && item.minRecommendedVersion && (
+                      <span className="badge warn" title={`推荐最低基线 >= ${item.minRecommendedVersion}`}>
+                        低于基线 &gt;= {item.minRecommendedVersion}
+                      </span>
+                    )}
+                  </div>
+                  <div className="settings-probe-msg">{item.message}</div>
+                  <div
+                    className="settings-probe-exe ellipsis"
+                    title={item.executablePath ?? '未检测到可执行路径'}
+                  >
+                    {item.executablePath ?? '路径：未检测到'}
+                  </div>
                 </div>
-                <div className="settings-probe-msg">{item.message}</div>
-                <div
-                  className="settings-probe-exe ellipsis"
-                  title={item.executablePath ?? '未检测到可执行路径'}
-                >
-                  {item.executablePath ?? '路径：未检测到'}
-                </div>
-              </div>
-            ))}
+              )
+            })}
         </div>
+
+        <CliUpdateControls
+          isReadOnlyRemote={isReadOnlyRemote}
+          disabledReason={caps.hostSettingsReason}
+          hostSessionKey={hostSessionKey}
+          onRefreshProbe={handleRefreshCliProbe}
+        />
 
         <fieldset
           className="settings-fieldset"
@@ -1143,6 +1157,11 @@ export const WorkbenchSettingsTab: React.FC = () => {
                         <span className="badge">
                           {item.version ?? (item.available ? '就绪' : '未就绪')}
                         </span>
+                        {item.compatibility === 'outdated' && item.minRecommendedVersion && (
+                          <span className="badge warn">
+                            低于基线 &gt;= {item.minRecommendedVersion}
+                          </span>
+                        )}
                         <span className="doctor-cli-hint ellipsis" title={item.upgradeHint}>
                           升级参考：{item.upgradeHint}
                         </span>

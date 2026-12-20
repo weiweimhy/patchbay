@@ -223,9 +223,11 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
     settingsOpen,
     settingsTab,
     settingsFocusProjectId,
+    settingsFocusSectionId,
     setSettingsOpen,
     setSettingsTab,
     clearSettingsFocusProjectId,
+    clearSettingsFocusSectionId,
     setOnboardingOpen,
     setCliHistoryImportOpen,
     updateSettings,
@@ -243,9 +245,11 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
       settingsOpen: s.settingsOpen,
       settingsTab: s.settingsTab,
       settingsFocusProjectId: s.settingsFocusProjectId,
+      settingsFocusSectionId: s.settingsFocusSectionId,
       setSettingsOpen: s.setSettingsOpen,
       setSettingsTab: s.setSettingsTab,
       clearSettingsFocusProjectId: s.clearSettingsFocusProjectId,
+      clearSettingsFocusSectionId: s.clearSettingsFocusSectionId,
       setOnboardingOpen: s.setOnboardingOpen,
       setCliHistoryImportOpen: s.setCliHistoryImportOpen,
       updateSettings: s.updateSettings,
@@ -754,6 +758,11 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
             dnd: draft.notifDnd
           }
         },
+        updates: {
+          autoCheckEnabled: draft.updateAutoCheckEnabled,
+          includePrerelease: draft.updateIncludePrerelease,
+          skippedVersion: settings?.updates?.skippedVersion ?? null
+        },
         watchdog: {
           enabled: draft.watchdogEnabled,
           stallThresholdSeconds: watchdogCheck.value ?? 90
@@ -937,6 +946,20 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
   const consumeExpandSectionSignal = useCallback((sectionId: string) => {
     setExpandSectionSignal((prev) => (prev?.sectionId === sectionId ? null : prev))
   }, [])
+
+  useEffect(() => {
+    if (!settingsOpen || !settingsFocusSectionId) return
+    const targetSection = settingsFocusSectionId
+    clearSettingsFocusSectionId()
+    notifyExpandSection(targetSection)
+    onScheduleSectionScroll(targetSection)
+  }, [
+    settingsOpen,
+    settingsFocusSectionId,
+    clearSettingsFocusSectionId,
+    notifyExpandSection,
+    onScheduleSectionScroll
+  ])
 
   const requestJumpToSection = useCallback(
     async (tab: SettingsTabId, sectionId: string) => {

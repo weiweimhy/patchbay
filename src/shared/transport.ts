@@ -20,6 +20,8 @@ import type {
 } from './gateway'
 import type {
   AddApprovalRuleInput,
+  AppUpdateCheckOptions,
+  AppUpdateCheckResult,
   ApprovalRule,
   BackupArchiveInfo,
   BackupExportResult,
@@ -31,6 +33,7 @@ import type {
   CliHistoryImportResult,
   CliHistoryScanInput,
   CliHistoryScanResult,
+  CliUpdatesCheckResult,
   ComposerCatalogResult,
   CreateGlobalPluginInput,
   CreateWorktreeInput,
@@ -129,6 +132,9 @@ export interface IPatchbayTransport {
   probeEnvironment(options?: { svnPathOverride?: string | null }): Promise<EnvironmentProbeResult>
   runDoctorDiagnostics(): Promise<DoctorDiagnosticsReport>
   exportDiagnosticsZip(options?: DiagnosticZipExportOptions): Promise<DiagnosticZipExportResult>
+  getAppUpdateStatus(): Promise<AppUpdateCheckResult | null>
+  checkAppUpdates(options?: AppUpdateCheckOptions): Promise<AppUpdateCheckResult>
+  checkCliUpdates(): Promise<CliUpdatesCheckResult>
   listEngineModels(engine: EngineId, options?: { refresh?: boolean }): Promise<ModelOption[]>
   getComposerCatalog?(input: {
     engine: EngineId

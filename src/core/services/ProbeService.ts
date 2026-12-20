@@ -3,6 +3,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type {
   CliProbeItem,
+  CliRemoteUpdateItem,
+  CliUpdatesCheckResult,
   DoctorCheckSeverity,
   DoctorCliCheckItem,
   DoctorDatabaseCheckResult,
@@ -17,9 +19,21 @@ import { redactDiagnosticText } from '../diagnostics/DiagnosticRedactor'
 import { stripUtf8Bom } from '../files/FileTreeService'
 import type { FtsHealthCheckResult } from '../search/SessionFtsIndexService'
 import { runBoundedCommand } from '../utils/runBoundedCommand'
+import type { UpdateFetchFn } from './AppUpdateService'
+import {
+  CLI_VERSION_BASELINES,
+  evaluateCliCompatibility,
+  isVersionNewer,
+  normalizeSemverString
+} from './VersionUtils'
 
 const MAX_PROBE_STDOUT_BYTES = 2 * 1024 * 1024
 const MAX_PROBE_STDERR_BYTES = 256 * 1024
+const CLI_UPDATE_FETCH_TIMEOUT_MS = 8_000
+const CLI_UPDATE_MAX_RESPONSE_BYTES = 256 * 1024
+const CODEX_NPM_LATEST_URL = 'https://registry.npmjs.org/@openai/codex/latest'
+const CODEX_GITHUB_LATEST_URL = 'https://api.github.com/repos/openai/codex/releases/latest'
+const CODEX_RELEASES_PAGE_URL = 'https://github.com/openai/codex/releases'
 
 export interface CommandRunnerResult {
   stdout: string
@@ -108,9 +122,9 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 function getUpgradeHint(name: 'agy' | 'codex' | 'git' | 'svn'): string {
   switch (name) {
     case 'agy':
-      return '通过 Antigravity 官方更新渠道升级 agy CLI'
+      return 'agy update'
     case 'codex':
-      return 'npm i -g @openai/codex@latest'
+      return 'codex update（或 npm i -g @openai/codex@latest）'
     case 'git':
       return process.platform === 'win32'
         ? 'winget upgrade --id Git.Git -e'
@@ -342,13 +356,26 @@ function maxSeverity(list: readonly DoctorCheckSeverity[]): DoctorCheckSeverity 
   return 'ok'
 }
 
+export interface ProbeServiceOptions {
+  fetchFn?: UpdateFetchFn
+  now?: () => number
+  cliUpdateTimeoutMs?: number
+}
+
 export class ProbeService {
   private readonly runner: ProbeCommandRunner
+  private readonly fetchFn: UpdateFetchFn
+  private readonly nowFn: () => number
+  private readonly cliUpdateTimeoutMs: number
   private readonly activeControllers = new Set<AbortController>()
+  private cliUpdatesInFlight: Promise<CliUpdatesCheckResult> | null = null
   private disposed = false
 
-  constructor(runner?: ProbeCommandRunner) {
+  constructor(runner?: ProbeCommandRunner, options?: ProbeServiceOptions) {
     this.runner = runner ?? ((cmd, args, timeoutMs) => this.runTrackedCommand(cmd, args, timeoutMs))
+    this.fetchFn = options?.fetchFn ?? ((url, init) => globalThis.fetch(url, init))
+    this.nowFn = options?.now ?? (() => Date.now())
+    this.cliUpdateTimeoutMs = options?.cliUpdateTimeoutMs ?? CLI_UPDATE_FETCH_TIMEOUT_MS
   }
 
   private async runTrackedCommand(
@@ -404,16 +431,26 @@ export class ProbeService {
   }
 
   async probeAgy(): Promise<CliProbeItem> {
+    const minRecommendedVersion = CLI_VERSION_BASELINES.agy
     const res = await this.runner('agy', ['--version'])
     if (res.exitCode === 0) {
       const rawVersion = res.stdout.trim().split(/\r?\n/)[0] || null
       const version = rawVersion ? sanitizeDoctorText(rawVersion) : null
+      const compatibility = evaluateCliCompatibility(true, version, minRecommendedVersion)
+      const baseMsg = version ? `Antigravity CLI 就绪 (${version})` : 'Antigravity CLI 就绪'
+      const message =
+        compatibility === 'outdated'
+          ? `${baseMsg}，低于推荐基线 ${minRecommendedVersion}，部分 ACP 能力可能异常，建议运行 agy update 升级`
+          : baseMsg
       return {
         name: 'agy',
         available: true,
         version,
         executablePath: 'agy',
-        message: version ? `Antigravity CLI 就绪 (${version})` : 'Antigravity CLI 就绪'
+        message,
+        minRecommendedVersion,
+        compatibility,
+        upgradeCommand: 'agy update'
       }
     }
     return {
@@ -421,11 +458,15 @@ export class ProbeService {
       available: false,
       version: null,
       executablePath: null,
-      message: `未检测到 agy CLI：${sanitizeProbeStderr(res.stderr, '请确认已安装并加入 PATH')}`
+      message: `未检测到 agy CLI：${sanitizeProbeStderr(res.stderr, '请确认已安装并加入 PATH')}`,
+      minRecommendedVersion,
+      compatibility: 'missing',
+      upgradeCommand: 'agy update'
     }
   }
 
   async probeCodex(): Promise<CliProbeItem> {
+    const minRecommendedVersion = CLI_VERSION_BASELINES.codex
     const res = await this.runner('codex', ['app-server', '--print-startup-config'])
     if (res.exitCode === 0) {
       let version: string | null = null
@@ -440,12 +481,21 @@ export class ProbeService {
         const rawVersion = res.stdout.trim().split(/\r?\n/)[0] || null
         version = rawVersion ? sanitizeDoctorText(rawVersion) : null
       }
+      const compatibility = evaluateCliCompatibility(true, version, minRecommendedVersion)
+      const baseMsg = version ? `Codex app-server 就绪 (${version})` : 'Codex app-server 就绪'
+      const message =
+        compatibility === 'outdated'
+          ? `${baseMsg}，低于推荐基线 ${minRecommendedVersion}，部分 app-server 协议可能异常，建议运行 codex update 升级`
+          : baseMsg
       return {
         name: 'codex',
         available: true,
         version,
         executablePath: 'codex',
-        message: version ? `Codex app-server 就绪 (${version})` : 'Codex app-server 就绪',
+        message,
+        minRecommendedVersion,
+        compatibility,
+        upgradeCommand: 'codex update',
         ...(details ? { details } : {})
       }
     }
@@ -454,7 +504,10 @@ export class ProbeService {
       available: false,
       version: null,
       executablePath: null,
-      message: `未检测到 codex CLI：${sanitizeProbeStderr(res.stderr, '请确认已安装并加入 PATH')}`
+      message: `未检测到 codex CLI：${sanitizeProbeStderr(res.stderr, '请确认已安装并加入 PATH')}`,
+      minRecommendedVersion,
+      compatibility: 'missing',
+      upgradeCommand: 'codex update'
     }
   }
 
@@ -515,6 +568,204 @@ export class ProbeService {
     }
   }
 
+  private async fetchJsonWithTimeout(
+    url: string,
+    headers: Record<string, string>
+  ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; error: string }> {
+    if (this.disposed) {
+      return { ok: false, error: 'ProbeService 已释放' }
+    }
+    const ac = new AbortController()
+    this.activeControllers.add(ac)
+    const timer = setTimeout(() => ac.abort(), this.cliUpdateTimeoutMs)
+    try {
+      const response = await this.fetchFn(url, {
+        method: 'GET',
+        headers,
+        signal: ac.signal
+      })
+      if (response.status === 403 || response.status === 429) {
+        return { ok: false, error: '上游版本查询触发频率限制，请稍后重试' }
+      }
+      if (!response.ok) {
+        return { ok: false, error: `HTTP ${response.status}` }
+      }
+      const text = await response.text()
+      if (Buffer.byteLength(text, 'utf8') > CLI_UPDATE_MAX_RESPONSE_BYTES) {
+        return { ok: false, error: '响应体积超出安全上限' }
+      }
+      const parsed = JSON.parse(text) as unknown
+      if (!isPlainRecord(parsed)) {
+        return { ok: false, error: '响应 JSON 格式无效' }
+      }
+      return { ok: true, data: parsed }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return { ok: false, error: '查询超时，请检查网络连接' }
+      }
+      return {
+        ok: false,
+        error: sanitizeDoctorText(err instanceof Error ? err.message : String(err)).slice(0, 180)
+      }
+    } finally {
+      clearTimeout(timer)
+      this.activeControllers.delete(ac)
+    }
+  }
+
+  private async fetchLatestCodexVersion(): Promise<
+    { ok: true; latestVersion: string; releaseUrl: string } | { ok: false; error: string }
+  > {
+    const npmRes = await this.fetchJsonWithTimeout(CODEX_NPM_LATEST_URL, {
+      Accept: 'application/json',
+      'User-Agent': 'Patchbay'
+    })
+    if (npmRes.ok) {
+      const ver = normalizeSemverString(
+        typeof npmRes.data.version === 'string' ? npmRes.data.version : null
+      )
+      if (ver) {
+        return { ok: true, latestVersion: ver, releaseUrl: CODEX_RELEASES_PAGE_URL }
+      }
+    }
+
+    const ghRes = await this.fetchJsonWithTimeout(CODEX_GITHUB_LATEST_URL, {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'Patchbay'
+    })
+    if (ghRes.ok) {
+      const tag = typeof ghRes.data.tag_name === 'string' ? ghRes.data.tag_name : null
+      const ver = normalizeSemverString(tag)
+      if (ver) {
+        return { ok: true, latestVersion: ver, releaseUrl: CODEX_RELEASES_PAGE_URL }
+      }
+    }
+
+    return {
+      ok: false,
+      error: npmRes.ok ? '未解析到有效版本号' : npmRes.error
+    }
+  }
+
+  /**
+   * Manually triggered, strictly read-only CLI remote update check:
+   * - `codex`: queries public npm registry (with GitHub Releases fallback) via HTTP without running updates.
+   * - `agy`: explicitly reports `unsupported` because `agy update` has no read-only check flag and no public version API.
+   */
+  async checkCliUpdates(): Promise<CliUpdatesCheckResult> {
+    if (this.cliUpdatesInFlight) {
+      return this.cliUpdatesInFlight
+    }
+    const promise = this.performCheckCliUpdates().finally(() => {
+      if (this.cliUpdatesInFlight === promise) {
+        this.cliUpdatesInFlight = null
+      }
+    })
+    this.cliUpdatesInFlight = promise
+    return promise
+  }
+
+  private async performCheckCliUpdates(): Promise<CliUpdatesCheckResult> {
+    const [agyProbe, codexProbe, codexRemote] = await Promise.all([
+      this.probeAgy(),
+      this.probeCodex(),
+      this.fetchLatestCodexVersion()
+    ])
+    const checkedAt = this.nowFn()
+
+    const codexCurrent = normalizeSemverString(codexProbe.version) ?? codexProbe.version
+    const codexCompat = codexProbe.compatibility ?? 'missing'
+    let codexItem: CliRemoteUpdateItem
+    if (!codexRemote.ok) {
+      codexItem = {
+        name: 'codex',
+        availableLocally: codexProbe.available,
+        currentVersion: codexCurrent,
+        minRecommendedVersion: CLI_VERSION_BASELINES.codex,
+        compatibility: codexCompat,
+        remoteStatus: 'error',
+        latestVersion: null,
+        releaseUrl: CODEX_RELEASES_PAGE_URL,
+        upgradeCommand: 'codex update',
+        alternativeUpgradeCommand: 'npm i -g @openai/codex@latest',
+        message: `Codex 远端版本查询失败：${codexRemote.error}`,
+        checkedAt
+      }
+    } else if (!codexProbe.available) {
+      codexItem = {
+        name: 'codex',
+        availableLocally: false,
+        currentVersion: null,
+        minRecommendedVersion: CLI_VERSION_BASELINES.codex,
+        compatibility: 'missing',
+        remoteStatus: 'update-available',
+        latestVersion: codexRemote.latestVersion,
+        releaseUrl: codexRemote.releaseUrl,
+        upgradeCommand: 'npm i -g @openai/codex@latest',
+        alternativeUpgradeCommand: 'codex update',
+        message: `本机未安装 codex CLI；官方最新版本为 ${codexRemote.latestVersion}`,
+        checkedAt
+      }
+    } else if (isVersionNewer(codexRemote.latestVersion, codexCurrent)) {
+      codexItem = {
+        name: 'codex',
+        availableLocally: true,
+        currentVersion: codexCurrent,
+        minRecommendedVersion: CLI_VERSION_BASELINES.codex,
+        compatibility: codexCompat,
+        remoteStatus: 'update-available',
+        latestVersion: codexRemote.latestVersion,
+        releaseUrl: codexRemote.releaseUrl,
+        upgradeCommand: 'codex update',
+        alternativeUpgradeCommand: 'npm i -g @openai/codex@latest',
+        message: `发现 Codex CLI 新版本：${codexCurrent ?? '未知'} → ${codexRemote.latestVersion}（建议在无活跃任务时手动升级）`,
+        checkedAt
+      }
+    } else {
+      codexItem = {
+        name: 'codex',
+        availableLocally: true,
+        currentVersion: codexCurrent,
+        minRecommendedVersion: CLI_VERSION_BASELINES.codex,
+        compatibility: codexCompat,
+        remoteStatus: 'up-to-date',
+        latestVersion: codexRemote.latestVersion,
+        releaseUrl: codexRemote.releaseUrl,
+        upgradeCommand: 'codex update',
+        alternativeUpgradeCommand: 'npm i -g @openai/codex@latest',
+        message: `Codex CLI 已是最新版本 (${codexCurrent ?? codexRemote.latestVersion})`,
+        checkedAt
+      }
+    }
+
+    const agyCurrent = normalizeSemverString(agyProbe.version) ?? agyProbe.version
+    const agyCompat = agyProbe.compatibility ?? 'missing'
+    const agyItem: CliRemoteUpdateItem = {
+      name: 'agy',
+      availableLocally: agyProbe.available,
+      currentVersion: agyCurrent,
+      minRecommendedVersion: CLI_VERSION_BASELINES.agy,
+      compatibility: agyCompat,
+      remoteStatus: 'unsupported',
+      latestVersion: null,
+      releaseUrl: null,
+      upgradeCommand: 'agy update',
+      alternativeUpgradeCommand: null,
+      message: !agyProbe.available
+        ? '本机未检测到 agy CLI；Antigravity CLI 暂未提供公开只读版本查询接口。'
+        : agyCompat === 'outdated'
+          ? `当前 agy ${agyCurrent ?? ''} 低于推荐基线 ${CLI_VERSION_BASELINES.agy}；agy 暂不支持只读远端版本检测，请在无活跃任务时手动执行 agy update。`
+          : `当前 agy ${agyCurrent ?? '已就绪'}（满足基线 >= ${CLI_VERSION_BASELINES.agy}）；agy 暂不支持无副作用远端检查，如需更新请在无活跃任务时手动执行 agy update。`,
+      checkedAt
+    }
+
+    return {
+      checkedAt,
+      codex: codexItem,
+      agy: agyItem
+    }
+  }
+
   async runDoctorDiagnostics(options: DoctorDiagnosticsOptions): Promise<DoctorDiagnosticsReport> {
     const probe = await this.probeAll({ svnPath: options.svnPath ?? null })
     const checkedAt = Date.now()
@@ -527,13 +778,22 @@ export class ProbeService {
       version: item.version ? sanitizeDoctorText(item.version) : null,
       executablePath: item.executablePath ? sanitizeDoctorText(item.executablePath) : null,
       message: sanitizeDoctorText(item.message),
-      upgradeHint: getUpgradeHint(item.name)
+      upgradeHint: getUpgradeHint(item.name),
+      ...(item.minRecommendedVersion !== undefined
+        ? { minRecommendedVersion: item.minRecommendedVersion }
+        : {}),
+      ...(item.compatibility !== undefined ? { compatibility: item.compatibility } : {})
     })
 
     const hasConfiguredSvn = Boolean(options.svnPath && options.svnPath.trim())
+    const resolveEngineSeverity = (item: CliProbeItem): DoctorCheckSeverity => {
+      if (!item.available) return bothEnginesMissing ? 'error' : 'warn'
+      if (item.compatibility === 'outdated') return 'warn'
+      return 'ok'
+    }
     const cli = {
-      agy: toDoctorCli(probe.agy, probe.agy.available ? 'ok' : bothEnginesMissing ? 'error' : 'warn'),
-      codex: toDoctorCli(probe.codex, probe.codex.available ? 'ok' : bothEnginesMissing ? 'error' : 'warn'),
+      agy: toDoctorCli(probe.agy, resolveEngineSeverity(probe.agy)),
+      codex: toDoctorCli(probe.codex, resolveEngineSeverity(probe.codex)),
       git: toDoctorCli(probe.git, probe.git.available ? 'ok' : 'warn'),
       svn: toDoctorCli(probe.svn, probe.svn.available ? 'ok' : hasConfiguredSvn ? 'warn' : 'ok')
     }
@@ -663,7 +923,7 @@ export class ProbeService {
       ...(['agy', 'codex', 'git', 'svn'] as const).map((k) => {
         const c = cli[k]
         const ver = c.version ?? 'n/a'
-        const statusLabel = c.available ? 'OK' : c.severity.toUpperCase()
+        const statusLabel = c.severity.toUpperCase()
         return `- ${k}: ${statusLabel} (version=${ver}) | ${c.message}`
       }),
       '',

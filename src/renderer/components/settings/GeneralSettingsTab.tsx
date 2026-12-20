@@ -3,6 +3,7 @@ import { Bell, MessageSquare, Monitor, Moon, Sun, Volume2 } from 'lucide-react'
 import type { DesktopCloseBehavior } from '@shared/types'
 import { playDesktopNotificationSound } from '../../utils/desktopSound'
 import { ACCENT_THEME_OPTIONS } from '../../utils/settingsHelpers'
+import { AppUpdateSettingsSection } from './AppUpdateSettingsSection'
 import { useSettingsDraft } from './SettingsDraftContext'
 
 export const GeneralSettingsTab: React.FC = () => {
@@ -30,7 +31,8 @@ export const GeneralSettingsTab: React.FC = () => {
   } = draft
 
   return (
-    <fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>
+    <>
+      <fieldset className="settings-fieldset" disabled={isReadOnlyRemote}>
       <div
         className={sectionClass('section-appearance')}
         data-settings-section="section-appearance"
@@ -388,6 +390,11 @@ export const GeneralSettingsTab: React.FC = () => {
           </div>
         </div>
       </div>
-    </fieldset>
+      </fieldset>
+
+      <div className="settings-divider" />
+
+      <AppUpdateSettingsSection />
+    </>
   )
 }

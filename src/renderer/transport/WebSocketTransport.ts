@@ -1112,6 +1112,19 @@ export class WebSocketTransport implements IPatchbayTransport {
       'exportDiagnosticsZip',
       options
     )
+  getAppUpdateStatus = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getAppUpdateStatus']>>>(
+      'getAppUpdateStatus'
+    )
+  checkAppUpdates = (options?: Parameters<IPatchbayTransport['checkAppUpdates']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['checkAppUpdates']>>>(
+      'checkAppUpdates',
+      options
+    )
+  checkCliUpdates = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['checkCliUpdates']>>>(
+      'checkCliUpdates'
+    )
   listEngineModels = (
     engine: Parameters<IPatchbayTransport['listEngineModels']>[0],
     options?: Parameters<IPatchbayTransport['listEngineModels']>[1]

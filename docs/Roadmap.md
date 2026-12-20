@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`v0.1.0`（Windows x64）已于 `2026-12-20` 正式开源发布；立项至 G、`P10`（Git Worktree 托管，封板 `375fc93`）与 `P11`（SQLite FTS5 全文索引与脱敏诊断 ZIP，封板 `a352f92`）共 127 项自动阶段已归档，`v0.2.0` / `P12`（**待发截图应用内 Canvas 轻标注弹窗**）全部 4 项自动阶段（`P12.PLAN` + `P12.1`–`P12.3`）及后续安全加固均已合入 `main`。
-- **最新交接与治理基线**：[P12.3 收口交接](handoff/P12.3-canvas-annotation-closure.md) · [P12.2 标注弹窗与接线交接](handoff/P12.2-annotator-modal-and-composer-wiring.md) · [P12.1 标注引擎交接](handoff/P12.1-canvas-annotation-engine.md) · [17-P12 施工图](specs/17-P12-待发截图Canvas轻标注施工图.md) · [P11.4 收口交接](handoff/P11.4-fts5-and-diagnostic-zip-closure.md) · [16-P11 施工图](specs/16-P11-FTS5全文索引与脱敏诊断ZIP施工图.md) · [P10.5 收口交接](handoff/P10.5-git-worktree-closure.md) · [Windows RC 验收](handoff/V0.1-RC.md) · [handoff/G.FINAL-architecture-governance-closure.md](handoff/G.FINAL-architecture-governance-closure.md) · [reviews/governance-closure-report.md](reviews/governance-closure-report.md) · [reviews/release-readiness-report.md](reviews/release-readiness-report.md) · [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) · [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md)。
-- **下一步直接执行**：当前自动推进队列已全部完成，按 [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) 完成 `M-P10.1` / `M-P11.1` / `M-P12.1` 桌面抽检（及择机补齐移动端真机），准备下一版本 `v0.2.0` 发布。
+- **当前阶段**：`v0.1.0`（Windows x64）已于 `2026-12-20` 正式开源发布；立项至 G、`P10`–`P12` 已归档/合入 `main`，`v0.2.0` / `P13`（**GitHub Releases 应用检查更新与 CLI 兼容基线治理**）全部 4 项自动阶段（`P13.PLAN` + `P13.1`–`P13.3`）均已完成并通过全仓验收。
+- **最新交接与治理基线**：[P13.3 收口交接](handoff/P13.3-app-updates-and-cli-compat-closure.md) · [18-P13 施工图](specs/18-P13-应用更新检查与CLI兼容治理施工图.md) · [P12.3 收口交接](handoff/P12.3-canvas-annotation-closure.md) · [P12.2 标注弹窗与接线交接](handoff/P12.2-annotator-modal-and-composer-wiring.md) · [P12.1 标注引擎交接](handoff/P12.1-canvas-annotation-engine.md) · [17-P12 施工图](specs/17-P12-待发截图Canvas轻标注施工图.md) · [P11.4 收口交接](handoff/P11.4-fts5-and-diagnostic-zip-closure.md) · [16-P11 施工图](specs/16-P11-FTS5全文索引与脱敏诊断ZIP施工图.md) · [P10.5 收口交接](handoff/P10.5-git-worktree-closure.md) · [Windows RC 验收](handoff/V0.1-RC.md) · [handoff/G.FINAL-architecture-governance-closure.md](handoff/G.FINAL-architecture-governance-closure.md) · [reviews/governance-closure-report.md](reviews/governance-closure-report.md) · [reviews/release-readiness-report.md](reviews/release-readiness-report.md) · [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) · [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md)。
+- **下一步直接执行**：当前自动推进队列已全部完成，按 [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) 完成 `M-P10.1` / `M-P11.1` / `M-P12.1` / `M-P13.1` 桌面抽检（及择机补齐移动端真机），准备下一版本 `v0.2.0` 发布。
 
 ## 细分专题索引（`docs/roadmap/`）
 
@@ -42,6 +42,7 @@
 | **P10** | `v0.2.0` Git Worktree 托管与「Fork 会话到新 Worktree」 | 6 / 6 | 待手测 `M-P10.1` | [15-P10-GitWorktree托管施工图](specs/15-P10-GitWorktree托管施工图.md) · [归档](roadmap/01-已完成阶段归档.md) |
 | **P11** | `v0.2.0` SQLite FTS5 持久化全文索引与脱敏诊断 ZIP 导出 | 5 / 5 | 待手测 `M-P11.1` | [16-P11-FTS5全文索引与脱敏诊断ZIP施工图](specs/16-P11-FTS5全文索引与脱敏诊断ZIP施工图.md) · [归档](roadmap/01-已完成阶段归档.md) |
 | **P12** | `v0.2.0` 待发截图应用内 Canvas 轻标注弹窗 | 4 / 4 | 待手测 `M-P12.1` | [17-P12-待发截图Canvas轻标注施工图](specs/17-P12-待发截图Canvas轻标注施工图.md) |
+| **P13** | `v0.2.0` GitHub Releases 应用检查更新与 CLI 兼容基线治理 | 4 / 4 | 待手测 `M-P13.1` | [18-P13-应用更新检查与CLI兼容治理施工图](specs/18-P13-应用更新检查与CLI兼容治理施工图.md) |
 
 ---
 
@@ -56,6 +57,13 @@
 - [x] **P12.1** 纯前端零依赖 Canvas 2D 矢量标注引擎、高 DPI 双向坐标映射、防 OOM 尺寸/像素校验（`8192×8192`）、不可变 Undo/Redo 命令栈、确定性马赛克渲染器与 1:1 原图导出核心（纯逻辑 + 算法单测） | Spec: [17-P12-待发截图Canvas轻标注施工图.md](specs/17-P12-待发截图Canvas轻标注施工图.md) | 验收: `npm run typecheck && npm run test:run -- tests/p12-annotation-engine.test.ts` | 交接: [P12.1-canvas-annotation-engine.md](handoff/P12.1-canvas-annotation-engine.md)
 - [x] **P12.2** [CHECKPOINT] 独立懒加载 `ImageAnnotatorModal` 弹窗、工具栏与 IME 安全文字浮层、分层键盘隔离（`Ctrl+Z`/`Ctrl+Y`/`Esc`/`Enter` 不穿透）、ObjectURL 释放及 `useSessionComposer` 无损原地替换/一键「还原原图」接线（严守 `ChatPane.tsx <= 1,650`、`PromptComposer.tsx <= 1,000` 与零后端改动） | Spec: [17-P12-待发截图Canvas轻标注施工图.md](specs/17-P12-待发截图Canvas轻标注施工图.md) | 验收: `npm run typecheck && npm run test:run -- tests/p12-annotator-ui-and-composer.test.ts tests/p12-annotation-engine.test.ts tests/g3-chat-pane-hooks.test.ts tests/g3-prompt-composer-split.test.ts tests/chat-attachments-paste-and-lists.test.ts && npm run build` | 交接: [P12.2-annotator-modal-and-composer-wiring.md](handoff/P12.2-annotator-modal-and-composer-wiring.md)
 - [x] **P12.3** [CHECKPOINT] 边界硬化回归（高 DPI/OOM/远端 `10 MB` vs 本地 `20 MB`/ObjectURL 零泄漏/键盘隔离/零后端与行数静检）、登记 `M-P12.1`、更新 `AGENTS.md` 路由表与 P12 全量回归收口 | Spec: [17-P12-待发截图Canvas轻标注施工图.md](specs/17-P12-待发截图Canvas轻标注施工图.md) | 验收: `npm run typecheck && npm run lint && npm run test:run && npm run build` | 交接: [P12.3-canvas-annotation-closure.md](handoff/P12.3-canvas-annotation-closure.md)
+
+### P13：`v0.2.0` GitHub Releases 应用检查更新与 CLI 兼容基线治理（4 / 4）
+
+- [x] **P13.PLAN** [PLAN] [CHECKPOINT] 基于 `release.yml` / `electron-builder.yml` / `ProbeService` 现状与双 CLI 实测完成零依赖 GitHub Releases 轻量检查与 CLI 本地基线/按需新版探测方案签认 | Spec: [18-P13-应用更新检查与CLI兼容治理施工图.md](specs/18-P13-应用更新检查与CLI兼容治理施工图.md)
+- [x] **P13.1** 共享更新与 CLI 兼容契约、`SettingsStore.updates` 持久化校验、`VersionUtils`、`AppUpdateService`（ETag/304/冷却/白名单 URL/跳过版本）及 `ProbeService` 本地兼容基线与 `checkCliUpdates` 核心实现与单测 | Spec: [18-P13-应用更新检查与CLI兼容治理施工图.md](specs/18-P13-应用更新检查与CLI兼容治理施工图.md) | 验收: `npm run typecheck && npm run test:run -- tests/p13-updates-and-cli-compat.test.ts` | 交接: [P13.3-app-updates-and-cli-compat-closure.md](handoff/P13.3-app-updates-and-cli-compat-closure.md)
+- [x] **P13.2** `PatchbayCore` / `IPatchbayTransport` / `registerIpc` / `RemotePolicyGuard`（L1 只读状态 + L3 主机独占检查）/ `ElectronIpcTransport` / `WebSocketTransport`、`protocol/v1` 契约刷新与 `workspaceStore` 启动静默检查接线 | Spec: [18-P13-应用更新检查与CLI兼容治理施工图.md](specs/18-P13-应用更新检查与CLI兼容治理施工图.md) | 验收: `npm run typecheck && npm run check:gateway-contract && npm run test:run -- tests/gateway-android-p0.test.ts tests/p13-updates-and-cli-compat.test.ts` | 交接: [P13.3-app-updates-and-cli-compat-closure.md](handoff/P13.3-app-updates-and-cli-compat-closure.md)
+- [x] **P13.3** [CHECKPOINT] `StatusBar` 更新徽章、`AppUpdateSettingsSection`（版本/Release Notes/外链下载/跳过此版本/设置搜索）、`CliUpdateControls`（基线告警/`codex` 新版/活跃会话二次确认终端升级）及全仓验证与收口交接 | Spec: [18-P13-应用更新检查与CLI兼容治理施工图.md](specs/18-P13-应用更新检查与CLI兼容治理施工图.md) | 验收: `npm run typecheck && npm run lint && npm run test:run && npm run check:gateway-contract && npm run build` | 交接: [P13.3-app-updates-and-cli-compat-closure.md](handoff/P13.3-app-updates-and-cli-compat-closure.md)
 
 ---
 

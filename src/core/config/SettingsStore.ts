@@ -22,6 +22,7 @@ import type {
   TtlPolicyConfig,
   TurnWatchdogSettings,
   UiDensity,
+  UpdateCheckSettings,
   VcsKind,
   WorkbenchPreferencesSettings
 } from '@shared/types'
@@ -183,6 +184,12 @@ export const DEFAULT_BACKUP_SETTINGS: BackupSettings = {
   autoEnabled: true,
   keepCount: 7,
   intervalHours: 24
+}
+
+export const DEFAULT_UPDATE_CHECK_SETTINGS: UpdateCheckSettings = {
+  autoCheckEnabled: true,
+  includePrerelease: false,
+  skippedVersion: null
 }
 
 export const CHAT_FONT_SIZE_MIN = 12
@@ -392,7 +399,8 @@ export const DEFAULT_SETTINGS: PatchbaySettings = {
   pinnedSessionGroupIds: [],
   previousRootPathsByProject: {},
   worktreeRootDir: null,
-  maxManagedWorktreesPerProject: DEFAULT_MAX_MANAGED_WORKTREES_PER_PROJECT
+  maxManagedWorktreesPerProject: DEFAULT_MAX_MANAGED_WORKTREES_PER_PROJECT,
+  updates: DEFAULT_UPDATE_CHECK_SETTINGS
 }
 
 function isColorMode(value: unknown): value is ColorMode {
@@ -614,6 +622,30 @@ function sanitizeArgsTemplate(raw: unknown, fallbackPreset: ExternalIdePresetId)
   return [...DEFAULT_EXTERNAL_IDE_ARGS_BY_PRESET[fallbackPreset]]
 }
 
+function sanitizeUpdateCheckSettings(
+  raw?: Partial<UpdateCheckSettings> | null
+): UpdateCheckSettings {
+  const input = raw && typeof raw === 'object' ? raw : {}
+  const skipped =
+    typeof input.skippedVersion === 'string' &&
+    input.skippedVersion.trim().length > 0 &&
+    !input.skippedVersion.includes('\0') &&
+    input.skippedVersion.trim().length <= 64
+      ? input.skippedVersion.trim().replace(/^v/i, '')
+      : null
+  return {
+    autoCheckEnabled:
+      typeof input.autoCheckEnabled === 'boolean'
+        ? input.autoCheckEnabled
+        : DEFAULT_UPDATE_CHECK_SETTINGS.autoCheckEnabled,
+    includePrerelease:
+      typeof input.includePrerelease === 'boolean'
+        ? input.includePrerelease
+        : DEFAULT_UPDATE_CHECK_SETTINGS.includePrerelease,
+    skippedVersion: skipped
+  }
+}
+
 function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): PatchbaySettings {
   const input = raw ?? {}
   return {
@@ -739,7 +771,8 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
     pinnedSessionGroupIds: sanitizePinnedGroupIds(input.pinnedSessionGroupIds),
     previousRootPathsByProject: sanitizePreviousRootPathsByProject(input.previousRootPathsByProject),
     worktreeRootDir: sanitizeWorktreeRootDir(input.worktreeRootDir),
-    maxManagedWorktreesPerProject: sanitizeMaxManagedWorktrees(input.maxManagedWorktreesPerProject)
+    maxManagedWorktreesPerProject: sanitizeMaxManagedWorktrees(input.maxManagedWorktreesPerProject),
+    updates: sanitizeUpdateCheckSettings(input.updates)
   }
 }
 
@@ -916,7 +949,13 @@ export class SettingsStore {
       previousRootPathsByProject:
         patch.previousRootPathsByProject !== undefined
           ? patch.previousRootPathsByProject
-          : current.previousRootPathsByProject ?? {}
+          : current.previousRootPathsByProject ?? {},
+      updates: patch.updates
+        ? {
+            ...(current.updates ?? DEFAULT_UPDATE_CHECK_SETTINGS),
+            ...patch.updates
+          }
+        : current.updates ?? DEFAULT_UPDATE_CHECK_SETTINGS
     })
     this.writeAtomic(next)
     this.cached = next

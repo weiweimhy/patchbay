@@ -3,6 +3,8 @@ import type { EngineId, ReasoningSummaryLevel, UnifiedMode } from '@shared/event
 import type { TransportMode } from '@shared/gateway'
 import type { IPatchbayTransport } from '@shared/transport'
 import type {
+  AppUpdateCheckOptions,
+  AppUpdateCheckResult,
   CreateWorktreeInput,
   EnvironmentProbeResult,
   InterruptedSessionRecoveryItem,
@@ -65,9 +67,12 @@ export interface WorkspaceState {
   selectedSessionIds: string[]
   settings: PatchbaySettings | null
   probe: EnvironmentProbeResult | null
+  appUpdate: AppUpdateCheckResult | null
+  checkingAppUpdate: boolean
   settingsOpen: boolean
   settingsTab: SettingsTabId
   settingsFocusProjectId: string | null
+  settingsFocusSectionId: string | null
   onboardingOpen: boolean
   usageReportOpen: boolean
   cliHistoryImportOpen: boolean
@@ -79,10 +84,14 @@ export interface WorkspaceState {
   refreshWorkspace(): Promise<void>
   dismissInterruptedSessions(sessionIds?: string[]): void
   refreshProbe(): Promise<void>
+  refreshAppUpdateStatus(): Promise<AppUpdateCheckResult | null>
+  checkAppUpdates(options?: AppUpdateCheckOptions): Promise<AppUpdateCheckResult | null>
   updateSettings(patch: Partial<PatchbaySettings>): Promise<void>
   setSettingsOpen(open: boolean): void
   setSettingsTab(tab: SettingsTabId): void
   openSettingsTab(tab: SettingsTabId): void
+  openSettingsSection(tab: SettingsTabId, sectionId: string): void
+  clearSettingsFocusSectionId(): void
   openProjectDefaultsSettings(projectId: string): void
   clearSettingsFocusProjectId(): void
   setOnboardingOpen(open: boolean): void
@@ -230,6 +239,8 @@ export interface WorkspaceStoreDeps {
         | 'createWorktree'
         | 'removeWorktree'
         | 'pruneWorktrees'
+        | 'getAppUpdateStatus'
+        | 'checkAppUpdates'
       >
     >
   getTransportMode: () => TransportMode
@@ -245,6 +256,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
   let projectMutationSeq = 0
   let sessionCreateSeq = 0
   let probeSeq = 0
+  let appUpdateSeq = 0
   let settingsSeq = 0
   const inFlightRelocateProjects = new Set<string>()
   const recentLocalRelocateByProject = new Map<string, { nextRootPath: string; ts: number }>()
@@ -271,9 +283,12 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
     selectedSessionIds: [],
     settings: null,
     probe: null,
+    appUpdate: null,
+    checkingAppUpdate: false,
     settingsOpen: false,
     settingsTab: 'general',
     settingsFocusProjectId: null,
+    settingsFocusSectionId: null,
     onboardingOpen: false,
     usageReportOpen: false,
     cliHistoryImportOpen: false,
@@ -307,8 +322,12 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
         selectedSessionIds: [],
         settings: null,
         probe: null,
+        appUpdate: null,
+        checkingAppUpdate: false,
         settingsOpen: false,
         settingsTab: 'general',
+        settingsFocusProjectId: null,
+        settingsFocusSectionId: null,
         onboardingOpen: false,
         usageReportOpen: false,
         cliHistoryImportOpen: false,
@@ -449,16 +468,55 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
       set({ probe })
     },
 
+    async refreshAppUpdateStatus() {
+      if (typeof deps.transport.getAppUpdateStatus !== 'function') return null
+      const request = generation
+      const seq = ++appUpdateSeq
+      try {
+        const appUpdate = await deps.transport.getAppUpdateStatus()
+        if (request !== generation || seq !== appUpdateSeq) return null
+        set({ appUpdate })
+        return appUpdate
+      } catch {
+        return null
+      }
+    },
+
+    async checkAppUpdates(options) {
+      if (typeof deps.transport.checkAppUpdates !== 'function') return null
+      const request = generation
+      const seq = ++appUpdateSeq
+      set({ checkingAppUpdate: true })
+      try {
+        const appUpdate = await deps.transport.checkAppUpdates(options)
+        if (request !== generation || seq !== appUpdateSeq) return null
+        set({ appUpdate, checkingAppUpdate: false })
+        return appUpdate
+      } catch (err) {
+        if (request === generation && seq === appUpdateSeq) {
+          set({ checkingAppUpdate: false })
+        }
+        throw err
+      }
+    },
+
     async updateSettings(patch) {
       const request = generation
       const seq = ++settingsSeq
       const settings = await deps.transport.updateSettings(patch)
       if (request !== generation || seq !== settingsSeq) return
       set({ settings })
+      if (patch.updates !== undefined) {
+        void get().refreshAppUpdateStatus()
+      }
     },
 
     setSettingsOpen(open) {
-      set(open ? { settingsOpen: true } : { settingsOpen: false, settingsFocusProjectId: null })
+      set(
+        open
+          ? { settingsOpen: true }
+          : { settingsOpen: false, settingsFocusProjectId: null, settingsFocusSectionId: null }
+      )
     },
 
     setSettingsTab(tab) {
@@ -467,6 +525,14 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
 
     openSettingsTab(tab) {
       set({ settingsTab: tab, settingsOpen: true })
+    },
+
+    openSettingsSection(tab, sectionId) {
+      set({ settingsTab: tab, settingsOpen: true, settingsFocusSectionId: sectionId })
+    },
+
+    clearSettingsFocusSectionId() {
+      set({ settingsFocusSectionId: null })
     },
 
     openProjectDefaultsSettings(projectId) {

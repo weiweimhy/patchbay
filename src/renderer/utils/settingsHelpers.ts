@@ -95,6 +95,8 @@ export interface SettingsDraftSnapshot {
   ttlPendingBaselinesDays: string
   ttlCheckpointsAndHandoffDays: string
   ttlMaxDiskGb: string
+  updateAutoCheckEnabled: boolean
+  updateIncludePrerelease: boolean
 }
 
 export interface DirtySettingsAreas {
@@ -252,7 +254,9 @@ export function buildSettingsDraftFromSettings(settings: PatchbaySettings): Sett
     ttlAcceptedBaselinesDays: String(ttl.acceptedBaselinesDays),
     ttlPendingBaselinesDays: String(ttl.pendingBaselinesDays),
     ttlCheckpointsAndHandoffDays: String(ttl.checkpointsAndHandoffDays),
-    ttlMaxDiskGb: formatDiskGbInput(ttl.maxDiskBytes)
+    ttlMaxDiskGb: formatDiskGbInput(ttl.maxDiskBytes),
+    updateAutoCheckEnabled: settings.updates?.autoCheckEnabled !== false,
+    updateIncludePrerelease: settings.updates?.includePrerelease === true
   }
 }
 
@@ -307,7 +311,9 @@ export function getDirtySettingsAreas(
     baseline.ttlAcceptedBaselinesDays.trim() !== current.ttlAcceptedBaselinesDays.trim() ||
     baseline.ttlPendingBaselinesDays.trim() !== current.ttlPendingBaselinesDays.trim() ||
     baseline.ttlCheckpointsAndHandoffDays.trim() !== current.ttlCheckpointsAndHandoffDays.trim() ||
-    baseline.ttlMaxDiskGb.trim() !== current.ttlMaxDiskGb.trim()
+    baseline.ttlMaxDiskGb.trim() !== current.ttlMaxDiskGb.trim() ||
+    baseline.updateAutoCheckEnabled !== current.updateAutoCheckEnabled ||
+    baseline.updateIncludePrerelease !== current.updateIncludePrerelease
   const svnChanged = baseline.svnPath.trim() !== current.svnPath.trim()
   const baseArgs = JSON.stringify(parseArgsTemplateLines(baseline.ideArgsText))
   const curArgs = JSON.stringify(parseArgsTemplateLines(current.ideArgsText))
@@ -349,7 +355,9 @@ export function getDirtySettingsTabs(
     baseline.notifOnCompleted !== current.notifOnCompleted ||
     baseline.notifOnError !== current.notifOnError ||
     baseline.notifSoundEnabled !== current.notifSoundEnabled ||
-    baseline.notifDnd !== current.notifDnd
+    baseline.notifDnd !== current.notifDnd ||
+    baseline.updateAutoCheckEnabled !== current.updateAutoCheckEnabled ||
+    baseline.updateIncludePrerelease !== current.updateIncludePrerelease
   ) {
     dirty.add('general')
   }
@@ -403,7 +411,9 @@ export function getDirtySettingsTabs(
     baseline.ttlAcceptedBaselinesDays.trim() !== current.ttlAcceptedBaselinesDays.trim() ||
     baseline.ttlPendingBaselinesDays.trim() !== current.ttlPendingBaselinesDays.trim() ||
     baseline.ttlCheckpointsAndHandoffDays.trim() !== current.ttlCheckpointsAndHandoffDays.trim() ||
-    baseline.ttlMaxDiskGb.trim() !== current.ttlMaxDiskGb.trim()
+    baseline.ttlMaxDiskGb.trim() !== current.ttlMaxDiskGb.trim() ||
+    baseline.updateAutoCheckEnabled !== current.updateAutoCheckEnabled ||
+    baseline.updateIncludePrerelease !== current.updateIncludePrerelease
   ) {
     dirty.add('cache')
   }
@@ -1058,6 +1068,15 @@ export const SETTINGS_SEARCH_CATALOG: ReadonlyArray<SettingsSearchEntry> = [
     keywords: ['close', 'tray', 'notification', 'dnd', 'sound', '关闭', '托盘', '通知', '免打扰', '提示音', '声音']
   },
   {
+    id: 'app-updates',
+    tab: 'general',
+    tabLabel: '常规与外观',
+    sectionId: 'section-app-updates',
+    title: '版本与更新（GitHub Releases）',
+    description: '检查 Patchbay 最新开源发行版、预览 Release Notes、跳过版本与预发布渠道开关',
+    keywords: ['update', 'version', 'release', 'github', 'prerelease', 'upgrade', '更新', '版本', '检查更新', '发行版', '预发布', '跳过']
+  },
+  {
     id: 'shortcuts',
     tab: 'shortcuts',
     tabLabel: '快捷键',
@@ -1444,7 +1463,9 @@ export const DEFAULT_FALLBACK_DRAFT: SettingsDraftSnapshot = {
   ttlAcceptedBaselinesDays: '7',
   ttlPendingBaselinesDays: '14',
   ttlCheckpointsAndHandoffDays: '60',
-  ttlMaxDiskGb: '2'
+  ttlMaxDiskGb: '2',
+  updateAutoCheckEnabled: true,
+  updateIncludePrerelease: false
 }
 
 export function applySettingsDraftPatch(
@@ -1482,7 +1503,9 @@ export function resetSettingsDraftTabToDefaults(
         notifOnCompleted: true,
         notifOnError: true,
         notifSoundEnabled: false,
-        notifDnd: false
+        notifDnd: false,
+        updateAutoCheckEnabled: true,
+        updateIncludePrerelease: false
       }
     case 'shortcuts':
       return {

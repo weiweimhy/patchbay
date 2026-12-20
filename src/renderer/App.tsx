@@ -295,6 +295,29 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   const setBrowserConnectionState = useRemoteHostStore((s) => s.setBrowserConnectionState)
   const caps = useRemoteCapabilities()
 
+  const hasAppSettings = Boolean(appSettings)
+  const autoCheckUpdatesEnabled = appSettings?.updates?.autoCheckEnabled !== false
+
+  // Delayed silent GitHub Releases update check on desktop local host (24h core cooldown; silent on failure).
+  // Remote clients only pull the host's cached status read-only.
+  useEffect(() => {
+    if (!hasAppSettings) return
+    const ws = useWorkspaceStore.getState()
+    if (caps.isRemote || !isLocalElectron) {
+      void ws.refreshAppUpdateStatus()
+      return undefined
+    }
+    void ws.refreshAppUpdateStatus()
+    if (!autoCheckUpdatesEnabled) return undefined
+    const timer = window.setTimeout(() => {
+      void useWorkspaceStore
+        .getState()
+        .checkAppUpdates({ force: false })
+        .catch(() => undefined)
+    }, 15_000)
+    return () => window.clearTimeout(timer)
+  }, [autoCheckUpdatesEnabled, hasAppSettings, caps.isRemote, isLocalElectron])
+
   // Plugins are embedded inside RightWorkbench (Plugins view), so no standalone 4th rail occupies app-shell width
   const pluginDockWidth = 0
 

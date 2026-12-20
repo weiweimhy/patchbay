@@ -29,85 +29,24 @@ import { LocalGatewayServer } from '../gateway/LocalGatewayServer'
 import { PatchbayHostMcpServer } from '../mcp/PatchbayHostMcpServer'
 import { SessionReferenceService } from './SessionReferenceService'
 import type {
-  AddApprovalRuleInput,
-  ApprovalAuditEntry,
-  ApprovalRule,
-  BackupArchiveInfo,
-  BackupExportResult,
-  BackupStatus,
-  CacheStats,
-  ChatMessage,
-  ChatMessageFeedback,
-  CliHistoryImportInput,
-  CliHistoryImportResult,
-  CliHistoryScanInput,
-  CliHistoryScanResult,
-  ComposerCatalogResult,
-  CreateGlobalPluginInput, CreateWorktreeInput,
-  DiffBaselineSource,
-  DiffMutationResult,
-  DiagnosticZipExportOptions, DiagnosticZipExportResult, DoctorDiagnosticsReport,
-  EngineQuotaQueryOptions,
-  EngineQuotaSnapshot,
-  EngineSwitchPreview,
-  EnvironmentProbeResult,
-  ExternalIdeConfig,
-  ExternalIdePresetInfo,
-  ExternalFileContentResult,
-  FileContentResult,
-  FileDiffSummary,
-  FileDiffView,
-  FileSearchMatch,
-  FileTreeEntry,
-  ForkSessionInput,
-  ForkSessionResult,
-  GlobalPlugin,
-  GlobalPluginState,
-  HandoffFileContent,
-  HandoffFileMeta,
-  InterruptedSessionRecoveryItem,
-  MarkdownExportOptions,
-  MarkdownExportResult,
-  OpenInExternalIdeInput,
-  OpenInExternalIdeResult,
-  PatchbaySettings,
-  PinnedSkillBinding,
-  Project, ProjectGroup, PruneWorktreesResult, RebuildSearchIndexResult,
-  RelocateProjectOptions, RelocateProjectResult,
-  RemoveApprovalRuleInput, RemoveWorktreeInput, RemoveWorktreeResult,
-  RestoreBackupResult,
-  RestoreBackupSource,
-  Session,
-  SessionBatchAction,
-  SessionGroup,
-  SessionLineage,
-  SessionMessageSearchQuery,
-  SessionMessageSearchResult, SessionSearchIndexStatus,
-  SessionRuntimeInfo,
-  SessionRuntimeState,
-  SessionSubagentsSnapshot,
-  SessionUsageSummary,
-  StagedAttachment,
-  SteerTurnInput,
-  SteerTurnResult,
-  SubagentWorkItem,
-  SwitchSessionEngineInput,
-  SwitchSessionEngineResult,
-  TerminalTabInfo,
-  TtlCleanupResult,
-  LocalGlobalUsageQuery,
-  LocalGlobalUsageResult,
-  UpdateGlobalPluginPatch,
-  UsageAnalyticsQuery,
-  UsageExportFormat,
-  UsageExportResult,
-  UsageRecord,
-  UsageReportResult,
-  VcsBlameLine,
-  VcsCommit,
-  VcsDiscardResult,
-  VcsFileDiff,
-  VcsFileStatus, VcsKind, WorktreeInfo
+  AddApprovalRuleInput, AppUpdateCheckOptions, AppUpdateCheckResult, ApprovalAuditEntry, ApprovalRule,
+  BackupArchiveInfo, BackupExportResult, BackupStatus, CacheStats, ChatMessage, ChatMessageFeedback,
+  CliHistoryImportInput, CliHistoryImportResult, CliHistoryScanInput, CliHistoryScanResult, CliUpdatesCheckResult,
+  ComposerCatalogResult, CreateGlobalPluginInput, CreateWorktreeInput, DiffBaselineSource, DiffMutationResult,
+  DiagnosticZipExportOptions, DiagnosticZipExportResult, DoctorDiagnosticsReport, EngineQuotaQueryOptions,
+  EngineQuotaSnapshot, EngineSwitchPreview, EnvironmentProbeResult, ExternalIdeConfig, ExternalIdePresetInfo,
+  ExternalFileContentResult, FileContentResult, FileDiffSummary, FileDiffView, FileSearchMatch, FileTreeEntry,
+  ForkSessionInput, ForkSessionResult, GlobalPlugin, GlobalPluginState, HandoffFileContent, HandoffFileMeta,
+  InterruptedSessionRecoveryItem, MarkdownExportOptions, MarkdownExportResult, OpenInExternalIdeInput,
+  OpenInExternalIdeResult, PatchbaySettings, PinnedSkillBinding, Project, ProjectGroup, PruneWorktreesResult,
+  RebuildSearchIndexResult, RelocateProjectOptions, RelocateProjectResult, RemoveApprovalRuleInput,
+  RemoveWorktreeInput, RemoveWorktreeResult, RestoreBackupResult, RestoreBackupSource, Session, SessionBatchAction,
+  SessionGroup, SessionLineage, SessionMessageSearchQuery, SessionMessageSearchResult, SessionSearchIndexStatus,
+  SessionRuntimeInfo, SessionRuntimeState, SessionSubagentsSnapshot, SessionUsageSummary, StagedAttachment,
+  SteerTurnInput, SteerTurnResult, SubagentWorkItem, SwitchSessionEngineInput, SwitchSessionEngineResult,
+  TerminalTabInfo, TtlCleanupResult, LocalGlobalUsageQuery, LocalGlobalUsageResult, UpdateGlobalPluginPatch,
+  UsageAnalyticsQuery, UsageExportFormat, UsageExportResult, UsageRecord, UsageReportResult,
+  VcsBlameLine, VcsCommit, VcsDiscardResult, VcsFileDiff, VcsFileStatus, VcsKind, WorktreeInfo
 } from '@shared/types'
 import { EventRingBuffer } from '../adapters/EventRingBuffer'
 import { AgyAcpAdapter } from '../adapters/agy/AgyAcpAdapter'
@@ -150,6 +89,7 @@ import { AgyQuotaService, cloneRateLimitInfo } from './AgyQuotaService'
 import { mergeEngineQuotaRateLimit } from './engineQuotaMerge'
 import { ApprovalPolicyService } from './ApprovalPolicyService'
 import { CodexQuotaService } from './CodexQuotaService'
+import { AppUpdateService } from './AppUpdateService'
 import { ComposerCatalogService } from './ComposerCatalogService'
 import { ModelDiscoveryService } from './ModelDiscoveryService'
 import { ProbeService } from './ProbeService'
@@ -193,6 +133,7 @@ export interface PatchbayCoreOptions {
   terminals?: TerminalManager
   worktreeService?: GitWorktreeService
   probeService?: ProbeService
+  appUpdateService?: AppUpdateService
   modelDiscoveryService?: ModelDiscoveryService
   agyQuotaService?: AgyQuotaService
   codexQuotaService?: CodexQuotaService
@@ -263,6 +204,7 @@ export class PatchbayCore {
   public readonly database: PatchbayDatabase
   public readonly repo: PatchbayRepository
   public readonly probe: ProbeService
+  public readonly appUpdates: AppUpdateService
   public readonly modelDiscovery: ModelDiscoveryService
   public readonly agyQuota: AgyQuotaService
   public readonly codexQuota: CodexQuotaService
@@ -401,6 +343,11 @@ export class PatchbayCore {
     })
     this.repo = new PatchbayRepository(this.database.db)
     this.probe = options?.probeService ?? new ProbeService()
+    this.appUpdates = options?.appUpdateService ?? new AppUpdateService({
+      appVersion: this.appVersion, now: this.nowFn,
+      getSkippedVersion: () => this.settings.get().updates?.skippedVersion ?? null,
+      getIncludePrerelease: () => this.settings.get().updates?.includePrerelease === true
+    })
     this.modelDiscovery = options?.modelDiscoveryService ?? new ModelDiscoveryService()
     this.agyQuota = options?.agyQuotaService ?? new AgyQuotaService()
     this.codexQuota = options?.codexQuotaService ?? new CodexQuotaService()
@@ -841,6 +788,10 @@ export class PatchbayCore {
   getSearchIndexStatus(): SessionSearchIndexStatus { this.assertNotClosing(); return this.sessionSearch.getIndexStatus() }
   rebuildSearchIndex(): Promise<RebuildSearchIndexResult> { this.assertNotClosing(); return this.sessionSearch.rebuildIndexAsync() }
   exportDiagnosticsZip(destPath: string, options?: DiagnosticZipExportOptions): Promise<DiagnosticZipExportResult> { this.assertNotClosing(); return this.diagnosticBundle.exportBundleAsync(destPath, options) }
+
+  getAppUpdateStatus(): AppUpdateCheckResult | null { return this.appUpdates.getCachedStatus() }
+  checkAppUpdates(options?: AppUpdateCheckOptions): Promise<AppUpdateCheckResult> { this.assertNotClosing(); return this.appUpdates.checkForUpdates(options) }
+  checkCliUpdates(): Promise<CliUpdatesCheckResult> { this.assertNotClosing(); return this.probe.checkCliUpdates() }
 
   async listEngineModels(
     engine: EngineId,
@@ -1715,6 +1666,7 @@ export class PatchbayCore {
         this.sessionLifecycle.dispose()
         this.turnWatchdog.dispose()
         this.probe?.disposeSync?.()
+        this.appUpdates?.disposeSync?.()
         this.agyQuota?.disposeSync?.()
         this.tunnelProbe?.disposeSync?.(); this.tailscaleServe?.disposeSync?.()
         await Promise.allSettled(
@@ -1742,6 +1694,7 @@ export class PatchbayCore {
     this.sessionLifecycle.dispose()
     this.turnWatchdog.dispose()
     this.probe?.disposeSync?.()
+    this.appUpdates?.disposeSync?.()
     this.agyQuota?.disposeSync?.()
     this.tunnelProbe?.disposeSync?.(); this.tailscaleServe?.disposeSync?.()
     this.modelDiscovery?.disposeSync?.()
