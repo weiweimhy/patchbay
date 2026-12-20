@@ -37,7 +37,9 @@ import {
   buildAgyAcpArgs,
   buildAgyAutoFallbackModes,
   buildAgyPromptBlocks,
+  classifyAgyAsyncWaitTool,
   classifyAgyRpcError,
+  detectAgyPrematureAsyncEnd,
   extractAgyApprovalDiffPreviews,
   extractAgyApprovalTargets,
   extractAgyAutoReview,
@@ -47,6 +49,7 @@ import {
   extractAgyFocusUpdate,
   extractAgyHttpMcpCapability,
   extractAgyImagePromptCapability,
+  extractAgyLoadSessionCapability,
   extractAgyNativeForkCapability,
   extractAgyQuestionsUpdate,
   extractAgyRateLimitInfo,
@@ -67,15 +70,24 @@ import {
   normalizeAgyUsage,
   parseAgyAvailableModels,
   parseAgyAvailableModes,
+  type AgyAsyncWaitToolKind,
+  type AgyPrematureAsyncEndInput,
   type AgyThoughtLevelConfig,
   type ClassifiedAgyError
 } from './agyPayloadParsers'
 
-export type { AgyThoughtLevelConfig, ClassifiedAgyError }
+export type {
+  AgyAsyncWaitToolKind,
+  AgyPrematureAsyncEndInput,
+  AgyThoughtLevelConfig,
+  ClassifiedAgyError
+}
 export {
   buildAgyAcpArgs,
   buildAgyPromptBlocks,
+  classifyAgyAsyncWaitTool,
   classifyAgyRpcError,
+  detectAgyPrematureAsyncEnd,
   extractAgyApprovalDiffPreviews,
   extractAgyAutoReview,
   extractAgyAutoReviewCapability,
@@ -83,6 +95,7 @@ export {
   extractAgyFocusUpdate,
   extractAgyHttpMcpCapability,
   extractAgyImagePromptCapability,
+  extractAgyLoadSessionCapability,
   extractAgyNativeForkCapability,
   extractAgyQuestionsUpdate,
   extractAgyRateLimitInfo,
@@ -126,6 +139,7 @@ interface AgySessionRuntime {
   availableModes: string[]
   availableModels: ModelOption[]
   supportsImagePrompt: boolean
+  supportsLoadSession: boolean
   supportsAutoReview: boolean
   supportsNativeFork: boolean
   confirmedModel: string | null
@@ -138,6 +152,12 @@ interface AgySessionRuntime {
   lastQuestionsSignature?: string
   seenQuestionToolCallIds?: Set<string>
   activeTurnQuestionToolCallIds?: Set<string>
+  activeTurnOutputEmitted?: boolean
+  activeTurnLastToolCallId?: string | null
+  activeTurnLastToolKind?: AgyAsyncWaitToolKind | null
+  activeTurnLastToolName?: string | null
+  activeTurnTextAfterLastTool?: string
+  activeTurnLastStreamActivityAt?: number
   toolMutations?: Map<string, ToolMutationScope>
   toolAutoReviews?: Map<string, ToolAutoReviewInfo>
   callbacks: AgentAdapterCallbacks
@@ -222,6 +242,10 @@ export class AgyAcpAdapter implements IAgentAdapter {
       activeTurns,
       liveClients: this.clients.size
     }
+  }
+
+  private now(): number {
+    return (this.options.idleClock ?? Date.now)()
   }
 
   private isStaleSession(sessionId: string, expectedGen: number): boolean {
@@ -526,6 +550,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
         availableModes: parseAgyAvailableModes(sessionResult),
         availableModels: models,
         supportsImagePrompt: extractAgyImagePromptCapability(initResult),
+        supportsLoadSession: extractAgyLoadSessionCapability(initResult),
         supportsAutoReview,
         supportsNativeFork,
         confirmedModel: activeModelId,
@@ -639,6 +664,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
     const modeSeqBeforeEnsure = this.modeUpdateSeq.get(params.sessionId) ?? 0
     const { model: resolvedModel, thoughtLevel: resolvedThoughtLevel } =
       resolveAdapterModelAndEffort(params.model, params.thoughtLevel)
+    const preExistingRuntime = this.sessions.get(params.sessionId)
     await this.ensureSession(
       {
         sessionId: params.sessionId,
@@ -650,114 +676,226 @@ export class AgyAcpAdapter implements IAgentAdapter {
       },
       callbacks
     )
-    const runtime = this.sessions.get(params.sessionId)
+    let runtime = this.sessions.get(params.sessionId)
     if (!runtime) throw new Error('agy session runtime missing after initialization')
     if (this.abortRequested.has(params.sessionId)) return
     runtime.callbacks = callbacks
+    let reusedExistingRuntime = Boolean(preExistingRuntime && runtime === preExistingRuntime)
+    const turnId = crypto.randomUUID()
+    let turnStartedEmitted = false
+    let pendingRecoveryWarning: string | null = null
 
-    try {
-      if (
-        (this.modeUpdateSeq.get(params.sessionId) ?? 0) === modeSeqBeforeEnsure &&
-        runtime.mode !== params.mode
-      ) {
-        await this.applyMode(runtime, params.mode)
-      }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let retryWithReloadedRuntime = false
+      try {
+        if (
+          (this.modeUpdateSeq.get(params.sessionId) ?? 0) === modeSeqBeforeEnsure &&
+          runtime.mode !== params.mode
+        ) {
+          await this.applyMode(runtime, params.mode)
+        }
 
-      if (resolvedModel && resolvedModel !== runtime.confirmedModel) {
-        await this.applyModel(runtime, resolvedModel)
-      }
+        if (resolvedModel && resolvedModel !== runtime.confirmedModel) {
+          await this.applyModel(runtime, resolvedModel)
+        }
 
-      if (resolvedThoughtLevel && resolvedThoughtLevel !== runtime.confirmedThoughtLevel) {
-        await this.applyThoughtLevel(runtime, resolvedThoughtLevel)
-      }
+        if (resolvedThoughtLevel && resolvedThoughtLevel !== runtime.confirmedThoughtLevel) {
+          await this.applyThoughtLevel(runtime, resolvedThoughtLevel)
+        }
 
-      if (this.abortRequested.has(params.sessionId)) return
-      runtime.hasActiveTurn = true
-      runtime.activeTurnForceApproval = params.forceApproval === true
-      runtime.lastStepsSignature = undefined
-      runtime.lastFocusText = undefined
-      runtime.lastQuestionsSignature = undefined
-      runtime.activeTurnQuestionToolCallIds?.clear()
-      runtime.toolMutations?.clear()
-      runtime.toolAutoReviews?.clear()
-      runtime.client.watchTurn(this.options, () => runtime.approvals.size > 0, (message) => {
-        runtime.terminalErrorEmitted = true
-        this.retireRuntime(runtime)
-        void runtime.client.kill(new Error(message))
-        runtime.callbacks.onEvent(runtime.sessionId, {
-          type: 'error', code: 'heartbeat-timeout', fatal: true, recoverable: true, message
-        })
-      })
-      const turnId = crypto.randomUUID()
-      callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId })
-
-      const promptBlocks = buildAgyPromptBlocks(
-        params.text,
-        params.attachments,
-        runtime.supportsImagePrompt
-      )
-
-      const res = asRecord(
-        await runtime.client.request(
-          'session/prompt',
-          {
-            sessionId: runtime.externalSessionId,
-            prompt: promptBlocks
-          },
-          0 // A long approval or a chatty turn must not hit an absolute RPC deadline.
-        )
-      )
-
-      const normalizedUsage = normalizeAgyUsage(
-        res.usage,
-        runtime.latestContextUsed,
-        runtime.latestContextWindow
-      )
-      const usage = normalizedUsage
-        ? {
-            ...normalizedUsage,
-            turnId,
-            ...(hasBillableUsage(normalizedUsage) ? { completeness: 'exact' as const } : {})
+        if (this.abortRequested.has(params.sessionId)) return
+        runtime.hasActiveTurn = true
+        runtime.activeTurnForceApproval = params.forceApproval === true
+        runtime.lastStepsSignature = undefined
+        runtime.lastFocusText = undefined
+        runtime.lastQuestionsSignature = undefined
+        runtime.activeTurnQuestionToolCallIds?.clear()
+        runtime.activeTurnOutputEmitted = false
+        runtime.activeTurnLastToolCallId = null
+        runtime.activeTurnLastToolKind = null
+        runtime.activeTurnLastToolName = null
+        runtime.activeTurnTextAfterLastTool = ''
+        runtime.activeTurnLastStreamActivityAt = this.now()
+        runtime.toolMutations?.clear()
+        runtime.toolAutoReviews?.clear()
+        const activeRuntime = runtime
+        activeRuntime.client.watchTurn(
+          this.options,
+          () => activeRuntime.approvals.size > 0,
+          (message) => {
+            activeRuntime.terminalErrorEmitted = true
+            this.retireRuntime(activeRuntime)
+            void activeRuntime.client.kill(new Error(message))
+            activeRuntime.callbacks.onEvent(activeRuntime.sessionId, {
+              type: 'error',
+              code: 'heartbeat-timeout',
+              fatal: true,
+              recoverable: true,
+              message
+            })
           }
-        : undefined
+        )
+        if (!turnStartedEmitted) {
+          turnStartedEmitted = true
+          callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId })
+        }
+        if (pendingRecoveryWarning) {
+          callbacks.onEvent(params.sessionId, {
+            type: 'warning',
+            message: pendingRecoveryWarning
+          })
+          pendingRecoveryWarning = null
+        }
 
-      if (usage) {
-        callbacks.onEvent(params.sessionId, { type: 'usage.updated', usage })
-      }
+        const promptBlocks = buildAgyPromptBlocks(
+          params.text,
+          params.attachments,
+          runtime.supportsImagePrompt
+        )
 
-      const completedModel = runtime.confirmedModel ?? resolvedModel ?? undefined
-      callbacks.onEvent(params.sessionId, {
-        type: 'turn.completed',
-        turnId,
-        usage,
-        ...(completedModel ? { model: completedModel } : {}),
-        stopReason: typeof res.stopReason === 'string' ? res.stopReason : 'end_turn'
-      })
-    } catch (err) {
-      if (!runtime.terminalErrorEmitted && this.sessions.get(params.sessionId) === runtime) {
-        const classified = classifyAgyRpcError(err)
-        if (classified.retireSession) {
+        const res = asRecord(
+          await runtime.client.request(
+            'session/prompt',
+            {
+              sessionId: runtime.externalSessionId,
+              prompt: promptBlocks
+            },
+            0 // A long approval or a chatty turn must not hit an absolute RPC deadline.
+          )
+        )
+
+        const normalizedUsage = normalizeAgyUsage(
+          res.usage,
+          runtime.latestContextUsed,
+          runtime.latestContextWindow
+        )
+        const usage = normalizedUsage
+          ? {
+              ...normalizedUsage,
+              turnId,
+              ...(hasBillableUsage(normalizedUsage) ? { completeness: 'exact' as const } : {})
+            }
+          : undefined
+
+        if (usage) {
+          callbacks.onEvent(params.sessionId, { type: 'usage.updated', usage })
+        }
+
+        const stopReason = typeof res.stopReason === 'string' ? res.stopReason : 'end_turn'
+        const prematureWarning = detectAgyPrematureAsyncEnd({
+          stopReason,
+          lastToolKind: runtime.activeTurnLastToolKind ?? null,
+          lastToolName: runtime.activeTurnLastToolName ?? null,
+          textAfterLastTool: runtime.activeTurnTextAfterLastTool ?? '',
+          silenceAfterLastActivityMs: Math.max(
+            0,
+            this.now() - (runtime.activeTurnLastStreamActivityAt ?? this.now())
+          )
+        })
+        if (prematureWarning) {
+          callbacks.onEvent(params.sessionId, {
+            type: 'warning',
+            message: prematureWarning
+          })
+        }
+
+        const completedModel = runtime.confirmedModel ?? resolvedModel ?? undefined
+        callbacks.onEvent(params.sessionId, {
+          type: 'turn.completed',
+          turnId,
+          usage,
+          ...(completedModel ? { model: completedModel } : {}),
+          stopReason
+        })
+        return
+      } catch (err) {
+        const canAutoReloadStaleSession =
+          attempt === 0 &&
+          reusedExistingRuntime &&
+          runtime.supportsLoadSession &&
+          Boolean(runtime.externalSessionId) &&
+          !runtime.activeTurnOutputEmitted &&
+          !this.abortRequested.has(params.sessionId) &&
+          isAgySessionNotFoundError(err)
+
+        if (canAutoReloadStaleSession) {
+          const staleExternalId = runtime.externalSessionId
+          this.cancelPendingApprovals(runtime)
+          runtime.hasActiveTurn = false
+          runtime.activeTurnForceApproval = false
+          runtime.client.stopHeartbeat()
           runtime.terminalErrorEmitted = true
           this.retireRuntime(runtime)
-          void runtime.client.kill().catch(() => {})
+          await runtime.client.kill().catch(() => {})
+
+          try {
+            await this.ensureSession(
+              {
+                sessionId: params.sessionId,
+                cwd: params.cwd,
+                mode: params.mode,
+                model: resolvedModel,
+                thoughtLevel: resolvedThoughtLevel,
+                externalSessionId: staleExternalId,
+                requireResume: true
+              },
+              callbacks
+            )
+          } catch (reloadErr) {
+            if (this.abortRequested.has(params.sessionId)) return
+            const classifiedReload = classifyAgyRpcError(reloadErr)
+            callbacks.onEvent(params.sessionId, {
+              type: 'error',
+              message: classifiedReload.message,
+              ...(classifiedReload.code ? { code: classifiedReload.code } : {}),
+              recoverable: classifiedReload.recoverable ?? true,
+              fatal: classifiedReload.fatal
+            })
+            throw reloadErr
+          }
+
+          if (this.abortRequested.has(params.sessionId)) return
+          const reloadedRuntime = this.sessions.get(params.sessionId)
+          if (!reloadedRuntime) {
+            throw new Error('agy session runtime missing after stale-session reload')
+          }
+          runtime = reloadedRuntime
+          runtime.callbacks = callbacks
+          reusedExistingRuntime = false
+          pendingRecoveryWarning =
+            '检测到 Antigravity 底层工作进程连接失效，已自动重启进程并恢复原会话上下文。'
+          retryWithReloadedRuntime = true
+        } else {
+          if (!runtime.terminalErrorEmitted && this.sessions.get(params.sessionId) === runtime) {
+            const classified = classifyAgyRpcError(err)
+            if (classified.retireSession) {
+              runtime.terminalErrorEmitted = true
+              this.retireRuntime(runtime)
+              void runtime.client.kill().catch(() => {})
+            }
+            callbacks.onEvent(params.sessionId, {
+              type: 'error',
+              message: classified.message,
+              ...(classified.code ? { code: classified.code } : {}),
+              ...(classified.recoverable !== undefined
+                ? { recoverable: classified.recoverable }
+                : {}),
+              fatal: classified.fatal
+            })
+          }
+          throw err
         }
-        callbacks.onEvent(params.sessionId, {
-          type: 'error',
-          message: classified.message,
-          ...(classified.code ? { code: classified.code } : {}),
-          ...(classified.recoverable !== undefined ? { recoverable: classified.recoverable } : {}),
-          fatal: classified.fatal
-        })
-      }
-      throw err
-    } finally {
-      this.cancelPendingApprovals(runtime)
-      runtime.hasActiveTurn = false
-      runtime.activeTurnForceApproval = false
-      runtime.client.stopHeartbeat()
-      if (this.sessions.get(params.sessionId) === runtime) {
-        this.idleReaper.touch(params.sessionId)
-        this.idleReaper.sweep()
+      } finally {
+        if (!retryWithReloadedRuntime) {
+          this.cancelPendingApprovals(runtime)
+          runtime.hasActiveTurn = false
+          runtime.activeTurnForceApproval = false
+          runtime.client.stopHeartbeat()
+          if (this.sessions.get(params.sessionId) === runtime) {
+            this.idleReaper.touch(params.sessionId)
+            this.idleReaper.sweep()
+          }
+        }
       }
     }
   }
@@ -1370,6 +1508,14 @@ export class AgyAcpAdapter implements IAgentAdapter {
         if (!isTurnActive) break
         const content = asRecord(update.content)
         if (typeof content.text === 'string' && content.text.length > 0) {
+          runtime.activeTurnOutputEmitted = true
+          runtime.activeTurnLastStreamActivityAt = this.now()
+          if (runtime.activeTurnLastToolKind) {
+            const current = runtime.activeTurnTextAfterLastTool ?? ''
+            if (current.length < 600) {
+              runtime.activeTurnTextAfterLastTool = (current + content.text).slice(0, 600)
+            }
+          }
           runtime.callbacks.onEvent(runtime.sessionId, {
             type: 'text.delta',
             text: content.text
@@ -1382,6 +1528,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
         if (!isTurnActive) break
         const content = asRecord(update.content)
         if (typeof content.text === 'string' && content.text.length > 0) {
+          runtime.activeTurnOutputEmitted = true
+          runtime.activeTurnLastStreamActivityAt = this.now()
           runtime.callbacks.onEvent(runtime.sessionId, {
             type: 'thinking.delta',
             text: content.text
@@ -1478,6 +1626,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
       }
       case 'plan': {
         if (!isTurnActive) break
+        runtime.activeTurnOutputEmitted = true
+        runtime.activeTurnLastStreamActivityAt = this.now()
         const extracted = extractAgyStepsUpdate(update)
         if (extracted) {
           this.emitStepsIfChanged(runtime, extracted.steps, extracted.explanation)
@@ -1487,6 +1637,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
       case 'tool_call':
       case 'tool_call_update': {
         if (!isTurnActive) break
+        runtime.activeTurnOutputEmitted = true
+        runtime.activeTurnLastStreamActivityAt = this.now()
         if (isAgyStepsToolUpdate(update)) {
           const extracted = extractAgyStepsUpdate(update)
           if (extracted) {
@@ -1596,6 +1748,16 @@ export class AgyAcpAdapter implements IAgentAdapter {
         const autoReview = extractedAutoReview ?? autoReviewCache.get(callId)
         if (extractedAutoReview) {
           setBoundedMapEntry(autoReviewCache, callId, extractedAutoReview)
+        }
+        const asyncToolKind = classifyAgyAsyncWaitTool(update, name)
+        if (callId !== runtime.activeTurnLastToolCallId) {
+          runtime.activeTurnLastToolCallId = callId
+          runtime.activeTurnLastToolKind = asyncToolKind
+          runtime.activeTurnLastToolName = name
+          runtime.activeTurnTextAfterLastTool = ''
+        } else if (asyncToolKind !== 'other' || runtime.activeTurnLastToolKind === null) {
+          runtime.activeTurnLastToolKind = asyncToolKind
+          runtime.activeTurnLastToolName = name
         }
         runtime.callbacks.onEvent(runtime.sessionId, {
           type: 'tool.call',

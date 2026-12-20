@@ -149,6 +149,11 @@ export function extractAgyImagePromptCapability(initResult: Record<string, unkno
   return promptCaps.image === true
 }
 
+export function extractAgyLoadSessionCapability(initResult: Record<string, unknown>): boolean {
+  const agentCaps = asRecord(initResult.agentCapabilities ?? initResult.agent_capabilities)
+  return isCapabilityFlagEnabled(agentCaps.loadSession ?? agentCaps.load_session)
+}
+
 export function extractAgyHttpMcpCapability(initResult: Record<string, unknown>): boolean {
   const agentCaps = asRecord(initResult.agentCapabilities ?? initResult.agent_capabilities)
   const mcpCaps = asRecord(agentCaps.mcpCapabilities ?? agentCaps.mcp_capabilities)
@@ -1319,4 +1324,85 @@ export function parseAgyAvailableModels(
     })
   }
   return result
+}
+
+export type AgyAsyncWaitToolKind = 'swarm_wait' | 'subagent_async' | 'other'
+
+export const AGY_PREMATURE_ASYNC_SILENCE_MS = 15_000
+
+const SWARM_WAIT_TOOL_RE = /\bswarm_wait\b/i
+const SUBAGENT_ASYNC_TOOL_RE = /\b(?:invoke_subagent|send_message)\b/i
+const WAITING_PLACEHOLDER_ZH_RE =
+  /(?:等待|正在等待|静候|稍候)[^\n]{0,30}(?:返回|结果|汇报|回报|完成|响应|消息|回复)/
+const WAITING_PLACEHOLDER_EN_RE =
+  /\b(?:waiting|awaiting)\s+(?:for\s+)?(?:the\s+)?(?:subagent|worker|agent|result|results|reply|response|report|completion|update)\b/i
+
+export function classifyAgyAsyncWaitTool(
+  update: Record<string, unknown>,
+  resolvedName: string
+): AgyAsyncWaitToolKind {
+  const candidates = [
+    resolvedName,
+    typeof update.title === 'string' ? update.title : '',
+    typeof update.name === 'string' ? update.name : '',
+    typeof update.toolName === 'string' ? update.toolName : ''
+  ]
+  for (const raw of candidates) {
+    const text = raw.trim()
+    if (!text) continue
+    if (SWARM_WAIT_TOOL_RE.test(text)) return 'swarm_wait'
+    if (SUBAGENT_ASYNC_TOOL_RE.test(text)) return 'subagent_async'
+  }
+  return 'other'
+}
+
+function isShortWaitingPlaceholder(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed || trimmed.length > 240) return false
+  if (/^#{1,6}\s/m.test(trimmed)) return false
+  return WAITING_PLACEHOLDER_ZH_RE.test(trimmed) || WAITING_PLACEHOLDER_EN_RE.test(trimmed)
+}
+
+export interface AgyPrematureAsyncEndInput {
+  stopReason: string
+  lastToolKind: AgyAsyncWaitToolKind | null
+  lastToolName: string | null
+  textAfterLastTool: string
+  silenceAfterLastActivityMs: number
+  silenceThresholdMs?: number
+}
+
+export function detectAgyPrematureAsyncEnd(input: AgyPrematureAsyncEndInput): string | null {
+  const stopLower = input.stopReason.trim().toLowerCase()
+  if (
+    stopLower === 'cancelled' ||
+    stopLower === 'canceled' ||
+    stopLower === 'failed' ||
+    stopLower === 'error' ||
+    stopLower === 'interrupted'
+  ) {
+    return null
+  }
+  if (input.lastToolKind !== 'swarm_wait' && input.lastToolKind !== 'subagent_async') {
+    return null
+  }
+
+  const trimmedText = input.textAfterLastTool.trim()
+  const silenceThreshold = input.silenceThresholdMs ?? AGY_PREMATURE_ASYNC_SILENCE_MS
+
+  if (input.lastToolKind === 'swarm_wait') {
+    if (trimmedText.length === 0 || isShortWaitingPlaceholder(trimmedText)) {
+      return '检测到会话在执行 swarm_wait 等待蜂群回报后异常提前结束（可能存在子 Agent 漏调工具、蜂群全员静默死锁或底层提前收口），请继续追问核查各 Worker 状态。'
+    }
+    return null
+  }
+
+  const isSilentEnd =
+    trimmedText.length === 0 ||
+    input.silenceAfterLastActivityMs >= silenceThreshold ||
+    isShortWaitingPlaceholder(trimmedText)
+  if (!isSilentEnd) return null
+
+  const toolLabel = input.lastToolName?.trim() || 'invoke_subagent'
+  return `检测到会话在派发/等待子 Agent（${toolLabel}）后未收到最终汇总即异常提前结束（可能因底层工作进程异常退出、子 Agent 被取消或未回报导致），请核查子任务状态或继续追问恢复。`
 }
