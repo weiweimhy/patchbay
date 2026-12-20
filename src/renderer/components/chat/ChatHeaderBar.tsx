@@ -14,6 +14,7 @@ import { formatSessionTagTooltip, RECOMMENDED_SESSION_TAGS } from '@shared/sessi
 import type { Session } from '@shared/types'
 import { stripInternalSessionTags } from '../../utils/chatSelectionHelpers'
 import { pushModalEscape } from '../../utils/modalEscapeStack'
+import type { SessionWorktreeBadge } from '../../utils/worktreeHelpers'
 
 export interface ChatExportOptions {
   includeThinking: boolean
@@ -23,6 +24,10 @@ export interface ChatExportOptions {
 
 export interface ChatHeaderBarProps {
   session: Session
+  worktreeBadge?: SessionWorktreeBadge | null
+  worktreePath?: string | null
+  onCopyWorktreePath?: () => void
+  onOpenWorktreeManager?: () => void
   messageCount: number
   isStreamingOrSending: boolean
   canSaveExportToHostDisk: boolean
@@ -59,6 +64,10 @@ export interface ChatHeaderBarProps {
 export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = memo(
   ({
     session,
+    worktreeBadge,
+    worktreePath,
+    onCopyWorktreePath,
+    onOpenWorktreeManager,
     messageCount,
     isStreamingOrSending,
     canSaveExportToHostDisk,
@@ -244,6 +253,48 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = memo(
               >
                 {session.title}
               </strong>
+            )}
+
+            {worktreeBadge && (
+              <span
+                className={`chat-worktree-capsule${worktreeBadge.missing ? ' is-missing' : ''}`}
+                data-testid="chat-worktree-capsule"
+              >
+                <button
+                  type="button"
+                  className="chat-worktree-capsule-main"
+                  title={`${worktreeBadge.tooltip}${onOpenWorktreeManager ? '\n点击打开 Worktree 管理' : onCopyWorktreePath ? '\n点击复制路径' : ''}`}
+                  aria-label={`Worktree 分支 ${worktreeBadge.label}`}
+                  onClick={() => {
+                    if (onOpenWorktreeManager) {
+                      onOpenWorktreeManager()
+                    } else {
+                      onCopyWorktreePath?.()
+                    }
+                  }}
+                >
+                  <span className="chat-worktree-capsule-glyph" aria-hidden="true">
+                    ⎇
+                  </span>
+                  <span className="ellipsis chat-worktree-capsule-label">
+                    {worktreeBadge.label}
+                  </span>
+                  {worktreeBadge.missing && (
+                    <AlertTriangle size={11} className="chat-worktree-capsule-warn" aria-hidden="true" />
+                  )}
+                </button>
+                {worktreePath && onCopyWorktreePath && (
+                  <button
+                    type="button"
+                    className="chat-worktree-capsule-copy"
+                    title={`复制 Worktree 路径：${worktreePath}`}
+                    aria-label="复制 Worktree 路径"
+                    onClick={onCopyWorktreePath}
+                  >
+                    <Copy size={10} />
+                  </button>
+                )}
+              </span>
             )}
 
             {visibleTags.length > 0 && (

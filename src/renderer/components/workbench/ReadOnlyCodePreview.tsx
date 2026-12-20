@@ -95,6 +95,7 @@ export const previewHighlightField = StateField.define<DecorationSet>({
 
 export interface ReadOnlyCodePreviewProps {
   projectId: string
+  worktreePath?: string | null
   file: FileContentResult
   tab: WorkbenchTab
   lineWrap: boolean
@@ -122,6 +123,7 @@ function getPreviewBrowserStorage(): Storage | null {
 
 export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   projectId,
+  worktreePath,
   file,
   tab,
   lineWrap,
@@ -400,6 +402,7 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
           },
           {
             baseFileRelPath: file.relPath,
+            ...(worktreePath ? { worktreePath } : {}),
             ...(onOpenExternalLinkedFile ? { openExternalFile: onOpenExternalLinkedFile } : {})
           }
         )
@@ -411,7 +414,7 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
         })
       }
     },
-    [projectId, file.relPath, onOpenLinkedFile, onOpenExternalLinkedFile]
+    [projectId, worktreePath, file.relPath, onOpenLinkedFile, onOpenExternalLinkedFile]
   )
 
   const normalizedText = useMemo(() => normalizeDocNewlines(file.content), [file.content])

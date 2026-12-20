@@ -561,7 +561,11 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
           return
         }
         try {
-          const resolved = await transport.resolveWorkspaceLink(activeProject.id, rawPath)
+          const hasProjectSession = Boolean(activeSession && activeSession.projectId === activeProject.id)
+          const wtPath = hasProjectSession ? (activeSession!.worktreePath ?? null) : null
+          const resolved = wtPath
+            ? await transport.resolveWorkspaceLink(activeProject.id, rawPath, wtPath)
+            : await transport.resolveWorkspaceLink(activeProject.id, rawPath)
           if (!resolved.isWorkspaceFile || !resolved.relPath) {
             if (isLikelyExternalLocalHref(rawPath)) {
               await openExternalFileTarget(rawPath, range)
@@ -572,14 +576,15 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
           }
           await openFilePreview(activeProject.id, resolved.relPath, {
             startLine: range?.startLine ?? resolved.startLine,
-            endLine: range?.endLine ?? resolved.endLine
+            endLine: range?.endLine ?? resolved.endLine,
+            ...(hasProjectSession ? { worktreePath: wtPath } : {})
           })
         } catch (err) {
           showChatNotice('error', err instanceof Error ? err.message : String(err))
         }
       })()
     },
-    [activeProject, openExternalFileTarget, openFilePreview, showChatNotice]
+    [activeProject, activeSession, openExternalFileTarget, openFilePreview, showChatNotice]
   )
 
   const getActiveSessionHandoffCandidates = useCallback(() => {
@@ -688,12 +693,21 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
 
       try {
         const handoffCandidates = getActiveSessionHandoffCandidates()
+        const hasProjectSession = Boolean(
+          activeProject && activeSession && activeSession.projectId === activeProject.id
+        )
+        const sessionWtPath = hasProjectSession ? (activeSession!.worktreePath ?? null) : null
         const handledKind = await handleMarkdownLink(
           e,
           activeProject?.id,
-          (rel, range) => openFilePreview(activeProject!.id, rel, range),
+          (rel, range) =>
+            openFilePreview(activeProject!.id, rel, {
+              ...range,
+              ...(hasProjectSession ? { worktreePath: sessionWtPath } : {})
+            }),
           {
             openExternalFile: (rawHref) => openExternalFileTarget(rawHref),
+            ...(sessionWtPath ? { worktreePath: sessionWtPath } : {}),
             ...(activeSessionId
               ? {
                   resolveSessionHandoff: (rawHref: string) =>
@@ -716,6 +730,7 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
     },
     [
       activeProject,
+      activeSession,
       activeSessionId,
       closeHandoffDrawer,
       getActiveSessionHandoffCandidates,
@@ -970,7 +985,11 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
       onClearSelectionToolbar()
 
       try {
-        const resolved = await transport.resolveWorkspaceLink(activeProject.id, href)
+        const hasProjectSession = Boolean(activeSession && activeSession.projectId === activeProject.id)
+        const wtPath = hasProjectSession ? (activeSession!.worktreePath ?? null) : null
+        const resolved = wtPath
+          ? await transport.resolveWorkspaceLink(activeProject.id, href, wtPath)
+          : await transport.resolveWorkspaceLink(activeProject.id, href)
         if (!resolved.isWorkspaceFile || !resolved.relPath) {
           if (resolved.externalUrl && /^(?:https?:\/\/|mailto:)/i.test(resolved.externalUrl)) {
             const extUrl = resolved.externalUrl
@@ -1106,7 +1125,8 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
                   projectId: activeProject.id,
                   relPath,
                   line,
-                  column: 1
+                  column: 1,
+                  ...(wtPath ? { worktreePath: wtPath } : {})
                 })
               }
             },
@@ -1116,7 +1136,8 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
               onSelect: () => {
                 void openFilePreview(activeProject.id, relPath, {
                   startLine: resolved.startLine,
-                  endLine: resolved.endLine
+                  endLine: resolved.endLine,
+                  ...(projectScopedSessionId ? { worktreePath: wtPath } : {})
                 })
                   .then(() => {
                     if (opts?.closeHandoffOnWorkspace) closeHandoffDrawer()
@@ -1132,7 +1153,8 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
               onSelect: () => {
                 void openDiffTab(activeProject.id, relPath, {
                   sessionId: projectScopedSessionId,
-                  source: projectScopedSessionId ? 'session' : 'vcs'
+                  source: projectScopedSessionId ? 'session' : 'vcs',
+                  ...(projectScopedSessionId ? { worktreePath: wtPath } : {})
                 })
                   .then(() => {
                     if (opts?.closeHandoffOnWorkspace) closeHandoffDrawer()

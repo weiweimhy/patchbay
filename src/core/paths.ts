@@ -5,6 +5,7 @@ import path from 'node:path'
 export interface PatchbayPaths {
   dataRoot: string
   dbPath: string
+  searchIndexDbPath: string
   settingsPath: string
   logsDir: string
   backupsDir: string
@@ -65,6 +66,7 @@ function assertSafeSegment(id: string): string {
 export function createPatchbayPaths(customRoot?: string): PatchbayPaths {
   const dataRoot = path.resolve(customRoot ?? resolveDefaultDataRoot())
   const dbPath = path.join(dataRoot, 'patchbay.db')
+  const searchIndexDbPath = path.join(dataRoot, 'search-index.db')
   const settingsPath = path.join(dataRoot, 'settings.json')
   const logsDir = path.join(dataRoot, 'logs')
   const backupsDir = path.join(dataRoot, 'backups')
@@ -77,6 +79,7 @@ export function createPatchbayPaths(customRoot?: string): PatchbayPaths {
   const paths: PatchbayPaths = {
     dataRoot,
     dbPath,
+    searchIndexDbPath,
     settingsPath,
     logsDir,
     backupsDir,

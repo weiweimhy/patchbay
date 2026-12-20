@@ -10,6 +10,7 @@ import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import {
+  buildBatchDiscardTitle,
   buildDiscardConfirmCopy,
   buildExpandAllChangesConfirmCopy,
   buildPaginatedVcsStatusRows,
@@ -22,9 +23,12 @@ import {
   getDiscardBlockReason,
   getHiddenSelectedVcsPaths,
   hasRestorableDiscardBackups,
+  isSameVcsWorktreeScope,
   isTestFilePath,
+  loadScopedVcsCommitDiff,
   partitionDiscardTargets,
   removeHiddenSelectedVcsPaths,
+  runScopedVcsDiscard,
   runUndoDiscardBackups,
   stepChangeListLimit,
   toggleSelectVcsPaths,
@@ -56,6 +60,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
   )
   const caps = useRemoteCapabilities()
   const {
+    selectedWorktreePath,
     vcsBranch,
     subTab,
     selectedFiles,
@@ -94,6 +99,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
     useShallow((s) => {
       const state = s.byProject[projectId]
       return {
+        selectedWorktreePath: s.selectedWorktreeByProject[projectId] ?? null,
         vcsBranch: state?.vcsBranch ?? null,
         subTab: state?.vcsSubTab ?? ('status' as const),
         selectedFiles: state?.vcsSelectedFiles ?? EMPTY_STRING_LIST,
@@ -143,39 +149,33 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
   const [hideTestFiles, setHideTestFiles] = useState(false)
   const [statusVisibleLimit, setStatusVisibleLimit] = useState(VCS_CHANGE_LIST_PAGE_SIZE)
   const commitInspectSeqRef = useRef(0)
+  const historyCommitSeqRef = useRef(0)
 
   useEffect(() => {
     setStatusVisibleLimit(VCS_CHANGE_LIST_PAGE_SIZE)
   }, [projectId, statusFilter, hideTestFiles])
 
-  const setSubTab = useCallback(
-    (next: 'status' | 'log' | 'history') => setVcsSubTab(projectId, next),
-    [projectId, setVcsSubTab]
+  useEffect(() => {
+    commitInspectSeqRef.current += 1
+    historyCommitSeqRef.current += 1
+    setLoadingCommitRev(null)
+    setCommitDiffError(null)
+    setOpeningHistoryCommitRev(null)
+    setFeedback(null)
+    setError(null)
+  }, [projectId, selectedWorktreePath])
+
+  const getCurrentWorktreePath = useCallback(
+    () => useWorkbenchStore.getState().selectedWorktreeByProject[projectId] ?? null,
+    [projectId]
   )
-  const setSelectedFiles = useCallback(
-    (next: string[] | ((prev: string[]) => string[])) => setVcsSelectedFiles(projectId, next),
-    [projectId, setVcsSelectedFiles]
-  )
-  const setStatusFilter = useCallback(
-    (next: string) => setVcsStatusFilter(projectId, next),
-    [projectId, setVcsStatusFilter]
-  )
-  const setLogSearch = useCallback(
-    (next: string) => setVcsLogSearch(projectId, next),
-    [projectId, setVcsLogSearch]
-  )
-  const setCommitMessage = useCallback(
-    (next: string) => setVcsCommitMessage(projectId, next),
-    [projectId, setVcsCommitMessage]
-  )
-  const setSelectedCommitRev = useCallback(
-    (next: string | null) => setVcsSelectedCommitRev(projectId, next),
-    [projectId, setVcsSelectedCommitRev]
-  )
-  const setUndoBarDismissed = useCallback(
-    (next: boolean) => setVcsUndoBarDismissed(projectId, next),
-    [projectId, setVcsUndoBarDismissed]
-  )
+  const setSubTab = useCallback((next: 'status' | 'log' | 'history') => setVcsSubTab(projectId, next), [projectId, setVcsSubTab])
+  const setSelectedFiles = useCallback((next: string[] | ((prev: string[]) => string[])) => setVcsSelectedFiles(projectId, next), [projectId, setVcsSelectedFiles])
+  const setStatusFilter = useCallback((next: string) => setVcsStatusFilter(projectId, next), [projectId, setVcsStatusFilter])
+  const setLogSearch = useCallback((next: string) => setVcsLogSearch(projectId, next), [projectId, setVcsLogSearch])
+  const setCommitMessage = useCallback((next: string) => setVcsCommitMessage(projectId, next), [projectId, setVcsCommitMessage])
+  const setSelectedCommitRev = useCallback((next: string | null) => setVcsSelectedCommitRev(projectId, next), [projectId, setVcsSelectedCommitRev])
+  const setUndoBarDismissed = useCallback((next: boolean) => setVcsUndoBarDismissed(projectId, next), [projectId, setVcsUndoBarDismissed])
 
   const mountedRef = useRef(true)
   const writeActionInFlightRef = useRef(false)
@@ -187,26 +187,29 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
     }
   }, [])
 
+  const effectiveRootPath = selectedWorktreePath || projectRootPath
+  const vcsRefreshKey = `${projectId}\0${selectedWorktreePath ?? ''}`
+
   const runRefreshVcs = useCallback(async () => {
     setRefreshing(true)
     try {
       await refreshVcs(projectId)
-      lastVcsAutoRefreshAtByProject.set(projectId, Date.now())
+      lastVcsAutoRefreshAtByProject.set(vcsRefreshKey, Date.now())
     } finally {
       if (mountedRef.current) {
         setRefreshing(false)
       }
     }
-  }, [projectId, refreshVcs])
+  }, [projectId, vcsRefreshKey, refreshVcs])
 
   useEffect(() => {
-    const lastRefreshedAt = lastVcsAutoRefreshAtByProject.get(projectId) ?? 0
+    const lastRefreshedAt = lastVcsAutoRefreshAtByProject.get(vcsRefreshKey) ?? 0
     const hasLoadedVcsState = Boolean(useWorkbenchStore.getState().byProject[projectId]?.vcsKind)
     if (hasLoadedVcsState && Date.now() - lastRefreshedAt < VCS_AUTO_REFRESH_TTL_MS) {
       return
     }
     void runRefreshVcs()
-  }, [projectId, runRefreshVcs])
+  }, [projectId, vcsRefreshKey, runRefreshVcs])
 
   const testStatusCount = useMemo(() => countTestFiles(statusItems), [statusItems])
   const paginatedStatus = useMemo(
@@ -301,22 +304,17 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
   const batchDiscardDisabled =
     selectedPartition.discardable.length === 0 || busy || !caps.canDiscardOrRevert
 
-  const batchDiscardTitle = useMemo(() => {
-    if (!caps.canDiscardOrRevert) {
-      return caps.discardReason ?? '远端策略已禁用 Discard'
-    }
-    if (selectedFiles.length === 0) {
-      return '请先勾选需要安全 Discard 的文件'
-    }
-    if (selectedPartition.discardable.length === 0 && selectedPartition.blocked.length > 0) {
-      const first = selectedPartition.blocked[0]
-      return `所选全部为受保护项（如 ${first.item.relPath}）：${first.reason}`
-    }
-    if (selectedPartition.blocked.length > 0) {
-      return `安全 Discard ${selectedPartition.discardable.length} 个可回撤文件（将自动跳过 ${selectedPartition.blocked.length} 个受保护项，先备份至私有 trash/）`
-    }
-    return `安全 Discard 所选 ${selectedPartition.discardable.length} 个文件（先备份至私有 trash/）`
-  }, [caps.canDiscardOrRevert, caps.discardReason, selectedFiles.length, selectedPartition])
+  const batchDiscardTitle = useMemo(
+    () =>
+      buildBatchDiscardTitle({
+        canDiscardOrRevert: caps.canDiscardOrRevert,
+        discardReason: caps.discardReason,
+        selectedCount: selectedFiles.length,
+        discardableCount: selectedPartition.discardable.length,
+        blocked: selectedPartition.blocked
+      }),
+    [caps.canDiscardOrRevert, caps.discardReason, selectedFiles.length, selectedPartition]
+  )
 
   const toggleSelect = (relPath: string) => {
     setSelectedFiles((prev) =>
@@ -377,7 +375,9 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
 
       setBusy(true)
       setError(null)
-      const rev = await transport.vcsCommit(projectId, filesToCommit, trimmedMessage)
+      const rev = selectedWorktreePath
+        ? await transport.vcsCommit(projectId, filesToCommit, trimmedMessage, selectedWorktreePath)
+        : await transport.vcsCommit(projectId, filesToCommit, trimmedMessage)
       if (!mountedRef.current) return
       setCommitMessage('')
       setSelectedFiles([])
@@ -409,6 +409,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
       return
     }
 
+    const reqWorktreePath = selectedWorktreePath
     writeActionInFlightRef.current = true
     try {
       const copy = buildDiscardConfirmCopy(targets, vcsKind, skippedBlocked)
@@ -420,15 +421,23 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
         cancelLabel: '取消',
         tone: 'danger'
       })
-      if (!confirmed || !mountedRef.current) return
+      if (!confirmed || !mountedRef.current || !isSameVcsWorktreeScope(getCurrentWorktreePath(), reqWorktreePath)) return
 
       const relPaths = targets.map((t) => t.relPath)
       setBusy(true)
       setError(null)
       try {
-        const backups = await transport.vcsRevertFiles(projectId, relPaths, projectScopedSessionId)
-        setLastDiscardBackups(projectId, backups)
-        if (!mountedRef.current) return
+        const { stale, backups } = await runScopedVcsDiscard({
+          projectId,
+          relPaths,
+          sessionId: projectScopedSessionId,
+          requestWorktreePath: reqWorktreePath,
+          getCurrentWorktreePath,
+          revertFiles: (pid, paths, sid, wt) =>
+            wt ? transport.vcsRevertFiles(pid, paths, sid, wt) : transport.vcsRevertFiles(pid, paths, sid),
+          setLastDiscardBackups
+        })
+        if (!mountedRef.current || stale) return
         if (backups.some((b) => b.rollbackError)) {
           setFeedback('部分文件未能自动还原，请点击下方持久 Undo 条恢复')
           throw new Error(backups.find((b) => b.rollbackError)?.rollbackError)
@@ -441,10 +450,10 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
         setFeedback(`已安全回撤 ${backups.length} 个文件（原内容已备份至私有 trash/${skipSuffix}）`)
         await runRefreshVcs()
       } catch (err) {
-        if (mountedRef.current) {
+        if (mountedRef.current && isSameVcsWorktreeScope(getCurrentWorktreePath(), reqWorktreePath)) {
           setError(err instanceof Error ? err.message : String(err))
+          await runRefreshVcs()
         }
-        await runRefreshVcs()
       }
     } finally {
       writeActionInFlightRef.current = false
@@ -463,29 +472,36 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
     ) {
       return
     }
+    const reqWorktreePath = selectedWorktreePath
+    const backupsSnapshot = lastDiscardBackups
     writeActionInFlightRef.current = true
     setBusy(true)
     setError(null)
     try {
       const result = await runUndoDiscardBackups(
-        lastDiscardBackups,
-        (relPath, trashPath) => transport.vcsRestoreTrash(projectId, relPath, trashPath),
-        (nextRemaining) => setLastDiscardBackups(projectId, nextRemaining)
+        backupsSnapshot,
+        (relPath, trashPath, item) => {
+          const targetWt = item.worktreePath !== undefined ? item.worktreePath : reqWorktreePath
+          return targetWt
+            ? transport.vcsRestoreTrash(projectId, relPath, trashPath, targetWt)
+            : transport.vcsRestoreTrash(projectId, relPath, trashPath)
+        },
+        (nextRemaining) => setLastDiscardBackups(projectId, nextRemaining, reqWorktreePath)
       )
-      if (mountedRef.current) {
+      if (mountedRef.current && isSameVcsWorktreeScope(getCurrentWorktreePath(), reqWorktreePath)) {
         if (result.restoredCount > 0) {
           setFeedback(`已从私有 trash/ 还原 ${result.restoredCount} 个最近回撤的文件`)
         }
         if (result.errors.length > 0) {
           setError(result.errors.join('；'))
         }
+        await runRefreshVcs()
       }
-      await runRefreshVcs()
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && isSameVcsWorktreeScope(getCurrentWorktreePath(), reqWorktreePath)) {
         setError(err instanceof Error ? err.message : String(err))
+        await runRefreshVcs()
       }
-      await runRefreshVcs()
     } finally {
       writeActionInFlightRef.current = false
       if (mountedRef.current) {
@@ -496,48 +512,52 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
 
   const loadCommitDiffs = useCallback(
     async (rev: string, opts?: { force?: boolean }) => {
-      const cached = useWorkbenchStore.getState().byProject[projectId]?.vcsCommitDiffCache[rev]
+      const reqWorktreePath = selectedWorktreePath
       setSelectedCommitRev(rev)
       setCommitDiffError(null)
-      if (!opts?.force && cached) {
-        touchVcsCommitDiffCache(projectId, rev)
+      const seq = ++commitInspectSeqRef.current
+      const cached = !opts?.force
+        ? useWorkbenchStore.getState().byProject[projectId]?.vcsCommitDiffCache[rev]
+        : undefined
+      if (cached) {
+        touchVcsCommitDiffCache(projectId, rev, reqWorktreePath)
         setLoadingCommitRev(null)
         return
       }
-      const seq = ++commitInspectSeqRef.current
       setLoadingCommitRev(rev)
       try {
-        const diffs = await transport.getVcsCommitDiff(projectId, rev)
-        if (commitInspectSeqRef.current !== seq) return
-        cacheVcsCommitDiff(projectId, rev, diffs)
+        await loadScopedVcsCommitDiff({
+          projectId,
+          rev,
+          requestWorktreePath: reqWorktreePath,
+          force: true,
+          getCached: () => undefined,
+          getCurrentWorktreePath,
+          isSeqCurrent: () => mountedRef.current && commitInspectSeqRef.current === seq,
+          fetchCommitDiff: (pid, r, wt) =>
+            wt ? transport.getVcsCommitDiff(pid, r, wt) : transport.getVcsCommitDiff(pid, r),
+          cacheCommitDiff: cacheVcsCommitDiff,
+          touchCommitDiff: touchVcsCommitDiffCache
+        })
       } catch (err) {
-        if (commitInspectSeqRef.current !== seq) return
+        if (commitInspectSeqRef.current !== seq || !isSameVcsWorktreeScope(getCurrentWorktreePath(), reqWorktreePath)) return
         setCommitDiffError(err instanceof Error ? err.message : String(err))
       } finally {
-        if (commitInspectSeqRef.current === seq) {
-          setLoadingCommitRev(null)
-        }
+        if (mountedRef.current && commitInspectSeqRef.current === seq) setLoadingCommitRev(null)
       }
     },
-    [projectId, setSelectedCommitRev, cacheVcsCommitDiff, touchVcsCommitDiffCache]
+    [projectId, selectedWorktreePath, getCurrentWorktreePath, setSelectedCommitRev, cacheVcsCommitDiff, touchVcsCommitDiffCache]
   )
 
-  // If returning to Log subtab with a persisted selectedCommitRev whose cache entry was evicted, reload lazily
   useEffect(() => {
     if (subTab !== 'log' || !selectedCommitRev) return
-    if (
-      commitDiffCache[selectedCommitRev] ||
-      loadingCommitRev === selectedCommitRev ||
-      commitDiffError
-    ) {
-      return
-    }
+    if (commitDiffCache[selectedCommitRev] || loadingCommitRev === selectedCommitRev || commitDiffError) return
     void loadCommitDiffs(selectedCommitRev)
   }, [subTab, selectedCommitRev, commitDiffCache, loadingCommitRev, commitDiffError, loadCommitDiffs])
 
   const handleInspectCommit = (rev: string) => {
     if (selectedCommitRev === rev) {
-      commitInspectSeqRef.current++
+      commitInspectSeqRef.current += 1
       setSelectedCommitRev(null)
       setLoadingCommitRev(null)
       setCommitDiffError(null)
@@ -551,15 +571,9 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
     setLoadingMoreLog(true)
     try {
       const added = await loadMoreVcsLog(projectId, 100)
-      if (added === 0) {
-        pushToast({ message: '已到达最早提交记录', tone: 'info', durationMs: 2200 })
-      }
+      if (added === 0) pushToast({ message: '已到达最早提交记录', tone: 'info', durationMs: 2200 })
     } catch (err) {
-      pushToast({
-        message: `加载更多提交失败：${err instanceof Error ? err.message : String(err)}`,
-        tone: 'error',
-        durationMs: 3200
-      })
+      pushToast({ message: `加载更多提交失败：${err instanceof Error ? err.message : String(err)}`, tone: 'error', durationMs: 3200 })
     } finally {
       setLoadingMoreLog(false)
     }
@@ -567,34 +581,35 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
 
   const handleOpenFileHistoryCommit = async (commit: VcsCommit) => {
     if (!fileHistory || openingHistoryCommitRev) return
+    const reqWorktreePath = selectedWorktreePath
+    const targetRelPath = fileHistory.relPath
+    const seq = ++historyCommitSeqRef.current
     setOpeningHistoryCommitRev(commit.rev)
     try {
-      const cached = useWorkbenchStore.getState().byProject[projectId]?.vcsCommitDiffCache[commit.rev]
-      const diffs = cached ?? (await transport.getVcsCommitDiff(projectId, commit.rev))
-      if (!cached) {
-        cacheVcsCommitDiff(projectId, commit.rev, diffs)
-      } else {
-        touchVcsCommitDiffCache(projectId, commit.rev)
-      }
-      const matched = findExactCommitDiffForPath(diffs, fileHistory.relPath)
-
+      const { stale, diffs } = await loadScopedVcsCommitDiff({
+        projectId,
+        rev: commit.rev,
+        requestWorktreePath: reqWorktreePath,
+        getCached: () => useWorkbenchStore.getState().byProject[projectId]?.vcsCommitDiffCache[commit.rev],
+        getCurrentWorktreePath,
+        isSeqCurrent: () => mountedRef.current && historyCommitSeqRef.current === seq,
+        fetchCommitDiff: (pid, r, wt) =>
+          wt ? transport.getVcsCommitDiff(pid, r, wt) : transport.getVcsCommitDiff(pid, r),
+        cacheCommitDiff: cacheVcsCommitDiff,
+        touchCommitDiff: touchVcsCommitDiffCache
+      })
+      if (stale || !diffs) return
+      const matched = findExactCommitDiffForPath(diffs, targetRelPath)
       if (!matched) {
-        pushToast({
-          message: `在提交 ${commit.shortRev} 中未找到精确路径 ${fileHistory.relPath} 的文件内容差异`,
-          tone: 'warn',
-          durationMs: 3000
-        })
+        pushToast({ message: `在提交 ${commit.shortRev} 中未找到精确路径 ${targetRelPath} 的文件内容差异`, tone: 'warn', durationMs: 3000 })
         return
       }
       openCommitFileDiffTab(projectId, commit.rev, matched)
     } catch (err) {
-      pushToast({
-        message: `打开历史提交 Diff 失败：${err instanceof Error ? err.message : String(err)}`,
-        tone: 'error',
-        durationMs: 3200
-      })
+      if (historyCommitSeqRef.current !== seq || !isSameVcsWorktreeScope(getCurrentWorktreePath(), reqWorktreePath)) return
+      pushToast({ message: `打开历史提交 Diff 失败：${err instanceof Error ? err.message : String(err)}`, tone: 'error', durationMs: 3200 })
     } finally {
-      setOpeningHistoryCommitRev(null)
+      if (mountedRef.current && historyCommitSeqRef.current === seq) setOpeningHistoryCommitRev(null)
     }
   }
 
@@ -691,13 +706,10 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
 
       {caps.isRemote && !caps.canDiscardOrRevert && (
         <div className="remote-policy-notice">
-          <span>
-            远端只读保护：主机安全策略已禁用 Discard 回撤与 VCS 提交（仍可查看完整状态、内联 Diff、Commit Log 与 Blame）。
-          </span>
+          <span>远端只读保护：主机安全策略已禁用 Discard 回撤与 VCS 提交（仍可查看完整状态、内联 Diff、Commit Log 与 Blame）。</span>
         </div>
       )}
 
-      {/* Persistent Undo Bar decoupled from transient feedback */}
       {showPersistentUndoBar && (
         <div className="vcs-undo-banner" role="status">
           <span className="ellipsis">
@@ -708,23 +720,13 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
               type="button"
               className="primary vcs-undo-btn"
               disabled={busy || !caps.canDiscardOrRevert}
-              title={
-                caps.canDiscardOrRevert
-                  ? '从私有 trash/ 还原最近回撤的文件'
-                  : caps.discardReason ?? '主机远端安全策略已禁用回撤与还原操作'
-              }
+              title={caps.canDiscardOrRevert ? '从私有 trash/ 还原最近回撤的文件' : caps.discardReason ?? '主机远端安全策略已禁用回撤与还原操作'}
               onClick={() => void handleUndoDiscard()}
             >
               <Undo2 size={12} />
               Undo 还原
             </button>
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
-              title="关闭此 Undo 提示条"
-              aria-label="关闭 Undo 提示条"
-              onClick={() => setUndoBarDismissed(true)}
-            >
+            <button type="button" className="icon-btn icon-btn-sm" title="关闭此 Undo 提示条" aria-label="关闭 Undo 提示条" onClick={() => setUndoBarDismissed(true)}>
               <X size={12} />
             </button>
           </div>
@@ -734,13 +736,7 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
       {feedback && (
         <div className="vcs-feedback-banner" role="status">
           <span className="ellipsis">{feedback}</span>
-          <button
-            type="button"
-            className="icon-btn icon-btn-sm"
-            title="关闭提示"
-            aria-label="关闭成功提示"
-            onClick={() => setFeedback(null)}
-          >
+          <button type="button" className="icon-btn icon-btn-sm" title="关闭提示" aria-label="关闭成功提示" onClick={() => setFeedback(null)}>
             <X size={12} />
           </button>
         </div>
@@ -751,24 +747,13 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
           <span className="ellipsis">{error || `VCS 查询失败：${vcsError}`}</span>
           <div className="vcs-banner-actions">
             {vcsError && (
-              <button
-                type="button"
-                className="ghost vcs-retry-btn"
-                disabled={refreshing}
-                onClick={() => void runRefreshVcs()}
-              >
+              <button type="button" className="ghost vcs-retry-btn" disabled={refreshing} onClick={() => void runRefreshVcs()}>
                 <RefreshCw size={11} className={refreshing ? 'spin' : undefined} />
                 重试
               </button>
             )}
             {error && (
-              <button
-                type="button"
-                className="icon-btn icon-btn-sm"
-                title="关闭错误提示"
-                aria-label="关闭错误提示"
-                onClick={() => setError(null)}
-              >
+              <button type="button" className="icon-btn icon-btn-sm" title="关闭错误提示" aria-label="关闭错误提示" onClick={() => setError(null)}>
                 <X size={12} />
               </button>
             )}
@@ -780,7 +765,8 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
       {subTab === 'status' && (
         <VcsChangesSection
           projectId={projectId}
-          projectRootPath={projectRootPath}
+          projectRootPath={effectiveRootPath}
+          worktreePath={selectedWorktreePath}
           vcsKind={vcsKind}
           vcsError={vcsError}
           statusItems={statusItems}
@@ -835,7 +821,8 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
       {subTab === 'log' && (
         <VcsCommitLogSection
           projectId={projectId}
-          projectRootPath={projectRootPath}
+          projectRootPath={effectiveRootPath}
+          worktreePath={selectedWorktreePath}
           logItems={filteredLogItems}
           totalLoadedCount={logItems.length}
           searchQuery={logSearch}
@@ -858,7 +845,8 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
       {subTab === 'history' && (
         <VcsHistorySection
           projectId={projectId}
-          projectRootPath={projectRootPath}
+          projectRootPath={effectiveRootPath}
+          worktreePath={selectedWorktreePath}
           fileHistory={fileHistory}
           fileHistoryLoading={fileHistoryLoading}
           fileHistoryError={fileHistoryError}

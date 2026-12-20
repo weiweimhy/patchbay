@@ -588,6 +588,7 @@ export class PatchbayDatabase {
     this.migrateProjectsDefaultColumns()
     this.migrateSessionGroupsArchivedColumn()
     this.migrateSessionsLineageColumns()
+    this.migrateSessionsWorktreeColumns()
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_paired_devices_token_prefix ON paired_devices(token_prefix);
       CREATE INDEX IF NOT EXISTS idx_session_groups_project_sort ON session_groups(project_id, sort_order);
@@ -659,6 +660,26 @@ export class PatchbayDatabase {
       this.db.exec('ALTER TABLE sessions ADD COLUMN handoff_path TEXT NULL')
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id)')
+  }
+
+  private migrateSessionsWorktreeColumns(): void {
+    const columns = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>
+    const columnNames = new Set(columns.map((col) => col.name))
+
+    if (!columnNames.has('worktree_path')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT NULL')
+    }
+    if (!columnNames.has('worktree_branch')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN worktree_branch TEXT NULL')
+    }
+    if (!columnNames.has('worktree_base_ref')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN worktree_base_ref TEXT NULL')
+    }
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_sessions_worktree_path
+         ON sessions(project_id, worktree_path)
+         WHERE worktree_path IS NOT NULL`
+    )
   }
 
   close(): void {

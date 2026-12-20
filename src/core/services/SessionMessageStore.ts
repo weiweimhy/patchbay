@@ -48,6 +48,18 @@ type MetaReadOutcome =
   | { kind: 'corrupt'; error: unknown }
   | { kind: 'io-error'; error: unknown }
 
+const SYNC_SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4))
+const WIN_RENAME_RETRY_DELAYS_MS = [15, 30, 50, 80, 120] as const
+
+function sleepSyncNonSpin(ms: number): void {
+  if (ms <= 0) return
+  try {
+    Atomics.wait(SYNC_SLEEP_BUFFER, 0, 0, ms)
+  } catch {
+    // Avoid CPU busy-spin if Atomics.wait is disallowed on the current thread
+  }
+}
+
 function sleepAsync(ms: number): Promise<void> {
   if (ms <= 0) return Promise.resolve()
   return new Promise((resolve) => {
@@ -94,6 +106,10 @@ type PendingSyncMetaOp =
   | { kind: 'write'; session: Session; opts?: Parameters<SessionMessageStore['writeMeta']>[1] }
   | { kind: 'handoffInjected' }
 
+export interface SessionMessageStoreOptions {
+  onMessagesWritten?: (sessionId: string) => void
+}
+
 export class SessionMessageStore {
   private readonly lastCorruptionBySession = new Map<string, SessionHistoryCorruption>()
   private readonly messageLocks = new Map<string, Promise<void>>()
@@ -102,8 +118,24 @@ export class SessionMessageStore {
   private readonly activeMetaLockCount = new Map<string, number>()
   private readonly pendingSyncMessageOps = new Map<string, PendingSyncMessageOp[]>()
   private readonly pendingSyncMetaOps = new Map<string, PendingSyncMetaOp[]>()
+  private onMessagesWritten?: (sessionId: string) => void
 
-  constructor(private readonly paths: PatchbayPaths) {}
+  constructor(private readonly paths: PatchbayPaths, options?: SessionMessageStoreOptions) {
+    this.onMessagesWritten = options?.onMessagesWritten
+  }
+
+  setOnMessagesWritten(handler?: (sessionId: string) => void): void {
+    this.onMessagesWritten = handler
+  }
+
+  private notifyMessagesWritten(sessionId: string): void {
+    if (!this.onMessagesWritten) return
+    try {
+      this.onMessagesWritten(sessionId)
+    } catch {
+      // Never allow search-index observer errors to disrupt message persistence
+    }
+  }
 
   private async runWithSessionLock<T>(
     lockMap: Map<string, Promise<void>>,
@@ -184,7 +216,22 @@ export class SessionMessageStore {
     const tmpPath = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`
     try {
       fs.writeFileSync(tmpPath, content, { encoding: 'utf8', flag: 'wx' })
-      fs.renameSync(tmpPath, filePath)
+      const retryDelays = process.platform === 'win32' ? WIN_RENAME_RETRY_DELAYS_MS : []
+      for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+        try {
+          fs.renameSync(tmpPath, filePath)
+          return
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null)?.code
+          const retryable =
+            process.platform === 'win32' &&
+            attempt < retryDelays.length &&
+            (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')
+          if (!retryable) throw err
+          // Short bounded non-spin backoff for transient Windows Defender / Search Indexer file locks
+          sleepSyncNonSpin(retryDelays[attempt]!)
+        }
+      }
     } catch (err) {
       try {
         fs.rmSync(tmpPath, { force: true })
@@ -199,8 +246,8 @@ export class SessionMessageStore {
     const tmpPath = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`
     try {
       await fs.promises.writeFile(tmpPath, content, { encoding: 'utf8', flag: 'wx' })
-      const maxAttempts = process.platform === 'win32' ? 4 : 1
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const retryDelays = process.platform === 'win32' ? WIN_RENAME_RETRY_DELAYS_MS : []
+      for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
         try {
           await fs.promises.rename(tmpPath, filePath)
           return
@@ -208,10 +255,10 @@ export class SessionMessageStore {
           const code = (err as NodeJS.ErrnoException | null)?.code
           const retryable =
             process.platform === 'win32' &&
-            attempt < maxAttempts - 1 &&
+            attempt < retryDelays.length &&
             (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')
           if (!retryable) throw err
-          await sleepAsync(15 * (attempt + 1))
+          await sleepAsync(retryDelays[attempt]!)
         }
       }
     } catch (err) {
@@ -727,6 +774,7 @@ export class SessionMessageStore {
     this.recordPendingSyncMessageOp(sessionId, { kind: 'save', messages: [...messages] })
     this.atomicWriteFileSync(filePath, JSON.stringify(messages, null, 2))
     this.lastCorruptionBySession.delete(sessionId)
+    this.notifyMessagesWritten(sessionId)
   }
 
   private async reconcilePendingSyncMessagesLocked(
@@ -778,6 +826,7 @@ export class SessionMessageStore {
       await this.atomicWriteFileAsync(filePath, JSON.stringify(list, null, 2))
       this.lastCorruptionBySession.delete(sessionId)
       await this.reconcilePendingSyncMessagesLocked(sessionId, list)
+      this.notifyMessagesWritten(sessionId)
     })
   }
 
@@ -794,6 +843,7 @@ export class SessionMessageStore {
     this.recordPendingSyncMessageOp(sessionId, { kind: 'append', message })
     this.atomicWriteFileSync(this.paths.sessionMessagesPath(sessionId), JSON.stringify(messages, null, 2))
     this.lastCorruptionBySession.delete(sessionId)
+    this.notifyMessagesWritten(sessionId)
     return messages
   }
 
@@ -816,7 +866,9 @@ export class SessionMessageStore {
         JSON.stringify(messages, null, 2)
       )
       this.lastCorruptionBySession.delete(sessionId)
-      return this.reconcilePendingSyncMessagesLocked(sessionId, messages)
+      const finalMessages = await this.reconcilePendingSyncMessagesLocked(sessionId, messages)
+      this.notifyMessagesWritten(sessionId)
+      return finalMessages
     })
   }
 

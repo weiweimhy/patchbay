@@ -116,6 +116,12 @@ export interface Session {
   snoozedUntil?: number | null
   /** Optional always-on pinned skill binding hydrated from private sessions/<id>/meta.json. */
   pinnedSkill?: PinnedSkillBinding | null
+  /** Bound Git worktree root path (null means main project repository). */
+  worktreePath?: string | null
+  /** Git branch name recorded when the session was bound to a worktree. */
+  worktreeBranch?: string | null
+  /** Base ref recorded when creating the bound worktree (for display & merge-status checks). */
+  worktreeBaseRef?: string | null
 }
 
 export interface InterruptedSessionRecoveryItem {
@@ -321,6 +327,7 @@ export interface AddApprovalRuleInput {
   scope: ApprovalRuleScope
   sessionId?: string
   projectId?: string
+  worktreePath?: string | null
   kind: ApprovalRuleKind
   pattern: string
   matchType: ApprovalRuleMatchType
@@ -401,6 +408,24 @@ export interface DoctorStorageCheckResult {
   summary: string
 }
 
+export interface DoctorSearchIndexCheckResult {
+  severity: DoctorCheckSeverity
+  ok: boolean
+  state: SessionSearchIndexState
+  sqliteVersion: string | null
+  fts5Available: boolean
+  quickCheckOk: boolean
+  ftsIntegrityOk: boolean
+  indexedSessions: number
+  indexedMessages: number
+  totalSessions: number
+  dbSizeBytes: number
+  corruptRecoveryCount: number
+  degradedReason: string | null
+  details: string[]
+  summary: string
+}
+
 export interface DoctorDiagnosticsReport {
   checkedAt: number
   overallStatus: DoctorCheckSeverity
@@ -416,7 +441,37 @@ export interface DoctorDiagnosticsReport {
   settings: DoctorSettingsCheckResult
   database: DoctorDatabaseCheckResult
   storage: DoctorStorageCheckResult
+  searchIndex?: DoctorSearchIndexCheckResult
   redactedSummaryText: string
+}
+
+export interface DiagnosticZipExportOptions {
+  /** Include redacted tail of `%APPDATA%\patchbay\logs\main.log` (default: true). */
+  includeMainLog?: boolean
+  /** Include IP-stripped, field-whitelisted tail of `remote-audit.jsonl` (default: false). */
+  includeRemoteAudit?: boolean
+}
+
+export interface DiagnosticZipEntrySummary {
+  name: string
+  sizeBytes: number
+  compressedBytes: number
+  sha256: string
+  method: 'store' | 'deflate'
+}
+
+export interface DiagnosticZipExportResult {
+  canceled: boolean
+  fileName: string | null
+  savedPath: string | null
+  sizeBytes: number
+  entryCount: number
+  entries: DiagnosticZipEntrySummary[]
+  redactionCount: number
+  postAuditRedactions: number
+  includedMainLog: boolean
+  includedRemoteAudit: boolean
+  createdAt: number
 }
 
 export interface AutoCompactOverride {
@@ -587,6 +642,10 @@ export interface PatchbaySettings {
   pinnedSessionGroupIds?: string[]
   /** Historical project root paths persisted in settings.json (zero DB schema change) for remapping legacy absolute file links. */
   previousRootPathsByProject?: Record<string, string[]>
+  /** Optional custom container directory for newly created Git worktrees (null = sibling `<parent>/<repo>.worktrees`). */
+  worktreeRootDir?: string | null
+  /** Maximum linked worktrees allowed per project for guarded/automated creation (default 10). */
+  maxManagedWorktreesPerProject?: number
 }
 
 export interface FileTreeEntry {
@@ -793,6 +852,99 @@ export interface VcsDiscardResult {
   restored: boolean
 }
 
+export type WorktreeMergeStatus = 'ancestor' | 'patch-equivalent' | 'unmerged' | 'unknown'
+
+export interface WorktreeInfo {
+  /** Resolved absolute path of the worktree root directory. */
+  path: string
+  /** HEAD commit SHA, or null for unborn HEAD / bare / missing metadata. */
+  head: string | null
+  /** Short branch name (without `refs/heads/`), or null when detached or bare. */
+  branch: string | null
+  /** True when HEAD is detached. */
+  detached: boolean
+  /** True when the entry is a bare worktree. */
+  bare: boolean
+  /** True for the primary (main) worktree. */
+  isMain: boolean
+  /** True when locked via `git worktree lock`. */
+  locked: boolean
+  /** Optional lock reason reported by git. */
+  lockReason: string | null
+  /** True when git reports the worktree as prunable. */
+  prunable: boolean
+  /** Optional prunable reason reported by git. */
+  prunableReason: string | null
+  /** True when the worktree directory no longer exists on disk. */
+  missing: boolean
+  /** Number of dirty entries from `git status --porcelain=v1 -z` (0 when missing/bare/clean). */
+  dirtyCount: number
+  /** Commits ahead of `baseRef` (null if unknown). */
+  ahead: number | null
+  /** Commits behind `baseRef` (null if unknown). */
+  behind: number | null
+  /** Base ref used for ahead/behind and merge-status detection (null if unavailable). */
+  baseRef: string | null
+  /** Merge status relative to `baseRef`. */
+  mergeStatus: WorktreeMergeStatus
+}
+
+export interface CreateWorktreeInput {
+  /** Desired branch name. When omitted, auto-generates `wt/<slug>-<4hex>`. */
+  branch?: string
+  /** Optional hint used to derive the slug when auto-generating branch/directory names. */
+  slug?: string
+  /** Base ref to branch from (default `HEAD`). Ignored when `useExistingBranch` is true. */
+  baseRef?: string
+  /** When true, attach to an existing local branch instead of creating a new branch with `-b`. */
+  useExistingBranch?: boolean
+  /** Optional custom container root directory override. */
+  rootDir?: string | null
+  /** Optional project identifier used in drive-root fallback path naming. */
+  projectId?: string
+  /** When true, enforce `maxManagedWorktrees` linked-worktree cap (e.g. MCP/automated callers). */
+  enforceLimit?: boolean
+  /** Optional cap override when `enforceLimit` is true (default 10). */
+  maxManagedWorktrees?: number
+}
+
+export interface RemoveWorktreeInput {
+  /** Path of the linked worktree to remove. */
+  worktreePath: string
+  /** Pass `--force` to `git worktree remove` (required for dirty worktrees). */
+  force?: boolean
+  /** Also delete the local branch associated with this worktree (default false). */
+  deleteBranch?: boolean
+  /** Use `git branch -D` instead of `-d` when `deleteBranch` is true (default false). */
+  forceDeleteBranch?: boolean
+}
+
+export interface RemoveWorktreeResult {
+  removedPath: string
+  branch: string | null
+  branchDeleted: boolean
+  branchDeleteError?: string
+}
+
+export interface PruneWorktreesResult {
+  prunedPaths: string[]
+  output: string
+}
+
+export type SessionWorktreeBindingInput =
+  | {
+      mode: 'create'
+      branch?: string
+      slug?: string
+      baseRef?: string
+      useExistingBranch?: boolean
+      enforceLimit?: boolean
+    }
+  | {
+      mode: 'existing'
+      worktreePath: string
+    }
+
 export interface TerminalTabInfo {
   terminalId: string
   projectId: string
@@ -932,6 +1084,7 @@ export interface ForkSessionInput {
   title?: string
   mode?: UnifiedMode
   targetEngine?: EngineId
+  worktree?: SessionWorktreeBindingInput | null
 }
 
 export interface ForkSessionResult {
@@ -1106,6 +1259,7 @@ export interface ExternalIdePresetInfo {
 
 export interface OpenInExternalIdeInput {
   projectId: string
+  worktreePath?: string | null
   relPath?: string | null
   line?: number | null
   column?: number | null
@@ -1256,9 +1410,47 @@ export interface DiffReviewDispatchResult {
   message?: string
 }
 
-// ---------------- Cross-Session Global Full-Text Search (P9.2a) ----------------
+// ---------------- Cross-Session Global Full-Text Search (P9.2a / P11.1) ----------------
 
 export type SessionSearchMatchedField = 'content' | 'thinking' | 'toolCalls' | 'steps'
+
+export type SessionSearchEngineMode = 'fts5' | 'fts5-hybrid' | 'memory-fallback'
+
+export type SessionSearchIndexState =
+  | 'ready'
+  | 'indexing'
+  | 'degraded-memory'
+  | 'disabled'
+
+export interface SessionSearchIndexStatus {
+  state: SessionSearchIndexState
+  engine: SessionSearchEngineMode
+  dbPath: string | null
+  sqliteVersion: string | null
+  fts5Available: boolean
+  tokenizer: string
+  schemaVersion: string
+  indexedSessions: number
+  indexedMessages: number
+  totalSessions: number
+  pendingDirtySessions: number
+  dbSizeBytes: number
+  lastReconcileAt: number | null
+  rebuilding: boolean
+  corruptRecoveryCount: number
+  degradedReason: string | null
+}
+
+export interface RebuildSearchIndexResult {
+  ok: boolean
+  indexedSessions: number
+  indexedMessages: number
+  removedOrphanSessions: number
+  skippedCorruptSessions: number
+  durationMs: number
+  status: SessionSearchIndexStatus
+  error?: string
+}
 
 export interface SessionMessageSearchQuery {
   query: string
@@ -1297,6 +1489,8 @@ export interface SessionMessageSearchResult {
   streamedColdSessions: number
   skippedCorruptSessions: number
   durationMs: number
+  searchEngine?: SessionSearchEngineMode
+  indexState?: SessionSearchIndexState
 }
 
 // ---------------- Subagent Activity Inspector ----------------

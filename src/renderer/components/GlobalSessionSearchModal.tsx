@@ -16,6 +16,7 @@ import type { EngineId } from '@shared/events'
 import type {
   SessionMessageSearchHit,
   SessionMessageSearchResult,
+  SessionSearchIndexStatus,
   SessionSearchMatchedField
 } from '@shared/types'
 import { useDialogStore } from '../stores/dialogStore'
@@ -68,6 +69,56 @@ function formatFieldLabel(field: SessionSearchMatchedField): string | null {
   }
 }
 
+export interface SearchEngineBadgeInfo {
+  label: 'FTS5' | '建索引中' | '内存降级'
+  tone: 'fts5' | 'indexing' | 'fallback'
+  title: string
+}
+
+export function resolveSearchEngineBadge(
+  result: Pick<SessionMessageSearchResult, 'searchEngine' | 'indexState'> | null,
+  status?: SessionSearchIndexStatus | null
+): SearchEngineBadgeInfo | null {
+  const indexState = result?.indexState ?? status?.state ?? null
+  const engine = result?.searchEngine ?? status?.engine ?? null
+
+  if (indexState === 'indexing' || status?.rebuilding) {
+    return {
+      label: '建索引中',
+      tone: 'indexing',
+      title: 'SQLite FTS5 全文索引正在后台增量构建，当前搜索会自动补全未索引会话'
+    }
+  }
+  if (
+    engine === 'fts5' ||
+    engine === 'fts5-hybrid' ||
+    (indexState === 'ready' && engine !== 'memory-fallback')
+  ) {
+    return {
+      label: 'FTS5',
+      tone: 'fts5',
+      title:
+        engine === 'fts5-hybrid'
+          ? 'SQLite FTS5 持久化索引（短词混合加速）'
+          : 'SQLite FTS5 持久化全文索引加速中'
+    }
+  }
+  if (
+    engine === 'memory-fallback' ||
+    indexState === 'degraded-memory' ||
+    indexState === 'disabled'
+  ) {
+    return {
+      label: '内存降级',
+      tone: 'fallback',
+      title: status?.degradedReason
+        ? `FTS5 已降级为内存搜索：${status.degradedReason}`
+        : '当前使用内存缓存与流式扫描（可在设置页重建 FTS5 索引）'
+    }
+  }
+  return null
+}
+
 export const GlobalSessionSearchModal: React.FC = () => {
   const open = useGlobalSearchStore((s) => s.open)
   const initialQuery = useGlobalSearchStore((s) => s.initialQuery)
@@ -92,6 +143,7 @@ export const GlobalSessionSearchModal: React.FC = () => {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<SessionMessageSearchResult | null>(null)
+  const [indexStatus, setIndexStatus] = useState<SessionSearchIndexStatus | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
   const [activeHistoryIndex, setActiveHistoryIndex] = useState(-1)
 
@@ -120,10 +172,24 @@ export const GlobalSessionSearchModal: React.FC = () => {
     setActiveIndex(0)
     setActiveHistoryIndex(-1)
     setError(null)
+    let cancelled = false
+    if (typeof transport.getSearchIndexStatus === 'function') {
+      void transport
+        .getSearchIndexStatus()
+        .then((status) => {
+          if (!cancelled) setIndexStatus(status)
+        })
+        .catch(() => {
+          // Remote read-only clients deny getSearchIndexStatus; badge falls back to search result metadata.
+        })
+    }
     window.requestAnimationFrame(() => {
       inputRef.current?.focus()
       inputRef.current?.select()
     })
+    return () => {
+      cancelled = true
+    }
   }, [open, initialQuery])
 
   const executeSearch = useCallback(
@@ -357,6 +423,10 @@ export const GlobalSessionSearchModal: React.FC = () => {
   const currentProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
     [projects, selectedProjectId]
+  )
+  const engineBadge = useMemo(
+    () => resolveSearchEngineBadge(result, indexStatus),
+    [result, indexStatus]
   )
 
   return (
@@ -641,6 +711,16 @@ export const GlobalSessionSearchModal: React.FC = () => {
       </div>
 
       <div className="global-search-footer">
+        {engineBadge && (
+          <span
+            className={`global-search-engine-badge is-${engineBadge.tone}`}
+            data-testid="global-search-engine-badge"
+            title={engineBadge.title}
+          >
+            <span className="global-search-engine-dot" aria-hidden="true" />
+            <span>{engineBadge.label}</span>
+          </span>
+        )}
         <span className="global-search-kbd-hint">
           <kbd>↑</kbd> <kbd>↓</kbd> 选择
         </span>

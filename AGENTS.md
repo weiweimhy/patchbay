@@ -74,5 +74,8 @@
 | 规划或执行 P9 审阅批注闭环、跨会话检索与效率守护 | [docs/specs/13-P9-审阅批注闭环与工作台效率升级施工图.md](docs/specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
 | 执行发布前全量代码审查、台账修复与收敛闭环（阶段 R） | [docs/specs/11-发布前全量代码审查与收敛施工图.md](docs/specs/11-发布前全量代码审查与收敛施工图.md) |
 | 规划或执行阶段 G 全仓架构治理、性能优化与上帝文件拆分 | [docs/specs/14-G-架构治理与性能重构施工图.md](docs/specs/14-G-架构治理与性能重构施工图.md) · [代码体检与优化清单](docs/reviews/代码体检与优化清单.md) · [上帝文件分析与拆分方案](docs/reviews/上帝文件分析与拆分方案.md) |
+| 规划或执行 P10 Git Worktree 托管与「Fork 会话到新 Worktree」 | [docs/specs/15-P10-GitWorktree托管施工图.md](docs/specs/15-P10-GitWorktree托管施工图.md) |
+| 规划或执行 P11 SQLite FTS5 持久化全文索引与脱敏诊断 ZIP 导出 | [docs/specs/16-P11-FTS5全文索引与脱敏诊断ZIP施工图.md](docs/specs/16-P11-FTS5全文索引与脱敏诊断ZIP施工图.md) |
+| 规划或执行 P12 待发截图应用内 Canvas 轻标注弹窗 | [docs/specs/17-P12-待发截图Canvas轻标注施工图.md](docs/specs/17-P12-待发截图Canvas轻标注施工图.md) |
 | 查看当前发布审查缺陷台账与收敛进度 | [docs/reviews/release-review-ledger.md](docs/reviews/release-review-ledger.md) |
-| 查看最近一次跨会话交接背景 | [docs/handoff/G.FINAL-architecture-governance-closure.md](docs/handoff/G.FINAL-architecture-governance-closure.md) |
+| 查看最近一次跨会话交接背景 | [docs/handoff/P12.3-canvas-annotation-closure.md](docs/handoff/P12.3-canvas-annotation-closure.md) |

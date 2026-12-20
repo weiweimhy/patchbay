@@ -4,7 +4,15 @@ import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
 import { normalizeModelId, normalizeNullableUnifiedMode } from '@shared/sessionDefaults'
 import { asRecord } from '@shared/runtimeGuards'
 import { SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
-import type { ChatMessage, Project, Session, SessionGroup, SessionRuntimeInfo } from '@shared/types'
+import type {
+  ChatMessage,
+  Project,
+  Session,
+  SessionGroup,
+  SessionRuntimeInfo,
+  SessionWorktreeBindingInput,
+  WorktreeInfo
+} from '@shared/types'
 import {
   MCP_MESSAGES_DEFAULT_LIMIT,
   MCP_MESSAGES_DEFAULT_MAX_CHARS,
@@ -12,6 +20,7 @@ import {
   MCP_MESSAGES_MAX_LIMIT,
   querySessionMessagesForMcp
 } from '../services/SessionReferenceService'
+import { normalizeWorktreePathKey } from '../vcs/GitWorktreeService'
 
 export const PATCHBAY_HOST_MCP_SERVER_NAME = 'patchbay'
 export const PATCHBAY_HOST_MCP_TOKEN_ENV_VAR = 'PATCHBAY_HOST_MCP_TOKEN'
@@ -20,7 +29,8 @@ export const PATCHBAY_HOST_MCP_READ_ONLY_TOOLS = new Set<string>([
   'list_sessions',
   'get_session',
   'get_session_messages',
-  'list_projects'
+  'list_projects',
+  'list_worktrees'
 ])
 
 export const PATCHBAY_HOST_MCP_MUTATING_TOOLS = new Set<string>([
@@ -65,6 +75,10 @@ export interface PatchbayHostMcpCore {
   getCachedEngineModels(engine: EngineId): ModelOption[]
   getTurnSecurityContext(sessionId: string): HostMcpTurnSecurityContext
   resolveProjectDefaultMode?(projectId: string): UnifiedMode
+  listWorktrees?(
+    projectId: string,
+    options?: { includeStatus?: boolean }
+  ): Promise<WorktreeInfo[]> | WorktreeInfo[]
   createSession(input: {
     projectId: string
     groupId?: string | null
@@ -72,7 +86,8 @@ export interface PatchbayHostMcpCore {
     engine?: EngineId
     model?: string | null
     mode?: UnifiedMode
-  }): Session
+    worktree?: SessionWorktreeBindingInput | null
+  }): Session | Promise<Session>
   updateSession(
     id: string,
     patch: Partial<Pick<Session, 'title' | 'groupId' | 'pinned' | 'tags' | 'archivedAt'>>
@@ -105,12 +120,13 @@ export const PATCHBAY_HOST_SYSTEM_INSTRUCTION = [
   'You are running inside Patchbay (a local multi-agent desktop workbench), NOT Antigravity Desktop.',
   '- Do NOT call `http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/*` (unavailable in CLI/ACP host mode and returns 404).',
   '- To create, list, inspect, or organize independent top-level sessions in Patchbay from chat, ALWAYS use the mounted `patchbay` MCP server tools:',
-  '  - `create_session`: create a new independent top-level Patchbay session (defaults to the current project) and optionally submit an initial `prompt` immediately (starts asynchronously in the background).',
+  '  - `create_session`: create a new independent top-level Patchbay session (defaults to the current project; supports optional `worktree` for isolated Git worktrees) and optionally submit an initial `prompt` immediately (starts asynchronously in the background).',
   '  - `list_sessions`: list sessions in the current project or across all projects.',
   '  - `get_session`: inspect a session\'s metadata and live run state (defaults to the current session).',
   '  - `get_session_messages`: read paginated or keyword-filtered dialogue messages from a session (for deep-reading omitted/truncated turns of referenced sessions).',
   '  - `update_session`: update a session\'s title, pinned state, tags, groupId, or archived state.',
   '  - `list_projects`: list available Patchbay projects to locate a `projectId`.',
+  '  - `list_worktrees`: list Git worktrees and their bound sessions for a Git project (read-only; worktree deletion is only available in the Patchbay desktop UI).',
   '- Keep using in-turn subagent tools (`invoke_subagent`) for subagents inside the current turn; use `patchbay` `create_session` when the user wants a separate top-level session.'
 ].join('\n')
 
@@ -215,6 +231,67 @@ export function resolveTierAliasModel(
   )
 }
 
+function parseCreateSessionWorktreeArg(raw: unknown): SessionWorktreeBindingInput | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Invalid worktree parameter: expected an object.')
+  }
+  const rec = raw as Record<string, unknown>
+  if (rec.mode === 'create') {
+    const allowed = new Set(['mode', 'branch', 'baseRef'])
+    for (const key of Object.keys(rec)) {
+      if (!allowed.has(key)) {
+        throw new Error(`Unsupported worktree property for mode "create": ${key}`)
+      }
+    }
+    let branch: string | undefined
+    if (rec.branch !== undefined && rec.branch !== null) {
+      if (typeof rec.branch !== 'string') {
+        throw new Error('Invalid worktree.branch: expected a string.')
+      }
+      const trimmed = rec.branch.trim()
+      if (trimmed.length > 200 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+        throw new Error('Invalid worktree.branch: contains illegal characters or exceeds length limit.')
+      }
+      if (trimmed) branch = trimmed
+    }
+    let baseRef: string | undefined
+    if (rec.baseRef !== undefined && rec.baseRef !== null) {
+      if (typeof rec.baseRef !== 'string') {
+        throw new Error('Invalid worktree.baseRef: expected a string.')
+      }
+      const trimmed = rec.baseRef.trim()
+      if (trimmed.length > 200 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+        throw new Error('Invalid worktree.baseRef: contains illegal characters or exceeds length limit.')
+      }
+      if (trimmed) baseRef = trimmed
+    }
+    return {
+      mode: 'create',
+      ...(branch !== undefined ? { branch } : {}),
+      ...(baseRef !== undefined ? { baseRef } : {}),
+      enforceLimit: true
+    }
+  }
+  if (rec.mode === 'existing') {
+    const allowed = new Set(['mode', 'worktreePath'])
+    for (const key of Object.keys(rec)) {
+      if (!allowed.has(key)) {
+        throw new Error(`Unsupported worktree property for mode "existing": ${key}`)
+      }
+    }
+    if (typeof rec.worktreePath !== 'string' || !rec.worktreePath.trim()) {
+      throw new Error('Invalid worktree.worktreePath: expected a non-empty string.')
+    }
+    const worktreePath = rec.worktreePath.trim()
+    if (worktreePath.length > 1024 || /[\x00-\x1f\x7f]/.test(worktreePath)) {
+      throw new Error('Invalid worktree.worktreePath: contains illegal characters or exceeds length limit.')
+    }
+    return { mode: 'existing', worktreePath }
+  }
+  throw new Error('Invalid worktree.mode: expected "create" or "existing".')
+}
+
 function formatSessionSummary(session: Session, projectName?: string) {
   return {
     id: session.id,
@@ -230,6 +307,9 @@ function formatSessionSummary(session: Session, projectName?: string) {
     tags: session.tags.filter((t) => t !== SIDE_CHAT_INTERNAL_TAG),
     archived: session.archivedAt !== null,
     archivedAt: session.archivedAt,
+    ...(session.worktreePath ? { worktreePath: session.worktreePath } : {}),
+    ...(session.worktreeBranch ? { worktreeBranch: session.worktreeBranch } : {}),
+    ...(session.worktreeBaseRef ? { worktreeBaseRef: session.worktreeBaseRef } : {}),
     createdAt: session.createdAt,
     lastActiveAt: session.lastActiveAt
   }
@@ -291,6 +371,42 @@ const MCP_TOOL_DEFINITIONS = [
         groupId: {
           type: 'string',
           description: 'Optional session group ID within the target project.'
+        },
+        worktree: {
+          description:
+            'Optional Git worktree binding (Git projects only). Use { "mode": "create", "branch"?: string, "baseRef"?: string } to create a new isolated worktree (enforcing the per-project managed limit), or { "mode": "existing", "worktreePath": string } to attach to an existing registered worktree.',
+          oneOf: [
+            {
+              type: 'object',
+              properties: {
+                mode: { type: 'string', const: 'create' },
+                branch: {
+                  type: 'string',
+                  description:
+                    'Optional new branch name. Auto-generated (wt/<slug>-<4hex>) when omitted.'
+                },
+                baseRef: {
+                  type: 'string',
+                  description: 'Optional base git ref to branch from (defaults to HEAD).'
+                }
+              },
+              required: ['mode'],
+              additionalProperties: false
+            },
+            {
+              type: 'object',
+              properties: {
+                mode: { type: 'string', const: 'existing' },
+                worktreePath: {
+                  type: 'string',
+                  description:
+                    'Absolute path of an existing registered worktree (obtained from list_worktrees).'
+                }
+              },
+              required: ['mode', 'worktreePath'],
+              additionalProperties: false
+            }
+          ]
         }
       },
       additionalProperties: false
@@ -453,6 +569,33 @@ const MCP_TOOL_DEFINITIONS = [
     inputSchema: {
       type: 'object',
       properties: {},
+      additionalProperties: false
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    }
+  },
+  {
+    name: 'list_worktrees',
+    title: 'List Git Worktrees',
+    description:
+      'List Git worktrees (main repository and linked worktrees) for a Patchbay Git project, including branch, status, and bound Patchbay session IDs. Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: {
+          type: 'string',
+          description: 'Optional target Patchbay project ID. Defaults to the current session\'s project.'
+        },
+        includeStatus: {
+          type: 'boolean',
+          description:
+            'Whether to inspect dirty file count, ahead/behind counts, and merge status for each worktree (default true).'
+        }
+      },
       additionalProperties: false
     },
     annotations: {
@@ -899,6 +1042,8 @@ export class PatchbayHostMcpServer {
         return this.handleUpdateSession(callingSessionId, args)
       case 'list_projects':
         return this.handleListProjects(callingSessionId)
+      case 'list_worktrees':
+        return this.handleListWorktrees(callingSessionId, args)
       default:
         throw new Error(`Unknown Patchbay tool: ${toolName}`)
     }
@@ -972,6 +1117,7 @@ export class PatchbayHostMcpServer {
     }
 
     const tags = sanitizeTags(args.tags)
+    const worktree = parseCreateSessionWorktreeArg(args.worktree)
 
     // Security guardrails on permission mode:
     // 1. Strict privilege ordering: read-only (0) < approve-edits (1) < auto (2) < turbo (3).
@@ -980,6 +1126,12 @@ export class PatchbayHostMcpServer {
     // 4. approve-edits sessions cannot escalate to auto/turbo; non-turbo sessions cannot escalate to turbo.
     if (callingSession.mode === 'read-only') {
       throw new Error('只读模式会话禁止通过宿主 MCP 创建或启动新会话（仅允许只读查询工具）。')
+    }
+
+    if (worktree && targetProject.vcsType !== 'git') {
+      throw new Error(
+        `当前项目「${targetProject.name}」的 VCS 类型为「${targetProject.vcsType}」，仅 Git 仓库支持 Worktree（WORKTREE_UNSUPPORTED_VCS）。`
+      )
     }
 
     const security = this.core.getTurnSecurityContext(callingSessionId)
@@ -1023,13 +1175,14 @@ export class PatchbayHostMcpServer {
 
     this.enforceCreateRateLimit(callingSessionId)
 
-    let created = this.core.createSession({
+    let created = await this.core.createSession({
       projectId: targetProject.id,
       ...(groupId !== undefined ? { groupId } : {}),
       ...(title !== undefined ? { title } : {}),
       ...(engine !== undefined ? { engine } : {}),
       ...(resolvedModel !== undefined ? { model: resolvedModel } : {}),
-      ...(requestedMode !== undefined ? { mode: requestedMode } : {})
+      ...(requestedMode !== undefined ? { mode: requestedMode } : {}),
+      ...(worktree !== undefined ? { worktree } : {})
     })
 
     if (tags && tags.length > 0) {
@@ -1251,6 +1404,72 @@ export class PatchbayHostMcpServer {
         defaultModel: p.defaultModel,
         defaultMode: p.defaultMode,
         isCurrentProject: p.id === currentProjectId
+      }))
+    }
+  }
+
+  private async handleListWorktrees(
+    callingSessionId: string,
+    args: Record<string, unknown>
+  ): Promise<unknown> {
+    const callingSession = this.core.getSession(callingSessionId)
+    if (!callingSession) {
+      throw new Error(`Calling session not found: ${callingSessionId}`)
+    }
+    const targetProjectId =
+      typeof args.projectId === 'string' && args.projectId.trim()
+        ? args.projectId.trim()
+        : callingSession.projectId
+    const targetProject = this.core.getProject(targetProjectId)
+    if (!targetProject) {
+      throw new Error(`Project not found: ${targetProjectId}`)
+    }
+    if (args.includeStatus !== undefined && typeof args.includeStatus !== 'boolean') {
+      throw new Error('Invalid includeStatus parameter: expected a boolean.')
+    }
+    if (!this.core.listWorktrees) {
+      throw new Error('Worktree listing is not available on this host.')
+    }
+    const includeStatus = args.includeStatus !== false
+    const worktrees = await this.core.listWorktrees(targetProject.id, { includeStatus })
+    const ws = this.core.getWorkspace()
+    const mainWorktree = worktrees.find((w) => w.isMain && !w.bare)
+    const mainKey = normalizeWorktreePathKey(mainWorktree?.path ?? targetProject.rootPath)
+    const boundByKey = new Map<string, string[]>()
+    for (const s of ws.sessions) {
+      if (s.projectId !== targetProject.id || s.tags.includes(SIDE_CHAT_INTERNAL_TAG)) continue
+      const key = s.worktreePath?.trim() ? normalizeWorktreePathKey(s.worktreePath) : mainKey
+      if (!key) continue
+      const list = boundByKey.get(key)
+      if (list) list.push(s.id)
+      else boundByKey.set(key, [s.id])
+    }
+
+    return {
+      ok: true,
+      projectId: targetProject.id,
+      projectName: targetProject.name,
+      vcsType: targetProject.vcsType,
+      total: worktrees.length,
+      linkedCount: worktrees.filter((w) => !w.isMain && !w.bare).length,
+      worktrees: worktrees.map((w) => ({
+        path: w.path,
+        head: w.head,
+        branch: w.branch,
+        detached: w.detached,
+        bare: w.bare,
+        isMain: w.isMain,
+        locked: w.locked,
+        lockReason: w.lockReason,
+        prunable: w.prunable,
+        prunableReason: w.prunableReason,
+        missing: w.missing,
+        dirtyCount: w.dirtyCount,
+        ahead: w.ahead,
+        behind: w.behind,
+        baseRef: w.baseRef,
+        mergeStatus: w.mergeStatus,
+        boundSessionIds: boundByKey.get(normalizeWorktreePathKey(w.path)) ?? []
       }))
     }
   }

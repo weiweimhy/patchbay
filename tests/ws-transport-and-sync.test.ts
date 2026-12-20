@@ -211,7 +211,7 @@ describe('P4.2 WebSocketTransport over the loopback gateway', () => {
     const { core, project, id, emitText, transport, wire, store } = await conversation()
     const filename = path.join(project.rootPath, 'change.txt')
     fs.writeFileSync(filename, 'before\n')
-    core.captureBaseline(id, 'change.txt')
+    await core.captureBaseline(id, 'change.txt')
     fs.writeFileSync(filename, 'after\n')
     emitText('first')
     await vi.waitFor(() => expect(transport.getLastSeq(id)).toBe(1), poll)

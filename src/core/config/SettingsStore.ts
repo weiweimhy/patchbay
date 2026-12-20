@@ -216,6 +216,26 @@ export const DEFAULT_WORKBENCH_PREFERENCES: WorkbenchPreferencesSettings = {
 
 export const MAX_RECENT_PROJECTS = 8
 export const MAX_PINNED_GROUPS = 500
+export const DEFAULT_MAX_MANAGED_WORKTREES_PER_PROJECT = 10
+export const MIN_MANAGED_WORKTREES_PER_PROJECT = 1
+export const MAX_MANAGED_WORKTREES_PER_PROJECT = 100
+
+export function sanitizeWorktreeRootDir(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.includes('\0')) return null
+  return trimmed
+}
+
+export function sanitizeMaxManagedWorktrees(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return DEFAULT_MAX_MANAGED_WORKTREES_PER_PROJECT
+  }
+  return Math.min(
+    MAX_MANAGED_WORKTREES_PER_PROJECT,
+    Math.max(MIN_MANAGED_WORKTREES_PER_PROJECT, Math.floor(raw))
+  )
+}
 
 export function sanitizePinnedGroupIds(raw: unknown): string[] {
   if (!Array.isArray(raw)) return []
@@ -370,7 +390,9 @@ export const DEFAULT_SETTINGS: PatchbaySettings = {
   promptTemplates: [],
   pinnedProjectGroupIds: [],
   pinnedSessionGroupIds: [],
-  previousRootPathsByProject: {}
+  previousRootPathsByProject: {},
+  worktreeRootDir: null,
+  maxManagedWorktreesPerProject: DEFAULT_MAX_MANAGED_WORKTREES_PER_PROJECT
 }
 
 function isColorMode(value: unknown): value is ColorMode {
@@ -715,7 +737,9 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
     promptTemplates: sanitizePromptTemplates(input.promptTemplates),
     pinnedProjectGroupIds: sanitizePinnedGroupIds(input.pinnedProjectGroupIds),
     pinnedSessionGroupIds: sanitizePinnedGroupIds(input.pinnedSessionGroupIds),
-    previousRootPathsByProject: sanitizePreviousRootPathsByProject(input.previousRootPathsByProject)
+    previousRootPathsByProject: sanitizePreviousRootPathsByProject(input.previousRootPathsByProject),
+    worktreeRootDir: sanitizeWorktreeRootDir(input.worktreeRootDir),
+    maxManagedWorktreesPerProject: sanitizeMaxManagedWorktrees(input.maxManagedWorktreesPerProject)
   }
 }
 
@@ -725,6 +749,18 @@ export function normalizePatchbaySettings(raw: unknown): PatchbaySettings {
       ? (raw as Partial<PatchbaySettings>)
       : null
   return mergeSettings(input)
+}
+
+const SYNC_SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4))
+const WIN_RENAME_RETRY_DELAYS_MS = [5, 10, 15, 20] as const
+
+function sleepSync(ms: number): void {
+  if (ms <= 0) return
+  try {
+    Atomics.wait(SYNC_SLEEP_BUFFER, 0, 0, ms)
+  } catch {
+    // Avoid CPU busy-spin if Atomics.wait is disallowed on the current thread
+  }
 }
 
 export class SettingsStore {
@@ -763,7 +799,19 @@ export class SettingsStore {
       try {
         fs.copyFileSync(this.paths.settingsPath, corruptBackupPath)
       } catch {
-        // Best-effort quarantine of corrupt user settings before falling back to defaults
+        // Best-effort quarantine of corrupt user settings before recovery
+      }
+      const lastGoodBackupPath = `${this.paths.settingsPath}.bak`
+      if (fs.existsSync(lastGoodBackupPath)) {
+        try {
+          const bakText = fs.readFileSync(lastGoodBackupPath, 'utf8')
+          const bakParsed = JSON.parse(stripUtf8Bom(bakText)) as Partial<PatchbaySettings>
+          const recovered = mergeSettings(bakParsed)
+          this.cached = recovered
+          return structuredClone(recovered)
+        } catch {
+          // Fall back to defaults if .bak is also unreadable
+        }
       }
       const defaults = mergeSettings(DEFAULT_SETTINGS)
       this.cached = defaults
@@ -905,7 +953,42 @@ export class SettingsStore {
     const tmpPath = `${this.paths.settingsPath}.${process.pid}.${crypto.randomUUID()}.tmp`
     try {
       fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
-      fs.renameSync(tmpPath, this.paths.settingsPath)
+      const retryDelays = process.platform === 'win32' ? WIN_RENAME_RETRY_DELAYS_MS : []
+      for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+        try {
+          fs.renameSync(tmpPath, this.paths.settingsPath)
+          return
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null)?.code
+          const isWinTransient =
+            process.platform === 'win32' &&
+            (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')
+          if (isWinTransient && attempt < retryDelays.length) {
+            sleepSync(retryDelays[attempt]!)
+            continue
+          }
+          // Only allow copy fallback on genuine cross-device link (EXDEV).
+          // On Windows EPERM/EBUSY/EACCES exhaustion, fail closed to preserve the existing
+          // settings.json atomically instead of risking partial in-place truncation.
+          if (code === 'EXDEV') {
+            if (fs.existsSync(this.paths.settingsPath)) {
+              try {
+                fs.copyFileSync(this.paths.settingsPath, `${this.paths.settingsPath}.bak`)
+              } catch {
+                // best-effort backup before cross-device copy
+              }
+            }
+            fs.copyFileSync(tmpPath, this.paths.settingsPath)
+            try {
+              fs.rmSync(tmpPath, { force: true })
+            } catch {
+              // ignore temp cleanup failure after EXDEV fallback
+            }
+            return
+          }
+          throw err
+        }
+      }
     } catch (err) {
       try {
         fs.rmSync(tmpPath, { force: true })

@@ -68,12 +68,19 @@ export function formatSessionMarkdown(input: {
   messages: ChatMessage[]
   usageSummary: SessionUsageSummary
   options: MarkdownExportOptions
+  effectiveRootPath?: string
 }): MarkdownExportResult {
-  const { project, session, messages, usageSummary, options } = input
+  const { project, session, messages, usageSummary, options, effectiveRootPath } = input
   const lines: string[] = []
+  const displayRootPath = effectiveRootPath || session.worktreePath || project.rootPath
 
   lines.push(`# ${session.title}`, '')
-  lines.push(`- **项目**：${project.name} (\`${project.rootPath}\`)`)
+  lines.push(`- **项目**：${project.name} (\`${displayRootPath}\`)`)
+  if (session.worktreePath) {
+    const branchLabel = session.worktreeBranch ? `\`${session.worktreeBranch}\`` : 'detached HEAD'
+    const baseLabel = session.worktreeBaseRef ? `（基线 \`${session.worktreeBaseRef}\`）` : ''
+    lines.push(`- **Worktree**：${branchLabel}${baseLabel}`)
+  }
   lines.push(`- **引擎 / 模型**：\`${session.engine}\` / \`${session.model ?? 'default'}\``)
   lines.push(`- **权限模式**：\`${session.mode}\``)
   lines.push(`- **导出时间**：${new Date().toISOString()}`)

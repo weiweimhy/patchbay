@@ -11,6 +11,7 @@ import type { StagedAttachment } from '@shared/types'
 import { inferImageMimeType } from '@shared/runtimeGuards'
 import { getLocalPathForFile, transport } from '../transport/ElectronIpcTransport'
 import { primeSessionAttachmentPreview } from '../utils/attachmentPreviewCache'
+import type { AnnotationOp } from '../utils/imageAnnotation/annotationTypes'
 import {
   appendFileReferencesToDraft,
   clearPersistedDrafts,
@@ -22,10 +23,13 @@ import {
   mergeRestoredAttachmentsAndPreviews,
   mergeSeededPromptHistory,
   partitionComposerIncomingFiles,
+  pruneAnnotatedOrigins,
   pruneOrphanPreviewUrls,
   readPersistedDrafts,
   replaceSessionAttachmentsAndPreviews,
+  replaceSingleAttachmentInPlace,
   resolveComposerPasteAction,
+  restoreOriginalAttachmentInPlace,
   shouldFlushPersistedDrafts,
   subscribeDraftClear,
   subscribeHostStorageNamespaceChange,
@@ -33,6 +37,7 @@ import {
   upsertPersistedDraft,
   validateImageAttachments,
   writePersistedDrafts,
+  type AnnotatedAttachmentOrigin,
   type LocalFileReferenceItem,
   type PersistedDraftMap
 } from '../utils/composerHelpers'
@@ -55,9 +60,11 @@ export function useSessionComposer(
   const [attachmentState, setAttachmentState] = useState<{
     filesBySession: Record<string, StagedAttachment[]>
     previewUrls: Record<string, string>
+    annotatedOriginById: Record<string, AnnotatedAttachmentOrigin>
   }>({
     filesBySession: {},
-    previewUrls: {}
+    previewUrls: {},
+    annotatedOriginById: {}
   })
   const [stagingCountBySession, setStagingCountBySession] = useState<Record<string, number>>({})
   const [historyBySession, setHistoryBySession] = useState<Record<string, string[]>>({})
@@ -178,9 +185,15 @@ export function useSessionComposer(
           nextFilesBySession,
           submittingIdsRef.current
         )
+        const nextOrigins = pruneAnnotatedOrigins(
+          prev.annotatedOriginById,
+          nextFilesBySession,
+          submittingIdsRef.current
+        )
         return {
           filesBySession: nextFilesBySession,
-          previewUrls: nextPreviewUrls
+          previewUrls: nextPreviewUrls,
+          annotatedOriginById: nextOrigins
         }
       })
     },
@@ -207,10 +220,21 @@ export function useSessionComposer(
           prev.filesBySession,
           submittingIdsRef.current
         )
-        if (nextPreviewUrls === prev.previewUrls) return prev
+        const nextOrigins = pruneAnnotatedOrigins(
+          prev.annotatedOriginById,
+          prev.filesBySession,
+          submittingIdsRef.current
+        )
+        if (
+          nextPreviewUrls === prev.previewUrls &&
+          nextOrigins === prev.annotatedOriginById
+        ) {
+          return prev
+        }
         return {
           ...prev,
-          previewUrls: nextPreviewUrls
+          previewUrls: nextPreviewUrls,
+          annotatedOriginById: nextOrigins
         }
       })
     }
@@ -226,15 +250,19 @@ export function useSessionComposer(
       for (const att of restoredList) {
         submittingIdsRef.current.delete(att.id)
       }
-      setAttachmentState((prev) =>
-        mergeRestoredAttachmentsAndPreviews(
+      setAttachmentState((prev) => {
+        const merged = mergeRestoredAttachmentsAndPreviews(
           prev.filesBySession,
           prev.previewUrls,
           targetSessionId,
           restoredList,
           previewSnapshot
         )
-      )
+        return {
+          ...merged,
+          annotatedOriginById: prev.annotatedOriginById
+        }
+      })
     },
     []
   )
@@ -249,8 +277,8 @@ export function useSessionComposer(
       for (const att of nextList) {
         submittingIdsRef.current.delete(att.id)
       }
-      setAttachmentState((prev) =>
-        replaceSessionAttachmentsAndPreviews(
+      setAttachmentState((prev) => {
+        const replaced = replaceSessionAttachmentsAndPreviews(
           prev.filesBySession,
           prev.previewUrls,
           targetSessionId,
@@ -258,9 +286,74 @@ export function useSessionComposer(
           previewSnapshot,
           submittingIdsRef.current
         )
-      )
+        return {
+          ...replaced,
+          annotatedOriginById: pruneAnnotatedOrigins(
+            prev.annotatedOriginById,
+            replaced.filesBySession,
+            submittingIdsRef.current
+          )
+        }
+      })
     },
     []
+  )
+
+  const replaceStagedAttachment = useCallback(
+    (
+      oldAttachmentId: string,
+      nextAttachment: StagedAttachment,
+      nextPreviewUrl: string,
+      ops: readonly AnnotationOp[],
+      target = key
+    ) => {
+      if (!target || !oldAttachmentId) return
+      submittingIdsRef.current.delete(oldAttachmentId)
+      setAttachmentState((prev) => {
+        const res = replaceSingleAttachmentInPlace(
+          prev.filesBySession,
+          prev.previewUrls,
+          prev.annotatedOriginById,
+          target,
+          oldAttachmentId,
+          nextAttachment,
+          nextPreviewUrl,
+          ops,
+          submittingIdsRef.current
+        )
+        if (!res.replaced) return prev
+        return {
+          filesBySession: res.filesBySession,
+          previewUrls: res.previewUrls,
+          annotatedOriginById: res.annotatedOriginById
+        }
+      })
+    },
+    [key]
+  )
+
+  const restoreOriginalAttachment = useCallback(
+    (annotatedAttachmentId: string, target = key) => {
+      if (!target || !annotatedAttachmentId) return
+      submittingIdsRef.current.delete(annotatedAttachmentId)
+      setAttachmentState((prev) => {
+        const res = restoreOriginalAttachmentInPlace(
+          prev.filesBySession,
+          prev.previewUrls,
+          prev.annotatedOriginById,
+          target,
+          annotatedAttachmentId,
+          submittingIdsRef.current
+        )
+        if (!res.restored) return prev
+        return {
+          filesBySession: res.filesBySession,
+          previewUrls: res.previewUrls,
+          annotatedOriginById: res.annotatedOriginById
+        }
+      })
+    },
+    [key]
   )
 
   const setAttachmentPreview = useCallback((attachmentId: string, dataUrl: string) => {
@@ -340,11 +433,12 @@ export function useSessionComposer(
                   const existing = prev.filesBySession[target] ?? []
                   if (existing.some((item) => item.id === staged.id)) {
                     return {
-                      filesBySession: prev.filesBySession,
+                      ...prev,
                       previewUrls: { ...prev.previewUrls, [staged.id]: dataUrl }
                     }
                   }
                   return {
+                    ...prev,
                     filesBySession: {
                       ...prev.filesBySession,
                       [target]: [...existing, staged]
@@ -443,9 +537,15 @@ export function useSessionComposer(
           nextPreviewUrls = { ...prev.previewUrls }
           delete nextPreviewUrls[attachmentId]
         }
+        const nextOrigins = pruneAnnotatedOrigins(
+          prev.annotatedOriginById,
+          nextFilesBySession,
+          submittingIdsRef.current
+        )
         return {
           filesBySession: nextFilesBySession,
-          previewUrls: nextPreviewUrls
+          previewUrls: nextPreviewUrls,
+          annotatedOriginById: nextOrigins
         }
       })
     },
@@ -480,12 +580,15 @@ export function useSessionComposer(
     attachments: attachmentState.filesBySession[key] ?? [],
     setAttachments,
     previewUrls: attachmentState.previewUrls,
+    annotatedOriginById: attachmentState.annotatedOriginById,
     stagingCount: stagingCountBySession[key] ?? 0,
     stagingCountBySession,
     protectSubmittingAttachments,
     releaseSubmittingAttachments,
     restoreAttachments,
     replaceAttachments,
+    replaceStagedAttachment,
+    restoreOriginalAttachment,
     setAttachmentPreview,
     stageImageFiles,
     stageLocalFiles,

@@ -17,7 +17,7 @@ const readOnly = new Set([
   'probeEnvironment', 'listEngineModels', 'getComposerCatalog', 'getSettings', 'getWorkspace', 'getSessionMessages', 'searchSessionMessages', 'getSessionRuntime',
   'getSessionUsageSummary', 'listUsageRecords', 'replaySessionEvents', 'listDirectory', 'readProjectFile',
   'searchProjectFiles', 'resolveWorkspaceLink', 'listSessionDiffs', 'getFileDiff', 'getVcsKind',
-  'getVcsBranch', 'getVcsStatus', 'getVcsLog', 'getVcsCommitDiff', 'getVcsBlame', 'getCacheStats',
+  'getVcsBranch', 'getVcsStatus', 'getVcsLog', 'getVcsCommitDiff', 'getVcsBlame', 'listWorktrees', 'getCacheStats',
   'listSessionHandoffs', 'readSessionHandoff', 'getSessionLineage', 'getSessionSubagents',
   'listGlobalPlugins', 'getPluginRuntimeStates', 'getUsageReport', 'getEngineQuotas', 'listExternalIdePresets',
   'exportSessionMarkdown', 'exportUsageReport', 'readSessionAttachment'
@@ -40,12 +40,12 @@ const hostWrites = new Set([
   'deleteProjectGroup', 'deleteProject', 'deleteSessionGroup', 'deleteSession', 'runTtlCleanup',
   'updateSettings', 'createProject', 'updateProject', 'relocateProject', 'createGlobalPlugin',
   'updateGlobalPlugin', 'deleteGlobalPlugin', 'reorderGlobalPlugins', 'setPluginRuntimeStatus',
-  'addApprovalRule', 'removeApprovalRule'
+  'addApprovalRule', 'removeApprovalRule', 'createWorktree', 'removeWorktree', 'pruneWorktrees'
 ])
 const hostOnly = new Set([
   'pickDirectory', 'pickExecutable', 'pickPluginHtmlFile', 'pickCliHistoryFile', 'openExternalUrl',
   'readExternalFile', 'openLocalPath',
-  'runDoctorDiagnostics',
+  'runDoctorDiagnostics', 'exportDiagnosticsZip', 'getSearchIndexStatus', 'rebuildSearchIndex',
   'getGatewayStatus', 'startGateway', 'stopGateway', 'createPairingCode', 'listPairedDevices',
   'revokePairedDevice', 'probeTunnels', 'configureTailscaleServe', 'removeTailscaleServe', 'listLanInterfaces', 'rotateLanTlsCert', 'listRemoteAuditLogs', 'listSessionApprovalRules',
   'getBackupStatus', 'listBackups', 'createBackupNow', 'exportBackupArchive', 'restoreBackupArchive',
@@ -92,6 +92,8 @@ const REMOTE_VCS_LOG_MAX_OFFSET = 100_000
 const REMOTE_PROMPT_MAX_LENGTH = 512 * 1024
 const REMOTE_PROMPT_MAX_ATTACHMENTS = 32
 const REMOTE_REORDER_MAX_ITEMS = 1000
+const REMOTE_COMPACT_REASON_MAX_LENGTH = 120
+const REMOTE_CONTROL_OR_NEWLINE_RE = /[\x00-\x1f\x7f\u2028\u2029]/
 const ALLOWED_REMOTE_BATCH_ACTIONS = new Set([
   'archive',
   'unarchive',
@@ -215,6 +217,24 @@ export class RemotePolicyGuard {
       return args[2] != null && args[2] !== false ? deny('L3') : allow('L0', args.slice(0, 2))
     }
     if (readOnly.has(method)) {
+      if (method === 'listWorktrees') {
+        if (typeof args[0] !== 'string' || !args[0].trim() || args[0].length > 128) return deny('L0')
+        const rawOpts = args[1]
+        if (rawOpts !== undefined) {
+          if (
+            !record(rawOpts) ||
+            Object.keys(rawOpts).some((k) => k !== 'includeStatus') ||
+            (rawOpts.includeStatus !== undefined && typeof rawOpts.includeStatus !== 'boolean')
+          ) {
+            return deny('L0')
+          }
+          return allow('L0', [
+            args[0],
+            ...(rawOpts.includeStatus !== undefined ? [{ includeStatus: rawOpts.includeStatus }] : [])
+          ])
+        }
+        return allow('L0', [args[0]])
+      }
       // VCS revisions are positional CLI operands, not options.
       if (method === 'getVcsCommitDiff' && (typeof args[1] !== 'string' || !/^[a-zA-Z0-9][\w./~^-]*$/.test(args[1]))) return deny('L0')
       if (method === 'getVcsLog') {
@@ -248,6 +268,15 @@ export class RemotePolicyGuard {
           ) {
             return deny('L0')
           }
+          if (
+            rawOpts.worktreePath !== undefined &&
+            rawOpts.worktreePath !== null &&
+            (typeof rawOpts.worktreePath !== 'string' ||
+              rawOpts.worktreePath.length > 1024 ||
+              /[\x00-\x1f\x7f]/.test(rawOpts.worktreePath))
+          ) {
+            return deny('L0')
+          }
         }
       }
       // Guard getFileDiff options on remote clients (bounded maxFullBytes if supplied).
@@ -259,6 +288,15 @@ export class RemotePolicyGuard {
         if (
           diffOpts.maxFullBytes !== undefined &&
           (typeof diffOpts.maxFullBytes !== 'number' || !Number.isFinite(diffOpts.maxFullBytes) || diffOpts.maxFullBytes <= 0)
+        ) {
+          return deny('L0')
+        }
+        if (
+          diffOpts.worktreePath !== undefined &&
+          diffOpts.worktreePath !== null &&
+          (typeof diffOpts.worktreePath !== 'string' ||
+            diffOpts.worktreePath.length > 1024 ||
+            /[\x00-\x1f\x7f]/.test(diffOpts.worktreePath))
         ) {
           return deny('L0')
         }
@@ -378,6 +416,7 @@ export class RemotePolicyGuard {
           method === 'forkSessionFromMessage' &&
           (typeof input.sourceSessionId !== 'string' ||
             typeof input.upToMessageId !== 'string' ||
+            input.worktree !== undefined ||
             (input.targetEngine != null &&
               input.targetEngine !== 'codex' &&
               input.targetEngine !== 'agy'))
@@ -632,6 +671,50 @@ export class RemotePolicyGuard {
       case 'forceStopSession':
         if (typeof args[0] !== 'string' || !args[0].trim()) return deny('L1')
         break
+      case 'resumeSession': {
+        if (args.length > 1) return deny('L1')
+        if (
+          typeof args[0] !== 'string' ||
+          !args[0].trim() ||
+          args[0] !== args[0].trim() ||
+          args[0].length > 128 ||
+          REMOTE_CONTROL_OR_NEWLINE_RE.test(args[0])
+        ) {
+          return deny('L1')
+        }
+        if (inheritedMode === 'turbo') {
+          return deny('L1')
+        }
+        return allow('L1', [args[0]])
+      }
+      case 'triggerCompact': {
+        if (args.length > 2) return deny('L1')
+        if (
+          typeof args[0] !== 'string' ||
+          !args[0].trim() ||
+          args[0] !== args[0].trim() ||
+          args[0].length > 128 ||
+          REMOTE_CONTROL_OR_NEWLINE_RE.test(args[0])
+        ) {
+          return deny('L1')
+        }
+        if (inheritedMode === 'turbo') {
+          return deny('L1')
+        }
+        const rawReason = args[1]
+        if (rawReason === undefined) {
+          return allow('L1', [args[0]])
+        }
+        if (
+          typeof rawReason !== 'string' ||
+          rawReason.length > REMOTE_COMPACT_REASON_MAX_LENGTH ||
+          REMOTE_CONTROL_OR_NEWLINE_RE.test(rawReason)
+        ) {
+          return deny('L1')
+        }
+        const trimmedReason = rawReason.trim()
+        return allow('L1', trimmedReason ? [args[0], trimmedReason] : [args[0]])
+      }
       case 'createProjectGroup': {
         if (
           !record(input) ||
@@ -746,6 +829,9 @@ export class RemotePolicyGuard {
     const copy = structuredClone(settings)
     copy.svnPath = copy.svnPath ? '[configured]' : null
     copy.externalIde.executablePath = copy.externalIde.executablePath ? '[configured]' : null
+    if ('worktreeRootDir' in copy && copy.worktreeRootDir) {
+      copy.worktreeRootDir = '[configured]'
+    }
     if ('recentProjects' in copy) {
       copy.recentProjects = []
     }

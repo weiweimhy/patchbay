@@ -30,8 +30,14 @@ import {
   formatArgsTemplateLines,
   parseArgsTemplateLines
 } from '../../utils/externalIdeHelpers'
-import { TERMINAL_SHELL_OPTIONS } from '../../utils/settingsHelpers'
+import {
+  MAX_MANAGED_WORKTREES,
+  MIN_MANAGED_WORKTREES,
+  TERMINAL_SHELL_OPTIONS
+} from '../../utils/settingsHelpers'
 import { TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN } from '../../utils/vcsUiHelpers'
+import { DoctorDiagnosticZipControls } from './DoctorDiagnosticZipControls'
+import { SearchIndexStatusCard } from './SearchIndexStatusCard'
 import { useSettingsDraft } from './SettingsDraftContext'
 
 const FALLBACK_IDE_PRESETS: Array<{ id: ExternalIdePresetId; label: string; subtitle: string }> = [
@@ -62,7 +68,9 @@ export const WorkbenchSettingsTab: React.FC = () => {
     registerTabRefreshers,
     handleOpenCliHistoryImport,
     handleOpenOnboardingWizard,
-    resetRevision
+    resetRevision,
+    worktreeRootDirCheck,
+    maxManagedWorktreesCheck
   } = useSettingsDraft()
 
   const {
@@ -70,6 +78,8 @@ export const WorkbenchSettingsTab: React.FC = () => {
     diffCollapseUnchanged,
     terminalShell,
     terminalFontSize,
+    worktreeRootDir,
+    maxManagedWorktreesPerProject,
     shortcuts,
     svnPath,
     idePreset,
@@ -354,6 +364,23 @@ export const WorkbenchSettingsTab: React.FC = () => {
     }
   }
 
+  const handleBrowseWorktreeRootDir = async () => {
+    if (isReadOnlyRemote || browseInFlightRef.current) return
+    browseInFlightRef.current = true
+    try {
+      const picked = await transport.pickDirectory()
+      if (picked && mountedRef.current) {
+        setDraftField('worktreeRootDir', picked)
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(`选择 Worktree 根目录失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    } finally {
+      browseInFlightRef.current = false
+    }
+  }
+
   const handleBrowseSvn = async () => {
     if (isReadOnlyRemote || browseInFlightRef.current) return
     browseInFlightRef.current = true
@@ -530,6 +557,94 @@ export const WorkbenchSettingsTab: React.FC = () => {
                 配置快捷键
               </button>
             </div>
+          </div>
+        </div>
+
+        <div className="settings-divider" />
+
+        <div
+          className={sectionClass('section-git-worktree')}
+          data-settings-section="section-git-worktree"
+        >
+          <div className="settings-section-head">
+            <div>
+              <h3 className="settings-section-title">Git Worktree 托管偏好</h3>
+              <p className="settings-section-desc">
+                配置新建 Git Worktree 的默认外部根目录与单项目数量上限（留空则自动在主仓同盘符外部{' '}
+                <code>&lt;仓库名&gt;.worktrees</code> 创建，绝不污染业务仓库）。
+              </p>
+            </div>
+          </div>
+
+          <div className="ide-settings-box">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
+                默认 Worktree 根目录（可选，Windows 仓库路径过长时可指定更短目录如{' '}
+                <code>D:\wt</code>）：
+              </span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  aria-label="默认 Worktree 根目录"
+                  style={{ flex: 1, fontFamily: 'var(--mono)', fontSize: 12 }}
+                  placeholder="留空使用默认同盘符外部容器目录（<parent>/<repo>.worktrees）"
+                  value={worktreeRootDir}
+                  disabled={isReadOnlyRemote}
+                  title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+                  onChange={(e) => setDraftField('worktreeRootDir', e.target.value)}
+                />
+                <button
+                  type="button"
+                  disabled={isReadOnlyRemote}
+                  title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : '选择目录'}
+                  onClick={() => void handleBrowseWorktreeRootDir()}
+                >
+                  浏览...
+                </button>
+                {worktreeRootDir.trim().length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isReadOnlyRemote}
+                    onClick={() => setDraftField('worktreeRootDir', '')}
+                  >
+                    恢复默认
+                  </button>
+                )}
+              </div>
+              {!worktreeRootDirCheck.valid && worktreeRootDirCheck.error && (
+                <div className="settings-inline-notice error" role="alert">
+                  <AlertTriangle size={13} />
+                  <span>{worktreeRootDirCheck.error}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="settings-two-col" style={{ marginTop: 8 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-1)' }}>
+                  单项目托管 Worktree 上限（{MIN_MANAGED_WORKTREES}–{MAX_MANAGED_WORKTREES}，默认 10）
+                </span>
+                <input
+                  type="number"
+                  aria-label="单项目托管 Worktree 上限"
+                  min={MIN_MANAGED_WORKTREES}
+                  max={MAX_MANAGED_WORKTREES}
+                  step={1}
+                  value={maxManagedWorktreesPerProject}
+                  disabled={isReadOnlyRemote}
+                  title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+                  onChange={(e) => setDraftField('maxManagedWorktreesPerProject', e.target.value)}
+                />
+                <span style={{ fontSize: 11, color: 'var(--text-2)' }}>
+                  用于防止自动化编排或批量分叉占用过多磁盘空间。
+                </span>
+              </label>
+            </div>
+            {!maxManagedWorktreesCheck.valid && maxManagedWorktreesCheck.error && (
+              <div className="settings-inline-notice error" role="alert" style={{ marginTop: 6 }}>
+                <AlertTriangle size={13} />
+                <span>{maxManagedWorktreesCheck.error}</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -836,6 +951,21 @@ export const WorkbenchSettingsTab: React.FC = () => {
 
       <div className="settings-divider" />
 
+      <div
+        className={sectionClass('section-search-index')}
+        data-settings-section="section-search-index"
+      >
+        <SearchIndexStatusCard
+          settingsOpen={settingsOpen}
+          isReadOnlyRemote={isReadOnlyRemote}
+          hostSessionKey={hostSessionKey}
+          disabledReason={caps.hostSettingsReason}
+          onRebuilt={() => void runDoctorCheck()}
+        />
+      </div>
+
+      <div className="settings-divider" />
+
       <div className={sectionClass('section-doctor')} data-settings-section="section-doctor">
         <div className="settings-section-head">
           <div>
@@ -956,7 +1086,20 @@ export const WorkbenchSettingsTab: React.FC = () => {
                         severity: doctorReport.storage.severity,
                         summary: doctorReport.storage.summary,
                         details: []
-                      }
+                      },
+                      ...(doctorReport.searchIndex
+                        ? [
+                            {
+                              key: 'searchIndex',
+                              title: 'FTS5 全文索引健康度',
+                              severity: doctorReport.searchIndex.severity,
+                              summary: doctorReport.searchIndex.summary,
+                              details: doctorReport.searchIndex.ok
+                                ? []
+                                : doctorReport.searchIndex.details
+                            }
+                          ]
+                        : [])
                     ] as Array<{
                       key: string
                       title: string
@@ -1013,6 +1156,11 @@ export const WorkbenchSettingsTab: React.FC = () => {
                 {doctorLoading ? '正在执行零凭证环境自检…' : '点击「重新自检」生成本地环境诊断报告。'}
               </div>
             )}
+
+            <DoctorDiagnosticZipControls
+              isReadOnlyRemote={isReadOnlyRemote}
+              disabledReason={caps.hostSettingsReason}
+            />
           </div>
         )}
       </div>

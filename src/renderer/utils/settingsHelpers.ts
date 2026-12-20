@@ -46,6 +46,9 @@ export const MAX_TTL_DAYS = 730
 export const MIN_CACHE_MAX_DISK_GB = 0.1
 export const MAX_CACHE_MAX_DISK_GB = 50
 export const BYTES_PER_GB = 1024 * 1024 * 1024
+export const DEFAULT_MAX_MANAGED_WORKTREES = 10
+export const MIN_MANAGED_WORKTREES = 1
+export const MAX_MANAGED_WORKTREES = 100
 
 export interface SettingsDraftSnapshot {
   defaultEngine: EngineId
@@ -83,6 +86,8 @@ export interface SettingsDraftSnapshot {
   diffCollapseUnchanged: boolean
   terminalShell: TerminalShellPreset
   terminalFontSize: number
+  worktreeRootDir: string
+  maxManagedWorktreesPerProject: string
   shortcuts: ShortcutSettings
   promptTemplates: PromptTemplate[]
   ttlTmpAndTrashDays: string
@@ -237,6 +242,10 @@ export function buildSettingsDraftFromSettings(settings: PatchbaySettings): Sett
     diffCollapseUnchanged: workbench?.diffCollapseUnchanged === true,
     terminalShell: workbench?.terminalShell ?? 'auto',
     terminalFontSize: workbench?.terminalFontSize ?? 12.5,
+    worktreeRootDir: settings.worktreeRootDir ?? '',
+    maxManagedWorktreesPerProject: String(
+      settings.maxManagedWorktreesPerProject ?? DEFAULT_MAX_MANAGED_WORKTREES
+    ),
     shortcuts: sanitizeShortcutSettings(settings.shortcuts ?? DEFAULT_SHORTCUT_SETTINGS),
     promptTemplates: sanitizePromptTemplates(settings.promptTemplates),
     ttlTmpAndTrashDays: String(ttl.tmpAndTrashDays),
@@ -290,6 +299,8 @@ export function getDirtySettingsAreas(
     baseline.diffCollapseUnchanged !== current.diffCollapseUnchanged ||
     baseline.terminalShell !== current.terminalShell ||
     baseline.terminalFontSize !== current.terminalFontSize ||
+    baseline.worktreeRootDir.trim() !== current.worktreeRootDir.trim() ||
+    baseline.maxManagedWorktreesPerProject.trim() !== current.maxManagedWorktreesPerProject.trim() ||
     !areShortcutSettingsEqual(baseline.shortcuts, current.shortcuts) ||
     !arePromptTemplatesEqual(baseline.promptTemplates, current.promptTemplates) ||
     baseline.ttlTmpAndTrashDays.trim() !== current.ttlTmpAndTrashDays.trim() ||
@@ -368,6 +379,8 @@ export function getDirtySettingsTabs(
     baseline.diffCollapseUnchanged !== current.diffCollapseUnchanged ||
     baseline.terminalShell !== current.terminalShell ||
     baseline.terminalFontSize !== current.terminalFontSize ||
+    baseline.worktreeRootDir.trim() !== current.worktreeRootDir.trim() ||
+    baseline.maxManagedWorktreesPerProject.trim() !== current.maxManagedWorktreesPerProject.trim() ||
     baseline.svnPath.trim() !== current.svnPath.trim() ||
     baseline.idePreset !== current.idePreset ||
     baseline.ideExecutablePath.trim() !== current.ideExecutablePath.trim() ||
@@ -452,6 +465,54 @@ export function validateWatchdogStallSeconds(raw: string): {
       valid: false,
       value: null,
       error: `静默告警阈值须在 ${MIN_WATCHDOG_STALL_SECONDS} 至 ${MAX_WATCHDOG_STALL_SECONDS} 秒之间。`
+    }
+  }
+  return { valid: true, value: num, error: null }
+}
+
+export function validateWorktreeRootDirInput(raw: string): {
+  valid: boolean
+  value: string | null
+  error: string | null
+} {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    return { valid: true, value: null, error: null }
+  }
+  if (trimmed.includes('\0')) {
+    return { valid: false, value: null, error: 'Worktree 根目录路径包含非法空字符。' }
+  }
+  const isAbsolute =
+    /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\') || trimmed.startsWith('/')
+  if (!isAbsolute) {
+    return {
+      valid: false,
+      value: null,
+      error: '请输入绝对目录路径（例如 D:\\worktrees 或 /tmp/worktrees），或留空使用默认同盘符外部目录。'
+    }
+  }
+  return { valid: true, value: trimmed, error: null }
+}
+
+export function validateMaxManagedWorktreesInput(raw: string): {
+  valid: boolean
+  value: number | null
+  error: string | null
+} {
+  const trimmed = raw.trim()
+  if (!trimmed || !/^\d+$/.test(trimmed)) {
+    return {
+      valid: false,
+      value: null,
+      error: `单项目托管 Worktree 上限须为 ${MIN_MANAGED_WORKTREES}–${MAX_MANAGED_WORKTREES} 之间的整数。`
+    }
+  }
+  const num = Number.parseInt(trimmed, 10)
+  if (!Number.isSafeInteger(num) || num < MIN_MANAGED_WORKTREES || num > MAX_MANAGED_WORKTREES) {
+    return {
+      valid: false,
+      value: null,
+      error: `单项目托管 Worktree 上限须在 ${MIN_MANAGED_WORKTREES} 至 ${MAX_MANAGED_WORKTREES} 之间。`
     }
   }
   return { valid: true, value: num, error: null }
@@ -1113,6 +1174,15 @@ export const SETTINGS_SEARCH_CATALOG: ReadonlyArray<SettingsSearchEntry> = [
     keywords: ['terminal', 'shell', 'powershell', 'pwsh', 'cmd', 'bash', 'pty', '终端', '字号']
   },
   {
+    id: 'git-worktree',
+    tab: 'workbench',
+    tabLabel: '审阅与终端',
+    sectionId: 'section-git-worktree',
+    title: 'Git Worktree 托管偏好',
+    description: '自定义默认 Worktree 根目录（解决长路径或统一收纳）与单项目托管数量上限',
+    keywords: ['worktree', 'git', 'branch', 'fork', 'root', 'limit', 'max', '工作树', '分支', '根目录', '上限']
+  },
+  {
     id: 'external-ide',
     tab: 'workbench',
     tabLabel: '审阅与终端',
@@ -1366,6 +1436,8 @@ export const DEFAULT_FALLBACK_DRAFT: SettingsDraftSnapshot = {
   diffCollapseUnchanged: false,
   terminalShell: 'auto',
   terminalFontSize: 12.5,
+  worktreeRootDir: '',
+  maxManagedWorktreesPerProject: String(DEFAULT_MAX_MANAGED_WORKTREES),
   shortcuts: { ...DEFAULT_SHORTCUT_SETTINGS },
   promptTemplates: [],
   ttlTmpAndTrashDays: '7',
@@ -1433,6 +1505,8 @@ export function resetSettingsDraftTabToDefaults(
         diffCollapseUnchanged: false,
         terminalShell: 'auto',
         terminalFontSize: 12.5,
+        worktreeRootDir: '',
+        maxManagedWorktreesPerProject: String(DEFAULT_MAX_MANAGED_WORKTREES),
         svnPath: '',
         idePreset: 'vscode',
         ideExecutablePath: '',

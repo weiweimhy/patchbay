@@ -1,5 +1,7 @@
 import type { ChatMessage, StagedAttachment } from '@shared/types'
 import { resolveBrowserStorage, type BrowserStorageLike } from './browserStorage'
+import { cloneAnnotationOps } from './imageAnnotation/annotationHistory'
+import type { AnnotationOp } from './imageAnnotation/annotationTypes'
 
 export const DRAFT_STORAGE_KEY = 'patchbay.composer.drafts.v1'
 export const FOLLOW_UP_QUEUE_STORAGE_KEY = 'patchbay.composer.followupQueue.v1'
@@ -300,6 +302,190 @@ export function replaceSessionAttachmentsAndPreviews(
   return {
     filesBySession: nextFilesBySession,
     previewUrls: prunedPreviews
+  }
+}
+
+export interface AnnotatedAttachmentOrigin {
+  readonly original: StagedAttachment
+  readonly originalPreviewUrl: string
+  readonly ops: readonly AnnotationOp[]
+}
+
+/**
+ * Drops annotated-origin mappings whose attachment IDs are no longer present in
+ * any session's staged list or protected in-flight submission set.
+ */
+export function pruneAnnotatedOrigins(
+  originsById: Record<string, AnnotatedAttachmentOrigin>,
+  filesBySession: Record<string, StagedAttachment[]>,
+  protectedIds?: ReadonlySet<string>
+): Record<string, AnnotatedAttachmentOrigin> {
+  const keys = Object.keys(originsById)
+  if (keys.length === 0) return originsById
+
+  const activeIds = new Set<string>()
+  for (const list of Object.values(filesBySession)) {
+    for (const att of list) {
+      activeIds.add(att.id)
+    }
+  }
+  if (protectedIds) {
+    for (const id of protectedIds) {
+      activeIds.add(id)
+    }
+  }
+
+  let changed = false
+  const next: Record<string, AnnotatedAttachmentOrigin> = {}
+  for (const id of keys) {
+    if (activeIds.has(id)) {
+      next[id] = originsById[id]!
+    } else {
+      changed = true
+    }
+  }
+  return changed ? next : originsById
+}
+
+/**
+ * Replaces a single staged attachment in-place (preserving list order) with a
+ * newly staged annotated image, recording or updating the original image + vector
+ * command snapshot so repeated edits stay lossless and one-click restore works.
+ */
+export function replaceSingleAttachmentInPlace(
+  currentFilesBySession: Record<string, StagedAttachment[]>,
+  currentPreviewUrls: Record<string, string>,
+  currentOriginsById: Record<string, AnnotatedAttachmentOrigin>,
+  sessionId: string,
+  oldAttachmentId: string,
+  nextAttachment: StagedAttachment,
+  nextPreviewUrl: string,
+  ops: readonly AnnotationOp[],
+  protectedIds?: ReadonlySet<string>
+): {
+  replaced: boolean
+  filesBySession: Record<string, StagedAttachment[]>
+  previewUrls: Record<string, string>
+  annotatedOriginById: Record<string, AnnotatedAttachmentOrigin>
+} {
+  const currentList = currentFilesBySession[sessionId] ?? []
+  const targetIdx = currentList.findIndex((item) => item.id === oldAttachmentId)
+  if (targetIdx < 0) {
+    return {
+      replaced: false,
+      filesBySession: currentFilesBySession,
+      previewUrls: currentPreviewUrls,
+      annotatedOriginById: currentOriginsById
+    }
+  }
+
+  const oldAttachment = currentList[targetIdx]!
+  const nextList = [...currentList]
+  nextList[targetIdx] = nextAttachment
+  const nextFilesBySession: Record<string, StagedAttachment[]> = {
+    ...currentFilesBySession,
+    [sessionId]: nextList
+  }
+
+  const mergedPreviews: Record<string, string> = {
+    ...currentPreviewUrls,
+    [nextAttachment.id]: nextPreviewUrl
+  }
+  const nextPreviewUrls = pruneOrphanPreviewUrls(mergedPreviews, nextFilesBySession, protectedIds)
+
+  const existingOrigin = currentOriginsById[oldAttachmentId]
+  const nextOrigin: AnnotatedAttachmentOrigin = existingOrigin
+    ? {
+        original: existingOrigin.original,
+        originalPreviewUrl: existingOrigin.originalPreviewUrl,
+        ops: cloneAnnotationOps(ops)
+      }
+    : {
+        original: oldAttachment,
+        originalPreviewUrl: currentPreviewUrls[oldAttachmentId] ?? '',
+        ops: cloneAnnotationOps(ops)
+      }
+
+  const mergedOrigins: Record<string, AnnotatedAttachmentOrigin> = { ...currentOriginsById }
+  if (oldAttachmentId !== nextAttachment.id) {
+    delete mergedOrigins[oldAttachmentId]
+  }
+  mergedOrigins[nextAttachment.id] = nextOrigin
+
+  const nextOriginsById = pruneAnnotatedOrigins(mergedOrigins, nextFilesBySession, protectedIds)
+
+  return {
+    replaced: true,
+    filesBySession: nextFilesBySession,
+    previewUrls: nextPreviewUrls,
+    annotatedOriginById: nextOriginsById
+  }
+}
+
+/**
+ * Restores an annotated attachment back to its original StagedAttachment and
+ * preview URL in-place without triggering any extra IPC or touching disk files.
+ */
+export function restoreOriginalAttachmentInPlace(
+  currentFilesBySession: Record<string, StagedAttachment[]>,
+  currentPreviewUrls: Record<string, string>,
+  currentOriginsById: Record<string, AnnotatedAttachmentOrigin>,
+  sessionId: string,
+  annotatedAttachmentId: string,
+  protectedIds?: ReadonlySet<string>
+): {
+  restored: boolean
+  restoredAttachment: StagedAttachment | null
+  filesBySession: Record<string, StagedAttachment[]>
+  previewUrls: Record<string, string>
+  annotatedOriginById: Record<string, AnnotatedAttachmentOrigin>
+} {
+  const origin = currentOriginsById[annotatedAttachmentId]
+  if (!origin) {
+    return {
+      restored: false,
+      restoredAttachment: null,
+      filesBySession: currentFilesBySession,
+      previewUrls: currentPreviewUrls,
+      annotatedOriginById: currentOriginsById
+    }
+  }
+
+  const currentList = currentFilesBySession[sessionId] ?? []
+  const targetIdx = currentList.findIndex((item) => item.id === annotatedAttachmentId)
+  if (targetIdx < 0) {
+    return {
+      restored: false,
+      restoredAttachment: null,
+      filesBySession: currentFilesBySession,
+      previewUrls: currentPreviewUrls,
+      annotatedOriginById: currentOriginsById
+    }
+  }
+
+  const nextList = [...currentList]
+  nextList[targetIdx] = origin.original
+  const nextFilesBySession: Record<string, StagedAttachment[]> = {
+    ...currentFilesBySession,
+    [sessionId]: nextList
+  }
+
+  const mergedPreviews: Record<string, string> = { ...currentPreviewUrls }
+  if (origin.originalPreviewUrl) {
+    mergedPreviews[origin.original.id] = origin.originalPreviewUrl
+  }
+  const nextPreviewUrls = pruneOrphanPreviewUrls(mergedPreviews, nextFilesBySession, protectedIds)
+
+  const mergedOrigins: Record<string, AnnotatedAttachmentOrigin> = { ...currentOriginsById }
+  delete mergedOrigins[annotatedAttachmentId]
+  const nextOriginsById = pruneAnnotatedOrigins(mergedOrigins, nextFilesBySession, protectedIds)
+
+  return {
+    restored: true,
+    restoredAttachment: origin.original,
+    filesBySession: nextFilesBySession,
+    previewUrls: nextPreviewUrls,
+    annotatedOriginById: nextOriginsById
   }
 }
 

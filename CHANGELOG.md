@@ -2,6 +2,23 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added
+
+- **P10 Git Worktree 托管与「Fork 会话到新 Worktree」**：
+  - 新增 `GitWorktreeService` 与 SQLite 增量迁移，支持在含中文/空格路径的 Git 仓库中创建、切换与二次确认清理独立 Worktree；
+  - 打通 `effectiveCwd` 全链路透传（Core / IPC / Transport / 宿主 MCP / 远端策略门禁），支持左栏 Worktree 徽标、管理弹窗、右栏独立作用域切换与中栏「Fork 到新 Worktree」并行隔离开发。
+- **P11 SQLite FTS5 持久化全文索引与脱敏诊断 ZIP 导出**：
+  - 新增 `SessionFtsIndexService` 独立索引库（`search-index.db`），支持中英文/短词快速全局检索与损坏自动降级内存搜索，设置页提供索引状态卡与一键重建；
+  - 新增零依赖 `ZeroDepZipWriter`、`DiagnosticRedactor` 四重脱敏引擎与 `DiagnosticBundleService`，在 Patchbay Doctor 支持一键导出不含用户名路径、密钥凭据或对话正文的诊断 ZIP。
+- **P12 待发截图应用内 Canvas 轻标注弹窗**：
+  - 新增纯前端零依赖 Canvas 2D 矢量标注引擎（高 DPI 映射、防 OOM 校验、Undo/Redo、箭头/矩形/画笔/编号圆点/IME 安全文字/确定性马赛克）与懒加载 `ImageAnnotatorModal`，支持 Composer 附件原地无损替换与一键「还原原图」。
+
+### Security & Hardening
+
+- 加固 Mermaid 渲染器 DOM 树级清洗（防御 CSS 换行断串绕过与 `<style>` mXSS 逃逸）、远端上下文压缩与并发模式 TOCTOU 钳制、以及 Electron 默认会话剪贴板 Origin 鉴权与生产态 CSP 防线。
+
 ## [0.1.0] - 2026-12-20
 
 Patchbay 首个开源版本（Windows x64 优先），完成从双引擎底座到审阅批注、运行守护、远程协同（Beta）、两轮全仓发布审查与架构治理的完整闭环。

@@ -24,6 +24,7 @@ import type {
   SubagentWorkItem
 } from '@shared/types'
 import { resolveAdapterModelAndEffort } from '@shared/modelSpec'
+import { normalizeWorktreePathKey } from '../../vcs/GitWorktreeService'
 import { parseCodexModelListResult } from '../../services/ModelDiscoveryService'
 import { parseCodexRateLimitsPayload } from '../../services/CodexQuotaService'
 import type { InitializeParams } from './generated/InitializeParams'
@@ -1044,10 +1045,16 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     }
 
     // Reuse an idle live source app-server process when available to avoid extra cold startup.
+    // Skip reuse when forking across directories (e.g. into a new Git worktree) because the live
+    // process sandbox/workspace root may be bound to the source cwd.
     // Intentionally omit targetSessionId host MCP config here because sourceRuntime's env carries
     // the source session's MCP token; the forked session mounts its own MCP token on first ensureSession.
+    const sameCwd =
+      sourceRuntime != null &&
+      normalizeWorktreePathKey(sourceRuntime.cwd) === normalizeWorktreePathKey(params.cwd)
     if (
       sourceRuntime &&
+      sameCwd &&
       sourceRuntime.client.isRunning() &&
       sourceRuntime.activeTurnId === null &&
       !sourceRuntime.startingTurnPromise

@@ -9,7 +9,6 @@ import type {
   TerminalTabInfo,
   VcsBlameLine,
   VcsCommit,
-  VcsDiscardResult,
   VcsFileDiff,
   VcsFileStatus,
   VcsKind
@@ -38,6 +37,11 @@ import {
   type DiffTabMetaSnapshot,
   type TabScrollSnapshot
 } from '../utils/diffTabLru'
+import type { ScopedVcsDiscardBackup } from '../utils/vcsUiHelpers'
+import {
+  isWorktreePathInsideOrEqual,
+  normalizeWorktreePathForCompare
+} from '../utils/worktreeHelpers'
 
 export { makeCommitDiffViewKey, makeDiffViewKey }
 
@@ -103,6 +107,7 @@ export interface WorkbenchTab {
   baselineSessionId?: string | null
   commitRev?: string
   commitStatus?: VcsFileDiff['status']
+  worktreePath?: string | null
 }
 
 export interface ProjectWorkbenchState {
@@ -139,7 +144,7 @@ export interface ProjectWorkbenchState {
   vcsFileHistoryTargetPath: string | null
   vcsCommitDiffCache: Record<string, VcsFileDiff[]>
   vcsCommitDiffCacheOrder: string[]
-  lastDiscardBackups: VcsDiscardResult[]
+  lastDiscardBackups: ScopedVcsDiscardBackup[]
   terminals: TerminalTabInfo[]
   activeTerminalId: string | null
   terminalExitCodes: Record<string, number | null>
@@ -147,26 +152,50 @@ export interface ProjectWorkbenchState {
 }
 
 export interface WorkbenchTransportDeps {
-  listDirectory(projectId: string, relDir?: string): Promise<FileTreeEntry[]>
-  readProjectFile(projectId: string, relPath: string): Promise<FileContentResult>
+  listDirectory(
+    projectId: string,
+    relDir?: string,
+    worktreePath?: string | null
+  ): Promise<FileTreeEntry[]>
+  readProjectFile(
+    projectId: string,
+    relPath: string,
+    worktreePath?: string | null
+  ): Promise<FileContentResult>
   readExternalFile?(rawHref: string): Promise<ExternalFileContentResult>
   getFileDiff(
     projectId: string,
     relPath: string,
-    opts: { sessionId?: string | null; source: DiffBaselineSource }
+    opts: {
+      sessionId?: string | null
+      source: DiffBaselineSource
+      worktreePath?: string | null
+    }
   ): Promise<FileDiffView>
   listSessionDiffs?(sessionId: string): Promise<FileDiffSummary[]>
   getVcsKind(projectId: string): Promise<VcsKind>
-  getVcsBranch?(projectId: string): Promise<string | null>
-  getVcsStatus(projectId: string): Promise<VcsFileStatus[]>
+  getVcsBranch?(projectId: string, worktreePath?: string | null): Promise<string | null>
+  getVcsStatus(projectId: string, worktreePath?: string | null): Promise<VcsFileStatus[]>
   getVcsLog(
     projectId: string,
-    opts: { limit: number; filePath?: string; offset?: number }
+    opts: { limit: number; filePath?: string; offset?: number; worktreePath?: string | null }
   ): Promise<VcsCommit[]>
-  getVcsCommitDiff(projectId: string, rev: string): Promise<VcsFileDiff[]>
-  getVcsBlame(projectId: string, relPath: string): Promise<VcsBlameLine[]>
+  getVcsCommitDiff(
+    projectId: string,
+    rev: string,
+    worktreePath?: string | null
+  ): Promise<VcsFileDiff[]>
+  getVcsBlame(
+    projectId: string,
+    relPath: string,
+    worktreePath?: string | null
+  ): Promise<VcsBlameLine[]>
   listTerminals(projectId: string): Promise<TerminalTabInfo[]>
-  createTerminal(projectId: string): Promise<TerminalTabInfo>
+  createTerminal(
+    projectId: string,
+    title?: string,
+    worktreePath?: string | null
+  ): Promise<TerminalTabInfo>
   closeTerminal(terminalId: string): Promise<void>
 }
 
@@ -300,9 +329,16 @@ export interface WorkbenchStoreState {
    * completely decoupled from activeSessionId so it works with ZERO sessions open.
    */
   byProject: Record<string, ProjectWorkbenchState>
+  /**
+   * Independent Git Worktree scope per project (`null` = main repository).
+   * Decoupled from `activeSessionId` so users can inspect any Worktree even with 0 sessions open.
+   */
+  selectedWorktreeByProject: Record<string, string | null>
   sessionDiffsBySession: Record<string, FileDiffSummary[]>
   editorLineWrap: boolean
   diffCollapseUnchanged: boolean
+  setSelectedWorktree(projectId: string, worktreePath: string | null): boolean
+  handleWorktreeRemoved(projectId: string, removedWorktreePath: string): boolean
   toggleEditorLineWrap(): void
   toggleDiffCollapseUnchanged(): void
   setEditorPrefs(prefs: { editorLineWrap?: boolean; diffCollapseUnchanged?: boolean }): void
@@ -333,7 +369,7 @@ export interface WorkbenchStoreState {
   openFilePreview(
     projectId: string,
     relPath: string,
-    opts?: { startLine?: number; endLine?: number }
+    opts?: { startLine?: number; endLine?: number; worktreePath?: string | null }
   ): Promise<void>
   openExternalFilePreview(
     projectId: string,
@@ -343,20 +379,20 @@ export interface WorkbenchStoreState {
   refreshFilePreview(
     projectId: string,
     relPath: string,
-    opts?: { isExternal?: boolean }
+    opts?: { isExternal?: boolean; worktreePath?: string | null }
   ): Promise<void>
   rehydratePreviewTab(projectId: string, tabId: string): Promise<void>
   openDiffTab(
     projectId: string,
     relPath: string,
-    opts: { sessionId?: string | null; source: DiffBaselineSource },
+    opts: { sessionId?: string | null; source: DiffBaselineSource; worktreePath?: string | null },
     entryHunk?: 'first' | 'last'
   ): Promise<void>
   openCommitFileDiffTab(projectId: string, rev: string, diff: VcsFileDiff): void
   refreshDiffTab(
     projectId: string,
     relPath: string,
-    opts: { sessionId?: string | null; source: DiffBaselineSource }
+    opts: { sessionId?: string | null; source: DiffBaselineSource; worktreePath?: string | null }
   ): Promise<void>
   rehydrateDiffTab(
     projectId: string,
@@ -377,17 +413,37 @@ export interface WorkbenchStoreState {
   setVcsLogSearch(projectId: string, search: string): void
   setVcsSelectedCommitRev(projectId: string, rev: string | null): void
   setVcsUndoBarDismissed(projectId: string, dismissed: boolean): void
-  cacheVcsCommitDiff(projectId: string, rev: string, diffs: VcsFileDiff[]): void
-  touchVcsCommitDiffCache(projectId: string, rev: string): void
-  setLastDiscardBackups(projectId: string, backups: VcsDiscardResult[]): void
+  cacheVcsCommitDiff(
+    projectId: string,
+    rev: string,
+    diffs: VcsFileDiff[],
+    expectedWorktreePath?: string | null
+  ): void
+  touchVcsCommitDiffCache(
+    projectId: string,
+    rev: string,
+    expectedWorktreePath?: string | null
+  ): void
+  setLastDiscardBackups(
+    projectId: string,
+    backups: ScopedVcsDiscardBackup[],
+    expectedWorktreePath?: string | null
+  ): void
 
   refreshTerminals(projectId: string): Promise<void>
   ensureTerminal(
     projectId: string,
     opts?: { shouldCreate?: () => boolean }
   ): Promise<TerminalTabInfo | null>
-  createTerminal(projectId: string): Promise<TerminalTabInfo>
-  restartTerminal(projectId: string, oldTerminalId: string): Promise<TerminalTabInfo>
+  createTerminal(
+    projectId: string,
+    opts?: { title?: string; worktreePath?: string | null }
+  ): Promise<TerminalTabInfo>
+  restartTerminal(
+    projectId: string,
+    oldTerminalId: string,
+    opts?: { worktreePath?: string | null }
+  ): Promise<TerminalTabInfo>
   setActiveTerminal(projectId: string, terminalId: string | null): void
   setTerminalTitleOverride(projectId: string, terminalId: string, title: string | null): void
   markTerminalExited(projectId: string, terminalId: string, exitCode?: number | null): void
@@ -424,14 +480,50 @@ export function createWorkbenchStore(
   const ensureTerminalShouldCreateByProject = new Map<string, () => boolean>()
   const createTerminalInFlightCountByProject = new Map<string, number>()
   const projectGenerationByProject = new Map<string, number>()
+  const scopeGenerationByProject = new Map<string, number>()
   const sessionGenerationBySession = new Map<string, number>()
 
   let storeGeneration = 0
   let nextNonce = 1
   const getProjectGen = (projectId: string): number => projectGenerationByProject.get(projectId) ?? 0
+  const getScopeGen = (projectId: string): number => scopeGenerationByProject.get(projectId) ?? 0
   const getSessionGen = (sessionId: string): number => sessionGenerationBySession.get(sessionId) ?? 0
   const isProjectCurrent = (projectId: string, gen: number, projGen: number): boolean =>
     gen === storeGeneration && getProjectGen(projectId) === projGen
+  const isScopeCurrent = (
+    projectId: string,
+    gen: number,
+    projGen: number,
+    scopeGen: number
+  ): boolean =>
+    gen === storeGeneration &&
+    getProjectGen(projectId) === projGen &&
+    getScopeGen(projectId) === scopeGen
+  const clearWorktreeScopedCaches = (prev: ProjectWorkbenchState): ProjectWorkbenchState => ({
+    ...prev,
+    treeByDir: {},
+    loadingDirs: {},
+    dirErrors: {},
+    revealRequest: null,
+    fileContentByPath: {},
+    previewCacheOrder: [],
+    diffViewByKey: {},
+    diffCacheOrder: [],
+    vcsBranch: null,
+    vcsStatus: [],
+    vcsSelectedFiles: [],
+    vcsLog: [],
+    vcsLogHasMore: false,
+    vcsError: null,
+    vcsSelectedCommitRev: null,
+    vcsFileHistory: null,
+    vcsFileHistoryLoading: false,
+    vcsFileHistoryError: null,
+    vcsFileHistoryTargetPath: null,
+    vcsCommitDiffCache: {},
+    vcsCommitDiffCacheOrder: [],
+    lastDiscardBackups: []
+  })
   const allocateNonce = (): number => nextNonce++
   const bumpDocOpenSeq = (projectId: string): number => {
     const next = (docOpenSeqByProject.get(projectId) ?? 0) + 1
@@ -676,11 +768,145 @@ export function createWorkbenchStore(
       return pinned
     }
 
+    const getSelectedWorktree = (projectId: string): string | null => {
+      const raw = get().selectedWorktreeByProject[projectId]
+      const trimmed = typeof raw === 'string' ? raw.trim() : ''
+      return trimmed || null
+    }
+
     return {
       byProject: {},
+      selectedWorktreeByProject: {},
       sessionDiffsBySession: {},
       editorLineWrap: initialEditorPrefs.editorLineWrap,
       diffCollapseUnchanged: initialEditorPrefs.diffCollapseUnchanged,
+
+      setSelectedWorktree(projectId, worktreePath) {
+        if (!projectId) return false
+        const nextNormalized = worktreePath?.trim() || null
+        const prev = get().selectedWorktreeByProject[projectId] ?? null
+        if (
+          normalizeWorktreePathForCompare(prev) ===
+          normalizeWorktreePathForCompare(nextNormalized)
+        ) {
+          // Ensure canonical key is stored when switching from undefined -> null if needed, without resetting caches
+          if (!(projectId in get().selectedWorktreeByProject) && nextNormalized !== null) {
+            set((state) => ({
+              selectedWorktreeByProject: {
+                ...state.selectedWorktreeByProject,
+                [projectId]: nextNormalized
+              }
+            }))
+          }
+          return false
+        }
+        scopeGenerationByProject.set(projectId, getScopeGen(projectId) + 1)
+        set((state) => {
+          const existing = state.byProject[projectId]
+          return {
+            selectedWorktreeByProject: {
+              ...state.selectedWorktreeByProject,
+              [projectId]: nextNormalized
+            },
+            ...(existing
+              ? {
+                  byProject: {
+                    ...state.byProject,
+                    [projectId]: clearWorktreeScopedCaches(existing)
+                  }
+                }
+              : {})
+          }
+        })
+        return true
+      },
+
+      handleWorktreeRemoved(projectId, removedWorktreePath) {
+        if (!projectId) return false
+        const removedKey = normalizeWorktreePathForCompare(removedWorktreePath)
+        if (!removedKey) return false
+        const curSelected = get().selectedWorktreeByProject[projectId] ?? null
+        const wasSelected = normalizeWorktreePathForCompare(curSelected) === removedKey
+        const existing = get().byProject[projectId]
+
+        const isTabFromRemovedWorktree = (tab: WorkbenchTab): boolean => {
+          if (tab.id.startsWith('builtin:') || tab.isExternal) return false
+          if (tab.worktreePath === null) return false
+          if (typeof tab.worktreePath === 'string' && tab.worktreePath.trim()) {
+            return normalizeWorktreePathForCompare(tab.worktreePath) === removedKey
+          }
+          if (
+            tab.kind === 'preview' &&
+            tab.relPath &&
+            existing?.fileContentByPath[tab.relPath]?.absPath
+          ) {
+            return isWorktreePathInsideOrEqual(
+              removedWorktreePath,
+              existing.fileContentByPath[tab.relPath]!.absPath
+            )
+          }
+          return false
+        }
+
+        const hasStaleTabs = Boolean(existing?.tabs.some((tab) => isTabFromRemovedWorktree(tab)))
+        const hasStaleTerminals = Boolean(
+          existing?.terminals.some((t) => isWorktreePathInsideOrEqual(removedWorktreePath, t.cwd))
+        )
+        if (!wasSelected && !hasStaleTabs && !hasStaleTerminals) {
+          return false
+        }
+
+        if (wasSelected) {
+          scopeGenerationByProject.set(projectId, getScopeGen(projectId) + 1)
+        }
+
+        let shouldPersist = false
+        set((state) => {
+          const prevProj = state.byProject[projectId]
+          let nextProj = prevProj
+          if (prevProj) {
+            if (hasStaleTabs) {
+              nextProj = closeTabsMatching(prevProj, (tab) => isTabFromRemovedWorktree(tab))
+              if (nextProj.tabs !== prevProj.tabs || nextProj.activeTabId !== prevProj.activeTabId) {
+                shouldPersist = true
+              }
+            }
+            if (hasStaleTerminals && nextProj) {
+              const staleTermIds = nextProj.terminals
+                .filter((t) => isWorktreePathInsideOrEqual(removedWorktreePath, t.cwd))
+                .map((t) => t.terminalId)
+              for (const tid of staleTermIds) {
+                nextProj = removeTerminalFromProjectState(nextProj, tid)
+              }
+            }
+            if (wasSelected && nextProj) {
+              nextProj = clearWorktreeScopedCaches(nextProj)
+            }
+          }
+          return {
+            ...(wasSelected
+              ? {
+                  selectedWorktreeByProject: {
+                    ...state.selectedWorktreeByProject,
+                    [projectId]: null
+                  }
+                }
+              : {}),
+            ...(nextProj && nextProj !== prevProj
+              ? {
+                  byProject: {
+                    ...state.byProject,
+                    [projectId]: nextProj
+                  }
+                }
+              : {})
+          }
+        })
+        if (shouldPersist) {
+          scheduleProjectPersist(projectId)
+        }
+        return true
+      },
 
       toggleEditorLineWrap() {
         set((state) => {
@@ -746,7 +972,8 @@ export function createWorkbenchStore(
           ensureTerminalInFlightByProject,
           ensureTerminalShouldCreateByProject,
           createTerminalInFlightCountByProject,
-          projectGenerationByProject
+          projectGenerationByProject,
+          scopeGenerationByProject
         ] as const) {
           for (const projectId of map.keys()) {
             if (!validProjectIds.has(projectId)) {
@@ -784,6 +1011,15 @@ export function createWorkbenchStore(
               projectsChanged = true
             }
           }
+          let selectedWorktreesChanged = false
+          const nextSelectedWorktrees: Record<string, string | null> = {}
+          for (const [pid, wt] of Object.entries(state.selectedWorktreeByProject)) {
+            if (validProjectIds.has(pid)) {
+              nextSelectedWorktrees[pid] = wt
+            } else {
+              selectedWorktreesChanged = true
+            }
+          }
           let sessionsChanged = false
           const nextSessionDiffs: Record<string, FileDiffSummary[]> = {}
           for (const [sid, diffs] of Object.entries(state.sessionDiffsBySession)) {
@@ -793,9 +1029,10 @@ export function createWorkbenchStore(
               sessionsChanged = true
             }
           }
-          if (!projectsChanged && !sessionsChanged) return state
+          if (!projectsChanged && !sessionsChanged && !selectedWorktreesChanged) return state
           return {
             ...(projectsChanged ? { byProject: nextByProject } : {}),
+            ...(selectedWorktreesChanged ? { selectedWorktreeByProject: nextSelectedWorktrees } : {}),
             ...(sessionsChanged ? { sessionDiffsBySession: nextSessionDiffs } : {})
           }
         })
@@ -805,6 +1042,7 @@ export function createWorkbenchStore(
         // Bump monotonic per-project generation BEFORE clearing seq maps so any in-flight
         // requests started against the previous rootPath can never collide with seq=1 after reset.
         projectGenerationByProject.set(projectId, getProjectGen(projectId) + 1)
+        scopeGenerationByProject.set(projectId, getScopeGen(projectId) + 1)
         const timer = pendingPersistTimers.get(projectId)
         if (timer !== undefined) {
           clearTimeout(timer)
@@ -856,6 +1094,12 @@ export function createWorkbenchStore(
             nextByProject = { ...state.byProject }
             delete nextByProject[projectId]
           }
+          const hadSelectedWt = projectId in state.selectedWorktreeByProject
+          let nextSelectedWt = state.selectedWorktreeByProject
+          if (hadSelectedWt) {
+            nextSelectedWt = { ...state.selectedWorktreeByProject }
+            delete nextSelectedWt[projectId]
+          }
           let nextSessionDiffs = state.sessionDiffsBySession
           let diffsChanged = false
           if (sessionIdSet && sessionIdSet.size > 0) {
@@ -870,9 +1114,10 @@ export function createWorkbenchStore(
               nextSessionDiffs = copy
             }
           }
-          if (!hadProject && !diffsChanged) return state
+          if (!hadProject && !hadSelectedWt && !diffsChanged) return state
           return {
             ...(hadProject ? { byProject: nextByProject } : {}),
+            ...(hadSelectedWt ? { selectedWorktreeByProject: nextSelectedWt } : {}),
             ...(diffsChanged ? { sessionDiffsBySession: nextSessionDiffs } : {})
           }
         })
@@ -901,8 +1146,9 @@ export function createWorkbenchStore(
         ensureTerminalShouldCreateByProject.clear()
         createTerminalInFlightCountByProject.clear()
         projectGenerationByProject.clear()
+        scopeGenerationByProject.clear()
         sessionGenerationBySession.clear()
-        set({ byProject: {}, sessionDiffsBySession: {} })
+        set({ byProject: {}, selectedWorktreeByProject: {}, sessionDiffsBySession: {} })
       },
 
       async refreshSessionDiffs(sessionId, opts) {
@@ -1076,6 +1322,8 @@ export function createWorkbenchStore(
       async loadDirectory(projectId, relDir = '') {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
+        const scopeGen = getScopeGen(projectId)
+        const worktreePath = getSelectedWorktree(projectId)
         const dirKey = `${projectId}\0${relDir}`
         const seq = (dirLoadSeqByKey.get(dirKey) ?? 0) + 1
         dirLoadSeqByKey.set(dirKey, seq)
@@ -1089,8 +1337,14 @@ export function createWorkbenchStore(
           }
         })
         try {
-          const entries = await deps.listDirectory(projectId, relDir)
-          if (!isProjectCurrent(projectId, gen, projGen) || dirLoadSeqByKey.get(dirKey) !== seq) return
+          const entries = worktreePath
+            ? await deps.listDirectory(projectId, relDir, worktreePath)
+            : await deps.listDirectory(projectId, relDir)
+          if (
+            !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+            dirLoadSeqByKey.get(dirKey) !== seq
+          )
+            return
           updateProjectState(projectId, (prev) => {
             const nextLoading = { ...prev.loadingDirs }
             delete nextLoading[relDir]
@@ -1104,7 +1358,11 @@ export function createWorkbenchStore(
             }
           })
         } catch (err) {
-          if (!isProjectCurrent(projectId, gen, projGen) || dirLoadSeqByKey.get(dirKey) !== seq) return
+          if (
+            !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+            dirLoadSeqByKey.get(dirKey) !== seq
+          )
+            return
           const message = err instanceof Error ? err.message : String(err)
           updateProjectState(projectId, (prev) => {
             const nextLoading = { ...prev.loadingDirs }
@@ -1122,6 +1380,8 @@ export function createWorkbenchStore(
       async refreshDirectoryTree(projectId) {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
+        const scopeGen = getScopeGen(projectId)
+        const worktreePath = getSelectedWorktree(projectId)
         const treeSeq = (treeRefreshSeqByProject.get(projectId) ?? 0) + 1
         treeRefreshSeqByProject.set(projectId, treeSeq)
         const current = get().ensureProject(projectId)
@@ -1133,10 +1393,16 @@ export function createWorkbenchStore(
         const results = await Promise.allSettled(
           dirsToFetch.map(async (dir) => ({
             dir,
-            entries: await deps.listDirectory(projectId, dir)
+            entries: worktreePath
+              ? await deps.listDirectory(projectId, dir, worktreePath)
+              : await deps.listDirectory(projectId, dir)
           }))
         )
-        if (!isProjectCurrent(projectId, gen, projGen) || treeRefreshSeqByProject.get(projectId) !== treeSeq) return
+        if (
+          !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+          treeRefreshSeqByProject.get(projectId) !== treeSeq
+        )
+          return
 
         updateProjectState(projectId, (prev) => {
           const nextTreeByDir: Record<string, FileTreeEntry[]> = { ...prev.treeByDir }
@@ -1317,11 +1583,18 @@ export function createWorkbenchStore(
       async openFilePreview(projectId, relPath, opts) {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
+        const scopeGen = getScopeGen(projectId)
+        const hasExplicitWorktree = opts?.worktreePath !== undefined
+        const worktreePath = hasExplicitWorktree
+          ? opts.worktreePath?.trim() || null
+          : getSelectedWorktree(projectId)
         const openSeq = bumpDocOpenSeq(projectId)
         const previewSeq = bumpPreviewSeq(projectId, relPath)
-        const content = await deps.readProjectFile(projectId, relPath)
+        const content = worktreePath
+          ? await deps.readProjectFile(projectId, relPath, worktreePath)
+          : await deps.readProjectFile(projectId, relPath)
         if (
-          !isProjectCurrent(projectId, gen, projGen) ||
+          !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
           docOpenSeqByProject.get(projectId) !== openSeq ||
           previewSeqByKey.get(`${projectId}\0${relPath}`) !== previewSeq
         ) {
@@ -1338,6 +1611,7 @@ export function createWorkbenchStore(
             kind: 'preview',
             title: fileName,
             relPath,
+            worktreePath: worktreePath ?? null,
             startLine: hasLineTarget ? opts?.startLine : undefined,
             endLine: hasLineTarget ? opts?.endLine : undefined,
             jumpNonce,
@@ -1437,23 +1711,33 @@ export function createWorkbenchStore(
       async refreshFilePreview(projectId, relPath, opts) {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
+        const scopeGen = getScopeGen(projectId)
+        const existingTab = get().byProject[projectId]?.tabs.find(
+          (t) => t.kind === 'preview' && t.relPath === relPath
+        )
+        const worktreePath =
+          opts?.worktreePath !== undefined
+            ? opts.worktreePath?.trim() || null
+            : existingTab && !existingTab.isExternal && existingTab.worktreePath !== undefined
+              ? existingTab.worktreePath
+              : getSelectedWorktree(projectId)
         const previewKey = `${projectId}\0${relPath}`
         const previewSeq = bumpPreviewSeq(projectId, relPath)
-        const isExternal =
-          opts?.isExternal === true ||
-          Boolean(
-            get().byProject[projectId]?.tabs.some(
-              (t) => t.kind === 'preview' && t.relPath === relPath && t.isExternal
-            )
-          )
+        const isExternal = opts?.isExternal === true || Boolean(existingTab?.isExternal)
         const content = isExternal
           ? typeof deps.readExternalFile === 'function'
             ? await deps.readExternalFile(relPath)
             : (() => {
                 throw new Error('当前环境不支持读取工作区外本地文件')
               })()
-          : await deps.readProjectFile(projectId, relPath)
-        if (!isProjectCurrent(projectId, gen, projGen) || previewSeqByKey.get(previewKey) !== previewSeq) return
+          : worktreePath
+            ? await deps.readProjectFile(projectId, relPath, worktreePath)
+            : await deps.readProjectFile(projectId, relPath)
+        if (
+          !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+          previewSeqByKey.get(previewKey) !== previewSeq
+        )
+          return
         updateProjectState(projectId, (prev) => {
           const pinned = activePinnedPreviewPaths(prev)
           pinned.add(relPath)
@@ -1476,6 +1760,8 @@ export function createWorkbenchStore(
       async rehydratePreviewTab(projectId, tabId) {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
+        const scopeGen = getScopeGen(projectId)
+        const worktreePath = getSelectedWorktree(projectId)
         const state = get().byProject[projectId]
         const tab = state?.tabs.find((t) => t.id === tabId)
         if (!tab || tab.kind !== 'preview' || !tab.relPath) return
@@ -1490,8 +1776,14 @@ export function createWorkbenchStore(
             : (() => {
                 throw new Error('当前环境不支持读取工作区外本地文件')
               })()
-          : await deps.readProjectFile(projectId, relPath)
-        if (!isProjectCurrent(projectId, gen, projGen) || previewSeqByKey.get(previewKey) !== previewSeq) return
+          : worktreePath
+            ? await deps.readProjectFile(projectId, relPath, worktreePath)
+            : await deps.readProjectFile(projectId, relPath)
+        if (
+          !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+          previewSeqByKey.get(previewKey) !== previewSeq
+        )
+          return
         updateProjectState(projectId, (prev) => {
           if (!prev.tabs.some((t) => t.id === tabId)) return prev
           const pinned = activePinnedPreviewPaths(prev)
@@ -1515,12 +1807,20 @@ export function createWorkbenchStore(
       async openDiffTab(projectId, relPath, opts, entryHunk) {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
+        const scopeGen = getScopeGen(projectId)
+        const worktreePath =
+          opts.worktreePath !== undefined ? opts.worktreePath : getSelectedWorktree(projectId)
         const openSeq = bumpDocOpenSeq(projectId)
         const tabId = `diff:${relPath}`
         bumpDiffTabSeq(projectId, tabId)
         const originTabId = get().byProject[projectId]?.activeTabId
-        const view = await deps.getFileDiff(projectId, relPath, opts)
-        if (!isProjectCurrent(projectId, gen, projGen) || docOpenSeqByProject.get(projectId) !== openSeq) return
+        const diffOpts = worktreePath ? { ...opts, worktreePath } : opts
+        const view = await deps.getFileDiff(projectId, relPath, diffOpts)
+        if (
+          !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+          docOpenSeqByProject.get(projectId) !== openSeq
+        )
+          return
         if (entryHunk && get().byProject[projectId]?.activeTabId !== originTabId) return
         const fileName = relPath.split('/').pop() || relPath
         const key = makeDiffViewKey(relPath, opts.source, opts.sessionId)
@@ -1531,6 +1831,7 @@ export function createWorkbenchStore(
             kind: 'diff',
             title: `Diff: ${fileName}`,
             relPath,
+            worktreePath: worktreePath ?? null,
             ...(entryHunk && { entryHunk, jumpNonce: allocateNonce() }),
             baselineSource: opts.source,
             baselineSessionId: opts.sessionId ?? null
@@ -1572,6 +1873,7 @@ export function createWorkbenchStore(
 
       openCommitFileDiffTab(projectId, rev, diff) {
         bumpDocOpenSeq(projectId)
+        const worktreePath = getSelectedWorktree(projectId)
         const tabId = `commit-diff:${rev}:${diff.relPath}`
         const fileName = diff.relPath.split('/').pop() || diff.relPath
         const key = makeCommitDiffViewKey(rev, diff.relPath)
@@ -1583,6 +1885,7 @@ export function createWorkbenchStore(
             kind: 'diff',
             title: `${rev.slice(0, 7)}: ${fileName}`,
             relPath: diff.relPath,
+            worktreePath: worktreePath ?? null,
             commitRev: rev,
             commitStatus: diff.status
           }
@@ -1626,11 +1929,19 @@ export function createWorkbenchStore(
       async refreshDiffTab(projectId, relPath, opts) {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
+        const scopeGen = getScopeGen(projectId)
+        const worktreePath =
+          opts.worktreePath !== undefined ? opts.worktreePath : getSelectedWorktree(projectId)
         const tabId = `diff:${relPath}`
         const tabOpKey = `${projectId}\0${tabId}`
         const tabOpSeq = bumpDiffTabSeq(projectId, tabId)
-        const view = await deps.getFileDiff(projectId, relPath, opts)
-        if (!isProjectCurrent(projectId, gen, projGen) || diffTabSeqByKey.get(tabOpKey) !== tabOpSeq) return
+        const diffOpts = worktreePath ? { ...opts, worktreePath } : opts
+        const view = await deps.getFileDiff(projectId, relPath, diffOpts)
+        if (
+          !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+          diffTabSeqByKey.get(tabOpKey) !== tabOpSeq
+        )
+          return
         const key = makeDiffViewKey(relPath, opts.source, opts.sessionId)
         updateProjectState(projectId, (prev) => {
           const pinned = activePinnedDiffKeys(prev)
@@ -1671,6 +1982,8 @@ export function createWorkbenchStore(
       async rehydrateDiffTab(projectId, tabId, fallbackSessionId, opts) {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
+        const scopeGen = getScopeGen(projectId)
+        const worktreePath = getSelectedWorktree(projectId)
         const tabOpKey = `${projectId}\0${tabId}`
         const tabOpSeq = bumpDiffTabSeq(projectId, tabId)
         const state = get().byProject[projectId]
@@ -1689,8 +2002,14 @@ export function createWorkbenchStore(
             return state.diffViewByKey[key]
           }
 
-          const diffs = await deps.getVcsCommitDiff(projectId, rev)
-          if (!isProjectCurrent(projectId, gen, projGen) || diffTabSeqByKey.get(tabOpKey) !== tabOpSeq) return null
+          const diffs = worktreePath
+            ? await deps.getVcsCommitDiff(projectId, rev, worktreePath)
+            : await deps.getVcsCommitDiff(projectId, rev)
+          if (
+            !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+            diffTabSeqByKey.get(tabOpKey) !== tabOpSeq
+          )
+            return null
           const matched = diffs.find((d) => d.relPath === relPath)
           if (!matched) {
             throw new Error(`提交 ${rev.slice(0, 7)} 中未找到文件：${relPath}`)
@@ -1768,8 +2087,14 @@ export function createWorkbenchStore(
           return state.diffViewByKey[key]
         }
 
-        const view = await deps.getFileDiff(projectId, relPath, { sessionId, source })
-        if (!isProjectCurrent(projectId, gen, projGen) || diffTabSeqByKey.get(tabOpKey) !== tabOpSeq) return null
+        const view = worktreePath
+          ? await deps.getFileDiff(projectId, relPath, { sessionId, source, worktreePath })
+          : await deps.getFileDiff(projectId, relPath, { sessionId, source })
+        if (
+          !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+          diffTabSeqByKey.get(tabOpKey) !== tabOpSeq
+        )
+          return null
         updateProjectState(projectId, (prev) => {
           if (!prev.tabs.some((t) => t.id === tabId)) return prev
           const pinned = activePinnedDiffKeys(prev)
@@ -1848,12 +2173,18 @@ export function createWorkbenchStore(
       async refreshVcs(projectId) {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
+        const scopeGen = getScopeGen(projectId)
+        const worktreePath = getSelectedWorktree(projectId)
         const seq = (vcsRefreshSeqByProject.get(projectId) ?? 0) + 1
         vcsRefreshSeqByProject.set(projectId, seq)
         const initialLogLimit = 200
         try {
           const vcsKind = await deps.getVcsKind(projectId)
-          if (!isProjectCurrent(projectId, gen, projGen) || vcsRefreshSeqByProject.get(projectId) !== seq) return
+          if (
+            !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+            vcsRefreshSeqByProject.get(projectId) !== seq
+          )
+            return
           updateProjectState(projectId, (prev) => ({ ...prev, vcsKind }))
           if (vcsKind === 'none') {
             updateProjectState(projectId, (prev) => ({
@@ -1869,11 +2200,22 @@ export function createWorkbenchStore(
             return
           }
           const [vcsStatus, vcsLog, vcsBranch] = await Promise.all([
-            deps.getVcsStatus(projectId),
-            deps.getVcsLog(projectId, { limit: initialLogLimit }),
-            deps.getVcsBranch ? deps.getVcsBranch(projectId).catch(() => null) : Promise.resolve(null)
+            worktreePath ? deps.getVcsStatus(projectId, worktreePath) : deps.getVcsStatus(projectId),
+            worktreePath
+              ? deps.getVcsLog(projectId, { limit: initialLogLimit, worktreePath })
+              : deps.getVcsLog(projectId, { limit: initialLogLimit }),
+            deps.getVcsBranch
+              ? (worktreePath
+                  ? deps.getVcsBranch(projectId, worktreePath)
+                  : deps.getVcsBranch(projectId)
+                ).catch(() => null)
+              : Promise.resolve(null)
           ])
-          if (!isProjectCurrent(projectId, gen, projGen) || vcsRefreshSeqByProject.get(projectId) !== seq) return
+          if (
+            !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+            vcsRefreshSeqByProject.get(projectId) !== seq
+          )
+            return
           const validPaths = new Set(vcsStatus.map((item) => item.relPath))
           updateProjectState(projectId, (prev) => {
             const prunedSelected = prev.vcsSelectedFiles.filter((p) => validPaths.has(p))
@@ -1892,7 +2234,11 @@ export function createWorkbenchStore(
             }
           })
         } catch (err) {
-          if (!isProjectCurrent(projectId, gen, projGen) || vcsRefreshSeqByProject.get(projectId) !== seq) return
+          if (
+            !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+            vcsRefreshSeqByProject.get(projectId) !== seq
+          )
+            return
           updateProjectState(projectId, (prev) => ({
             ...prev,
             vcsError: err instanceof Error ? err.message : String(err)
@@ -1903,6 +2249,8 @@ export function createWorkbenchStore(
       async refreshVcsStatusSilently(projectId) {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
+        const scopeGen = getScopeGen(projectId)
+        const worktreePath = getSelectedWorktree(projectId)
         const seq = (vcsRefreshSeqByProject.get(projectId) ?? 0) + 1
         vcsRefreshSeqByProject.set(projectId, seq)
         try {
@@ -1911,18 +2259,28 @@ export function createWorkbenchStore(
             current && current.vcsKind !== 'none'
               ? current.vcsKind
               : await deps.getVcsKind(projectId)
-          if (!isProjectCurrent(projectId, gen, projGen) || vcsRefreshSeqByProject.get(projectId) !== seq) return
+          if (
+            !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+            vcsRefreshSeqByProject.get(projectId) !== seq
+          )
+            return
           if (kind === 'none') return
           const [vcsStatus, branchResult] = await Promise.all([
-            deps.getVcsStatus(projectId),
+            worktreePath ? deps.getVcsStatus(projectId, worktreePath) : deps.getVcsStatus(projectId),
             deps.getVcsBranch
-              ? deps
-                  .getVcsBranch(projectId)
+              ? (worktreePath
+                  ? deps.getVcsBranch(projectId, worktreePath)
+                  : deps.getVcsBranch(projectId)
+                )
                   .then((value) => ({ ok: true as const, value }))
                   .catch(() => ({ ok: false as const, value: null }))
               : Promise.resolve({ ok: false as const, value: null })
           ])
-          if (!isProjectCurrent(projectId, gen, projGen) || vcsRefreshSeqByProject.get(projectId) !== seq) return
+          if (
+            !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+            vcsRefreshSeqByProject.get(projectId) !== seq
+          )
+            return
           const validPaths = new Set(vcsStatus.map((item) => item.relPath))
           updateProjectState(projectId, (prev) => {
             const prunedSelected = prev.vcsSelectedFiles.filter((p) => validPaths.has(p))
@@ -1946,12 +2304,16 @@ export function createWorkbenchStore(
       async loadMoreVcsLog(projectId, pageSize = 100) {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
+        const scopeGen = getScopeGen(projectId)
+        const worktreePath = getSelectedWorktree(projectId)
         const current = get().ensureProject(projectId)
         if (current.vcsKind === 'none') return 0
         const safeLimit = Math.max(1, Math.floor(pageSize))
         const offset = current.vcsLog.length
-        const nextPage = await deps.getVcsLog(projectId, { limit: safeLimit, offset })
-        if (!isProjectCurrent(projectId, gen, projGen)) return 0
+        const nextPage = worktreePath
+          ? await deps.getVcsLog(projectId, { limit: safeLimit, offset, worktreePath })
+          : await deps.getVcsLog(projectId, { limit: safeLimit, offset })
+        if (!isScopeCurrent(projectId, gen, projGen, scopeGen)) return 0
         let addedCount = 0
         updateProjectState(projectId, (prev) => {
           const seen = new Set(prev.vcsLog.map((c) => c.rev))
@@ -1975,6 +2337,8 @@ export function createWorkbenchStore(
       async loadFileHistoryAndBlame(projectId, relPath) {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
+        const scopeGen = getScopeGen(projectId)
+        const worktreePath = getSelectedWorktree(projectId)
         const seq = (fileHistorySeqByProject.get(projectId) ?? 0) + 1
         fileHistorySeqByProject.set(projectId, seq)
         updateProjectState(projectId, (prev) => ({
@@ -1988,10 +2352,18 @@ export function createWorkbenchStore(
         options?.onRevealWorkbench?.()
         try {
           const [commits, blame] = await Promise.all([
-            deps.getVcsLog(projectId, { limit: 100, filePath: relPath }),
-            deps.getVcsBlame(projectId, relPath)
+            worktreePath
+              ? deps.getVcsLog(projectId, { limit: 100, filePath: relPath, worktreePath })
+              : deps.getVcsLog(projectId, { limit: 100, filePath: relPath }),
+            worktreePath
+              ? deps.getVcsBlame(projectId, relPath, worktreePath)
+              : deps.getVcsBlame(projectId, relPath)
           ])
-          if (!isProjectCurrent(projectId, gen, projGen) || fileHistorySeqByProject.get(projectId) !== seq) return
+          if (
+            !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+            fileHistorySeqByProject.get(projectId) !== seq
+          )
+            return
           updateProjectState(projectId, (prev) => ({
             ...prev,
             vcsFileHistory: { relPath, commits, blame },
@@ -2000,7 +2372,10 @@ export function createWorkbenchStore(
             vcsFileHistoryTargetPath: relPath
           }))
         } catch (err) {
-          if (isProjectCurrent(projectId, gen, projGen) && fileHistorySeqByProject.get(projectId) === seq) {
+          if (
+            isScopeCurrent(projectId, gen, projGen, scopeGen) &&
+            fileHistorySeqByProject.get(projectId) === seq
+          ) {
             const message = err instanceof Error ? err.message : String(err)
             updateProjectState(projectId, (prev) => ({
               ...prev,
@@ -2055,7 +2430,14 @@ export function createWorkbenchStore(
         )
       },
 
-      cacheVcsCommitDiff(projectId, rev, diffs) {
+      cacheVcsCommitDiff(projectId, rev, diffs, expectedWorktreePath) {
+        if (
+          expectedWorktreePath !== undefined &&
+          normalizeWorktreePathForCompare(getSelectedWorktree(projectId)) !==
+            normalizeWorktreePathForCompare(expectedWorktreePath)
+        ) {
+          return
+        }
         updateProjectState(projectId, (prev) => {
           const pinned = prev.vcsSelectedCommitRev ? new Set([prev.vcsSelectedCommitRev]) : undefined
           const lru = lruPut(
@@ -2074,7 +2456,14 @@ export function createWorkbenchStore(
         })
       },
 
-      touchVcsCommitDiffCache(projectId, rev) {
+      touchVcsCommitDiffCache(projectId, rev, expectedWorktreePath) {
+        if (
+          expectedWorktreePath !== undefined &&
+          normalizeWorktreePathForCompare(getSelectedWorktree(projectId)) !==
+            normalizeWorktreePathForCompare(expectedWorktreePath)
+        ) {
+          return
+        }
         updateProjectState(projectId, (prev) => {
           if (!prev.vcsCommitDiffCache[rev]) return prev
           return {
@@ -2084,11 +2473,24 @@ export function createWorkbenchStore(
         })
       },
 
-      setLastDiscardBackups(projectId, backups) {
-        const hasRestorable = backups.some((b) => Boolean(b.trashPath))
+      setLastDiscardBackups(projectId, backups, expectedWorktreePath) {
+        const currentScope = getSelectedWorktree(projectId)
+        if (
+          expectedWorktreePath !== undefined &&
+          normalizeWorktreePathForCompare(currentScope) !==
+            normalizeWorktreePathForCompare(expectedWorktreePath)
+        ) {
+          return
+        }
+        const scope =
+          expectedWorktreePath !== undefined ? expectedWorktreePath?.trim() || null : currentScope
+        const scopedBackups = backups.map((b) =>
+          b.worktreePath !== undefined ? b : { ...b, worktreePath: scope }
+        )
+        const hasRestorable = scopedBackups.some((b) => Boolean(b.trashPath))
         updateProjectState(projectId, (prev) => ({
           ...prev,
-          lastDiscardBackups: backups,
+          lastDiscardBackups: scopedBackups,
           vcsUndoBarDismissed: hasRestorable ? false : prev.vcsUndoBarDismissed
         }))
       },
@@ -2174,15 +2576,21 @@ export function createWorkbenchStore(
         }
       },
 
-      async createTerminal(projectId) {
+      async createTerminal(projectId, opts) {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
+        const worktreePath =
+          opts?.worktreePath !== undefined ? opts.worktreePath : getSelectedWorktree(projectId)
         createTerminalInFlightCountByProject.set(
           projectId,
           (createTerminalInFlightCountByProject.get(projectId) ?? 0) + 1
         )
         try {
-          const created = await deps.createTerminal(projectId)
+          const created = worktreePath
+            ? await deps.createTerminal(projectId, opts?.title, worktreePath)
+            : opts?.title !== undefined
+              ? await deps.createTerminal(projectId, opts.title)
+              : await deps.createTerminal(projectId)
           if (!isProjectCurrent(projectId, gen, projGen)) return created
           updateProjectState(projectId, (prev) => ({
             ...prev,
@@ -2202,7 +2610,7 @@ export function createWorkbenchStore(
         }
       },
 
-      async restartTerminal(projectId, oldTerminalId) {
+      async restartTerminal(projectId, oldTerminalId, opts) {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
         const prevProj = get().byProject[projectId]
@@ -2210,8 +2618,12 @@ export function createWorkbenchStore(
         const oldTerm = oldIndex >= 0 ? prevProj?.terminals[oldIndex] : undefined
         const preservedTitle =
           prevProj?.terminalTitleOverrides[oldTerminalId] ?? oldTerm?.title ?? null
+        const worktreePath =
+          opts?.worktreePath !== undefined ? opts.worktreePath : getSelectedWorktree(projectId)
 
-        const created = await deps.createTerminal(projectId)
+        const created = worktreePath
+          ? await deps.createTerminal(projectId, undefined, worktreePath)
+          : await deps.createTerminal(projectId)
         if (!isProjectCurrent(projectId, gen, projGen)) return created
         updateProjectState(projectId, (prev) => {
           const idx = prev.terminals.findIndex((t) => t.terminalId === oldTerminalId)

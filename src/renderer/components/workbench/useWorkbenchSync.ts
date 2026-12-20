@@ -9,7 +9,9 @@ import type {
   DetachedWindowTab,
   DiffReviewDispatchMode,
   FileDiffSummary,
-  Project
+  Project,
+  Session,
+  WorktreeInfo
 } from '@shared/types'
 import {
   classifyMarkdownHref,
@@ -45,6 +47,12 @@ import {
 } from '../../utils/subagentPanelStore'
 import { resolveEffectiveDiffBinding } from '../../utils/workbenchHelpers'
 import { resolveWorkbenchSubTabAction } from '../../utils/workbenchShortcuts'
+import {
+  normalizeWorktreePathForCompare,
+  resolveSessionWorktreeAutoFollow,
+  resolveWorktreeScopeFallback,
+  type SessionWorktreeSyncCursor
+} from '../../utils/worktreeHelpers'
 
 export type WorkbenchSyncStoreActions = Pick<
   WorkbenchStoreState,
@@ -52,6 +60,8 @@ export type WorkbenchSyncStoreActions = Pick<
   | 'setActiveTab'
   | 'closeTab'
   | 'setVcsSubTab'
+  | 'setSelectedWorktree'
+  | 'handleWorktreeRemoved'
   | 'loadDirectory'
   | 'refreshDirectoryTree'
   | 'refreshVcs'
@@ -72,6 +82,9 @@ export interface UseWorkbenchSyncParams {
   projects: readonly Project[]
   selectedProject: Project | null
   selectedProjectId: string | null
+  selectedWorktreePath: string | null
+  projectWorktrees: readonly WorktreeInfo[] | undefined
+  scopedSession: Session | null
   projectState: ProjectWorkbenchState | undefined
   projectScopedSessionId: string | null
   validProjectSessionIds: Set<string>
@@ -84,6 +97,10 @@ export interface UseWorkbenchSyncParams {
   shortcuts: ShortcutSettings
   sessionDiffs: readonly FileDiffSummary[]
   projectReviewComments: readonly DiffReviewComment[]
+  refreshProjectWorktrees?: (
+    projectId: string,
+    opts?: { includeStatus?: boolean }
+  ) => Promise<WorktreeInfo[]>
   actions: WorkbenchSyncStoreActions
 }
 
@@ -136,6 +153,9 @@ export function useWorkbenchSync({
   projects,
   selectedProject,
   selectedProjectId,
+  selectedWorktreePath,
+  projectWorktrees,
+  scopedSession,
   projectState,
   projectScopedSessionId,
   validProjectSessionIds,
@@ -148,6 +168,7 @@ export function useWorkbenchSync({
   shortcuts,
   sessionDiffs,
   projectReviewComments,
+  refreshProjectWorktrees,
   actions
 }: UseWorkbenchSyncParams): UseWorkbenchSyncResult {
   const {
@@ -155,6 +176,8 @@ export function useWorkbenchSync({
     setActiveTab,
     closeTab,
     setVcsSubTab,
+    setSelectedWorktree,
+    handleWorktreeRemoved,
     loadDirectory,
     refreshDirectoryTree,
     refreshVcs,
@@ -179,7 +202,9 @@ export function useWorkbenchSync({
   >({})
   const [dispatchingReviewComments, setDispatchingReviewComments] = useState(false)
 
-  const vcsInitLoadedRef = useRef<Set<string>>(new Set())
+  const vcsInitScopeByProjectRef = useRef<Map<string, string>>(new Map())
+  const worktreeInitRequestedRef = useRef<Set<string>>(new Set())
+  const lastSyncedSessionWorktreeRef = useRef<SessionWorktreeSyncCursor | null>(null)
   const notifiedDowngradeTabsRef = useRef<Set<string>>(new Set())
   const dispatchingCommentsRef = useRef(false)
   const mountedRef = useRef(true)
@@ -618,7 +643,45 @@ export function useWorkbenchSync({
     return mountedTerminalProjectIds
   }, [mountedTerminalProjectIds, selectedProject, activeTab?.kind])
 
-  // Load or refresh project directory tree on project selection (decoupled from active session)
+  // Lazily fetch Git Worktrees for the selected project so RightWorkbench switcher works even without LeftSidebar or an active session
+  useEffect(() => {
+    if (!selectedProject || selectedProject.vcsType !== 'git' || !refreshProjectWorktrees) return
+    if (projectWorktrees !== undefined) return
+    if (worktreeInitRequestedRef.current.has(selectedProject.id)) return
+    worktreeInitRequestedRef.current.add(selectedProject.id)
+    void refreshProjectWorktrees(selectedProject.id, { includeStatus: false }).catch(() => undefined)
+  }, [selectedProject, projectWorktrees, refreshProjectWorktrees])
+
+  // Auto-follow session Worktree scope on session switch while preserving manual override & zero-session independence (Invariant #2)
+  useEffect(() => {
+    const decision = resolveSessionWorktreeAutoFollow({
+      projectId: selectedProjectId,
+      scopedSession,
+      projectWorktrees,
+      lastSynced: lastSyncedSessionWorktreeRef.current
+    })
+    lastSyncedSessionWorktreeRef.current = decision.nextLastSynced
+    if (decision.shouldSync && selectedProjectId) {
+      setSelectedWorktree(selectedProjectId, decision.nextWorktreePath)
+    }
+  }, [selectedProjectId, scopedSession, projectWorktrees, setSelectedWorktree])
+
+  // Smoothly fall back to main repository and prune stale tabs if the selected Worktree disappears
+  useEffect(() => {
+    if (!selectedProjectId) return
+    const fallback = resolveWorktreeScopeFallback(selectedWorktreePath, projectWorktrees)
+    if (!fallback.shouldFallback || !fallback.removedPath) return
+    const changed = handleWorktreeRemoved(selectedProjectId, fallback.removedPath)
+    if (changed) {
+      pushToast({
+        message: '所选 Worktree 已移除或目录缺失，已自动切回主仓库',
+        tone: 'info',
+        durationMs: 2800
+      })
+    }
+  }, [selectedProjectId, selectedWorktreePath, projectWorktrees, handleWorktreeRemoved])
+
+  // Load or refresh project directory tree on project or worktree selection (decoupled from active session)
   useEffect(() => {
     if (!selectedProjectId) return
     const ensured = ensureProject(selectedProjectId)
@@ -632,15 +695,16 @@ export function useWorkbenchSync({
         // Error surfaced inside VirtualizedFileTree via dirErrors['']
       })
     }
-  }, [selectedProjectId, ensureProject, loadDirectory, refreshDirectoryTree])
+  }, [selectedProjectId, selectedWorktreePath, ensureProject, loadDirectory, refreshDirectoryTree])
 
-  // Lazily warm VCS status once per VCS project so file tree dots and branch badge appear immediately
+  // Lazily warm VCS status once per active (VCS project, worktree scope) so file tree dots and branch badge appear immediately
   useEffect(() => {
     if (!selectedProject || selectedProject.vcsType === 'none') return
-    if (vcsInitLoadedRef.current.has(selectedProject.id)) return
-    vcsInitLoadedRef.current.add(selectedProject.id)
+    const scopeKey = `${selectedProject.id}\0${normalizeWorktreePathForCompare(selectedWorktreePath)}`
+    if (vcsInitScopeByProjectRef.current.get(selectedProject.id) === scopeKey) return
+    vcsInitScopeByProjectRef.current.set(selectedProject.id, scopeKey)
     void refreshVcs(selectedProject.id)
-  }, [selectedProject, refreshVcs])
+  }, [selectedProject, selectedWorktreePath, refreshVcs])
 
   // Refresh VCS status & branch silently when the window regains focus (e.g. after switching branches externally)
   useEffect(() => {
@@ -708,7 +772,7 @@ export function useWorkbenchSync({
   )
   const rehydrateTargetKey =
     selectedProjectIdForTab && activeTabIdForRehydrate
-      ? `${selectedProjectIdForTab}|${activeTabIdForRehydrate}|${activeTabRelPath ?? ''}|${activeTabCommitRev ?? ''}|${activeTabBaselineSource ?? ''}|${activeTabBaselineSessionId ?? ''}|${activeDiffTarget?.key ?? ''}|${activeDiffTarget?.downgradedToVcs ? '1' : '0'}`
+      ? `${selectedProjectIdForTab}|${normalizeWorktreePathForCompare(selectedWorktreePath)}|${activeTabIdForRehydrate}|${activeTabRelPath ?? ''}|${activeTabCommitRev ?? ''}|${activeTabBaselineSource ?? ''}|${activeTabBaselineSessionId ?? ''}|${activeDiffTarget?.key ?? ''}|${activeDiffTarget?.downgradedToVcs ? '1' : '0'}`
       : ''
   const rehydrateAttemptKey = `${rehydrateTargetKey}|${rehydrateNonce}`
 
@@ -938,8 +1002,10 @@ export function useWorkbenchSync({
         return
       }
       if (!selectedProject) return
-      void transport
-        .resolveWorkspaceLink(selectedProject.id, rawPath)
+      void (selectedWorktreePath
+        ? transport.resolveWorkspaceLink(selectedProject.id, rawPath, selectedWorktreePath)
+        : transport.resolveWorkspaceLink(selectedProject.id, rawPath)
+      )
         .then((resolved) => {
           if (!resolved?.relPath) {
             if (
@@ -965,7 +1031,7 @@ export function useWorkbenchSync({
           })
         })
     },
-    [selectedProject, safeOpenExternalFilePreview, safeOpenFilePreview]
+    [selectedProject, selectedWorktreePath, safeOpenExternalFilePreview, safeOpenFilePreview]
   )
 
   const handleActivityMarkdownClick = useCallback(
@@ -1025,7 +1091,8 @@ export function useWorkbenchSync({
         },
         selectedProject
           ? {
-              openExternalFile: (rawHref) => safeOpenExternalFilePreview(selectedProject.id, rawHref)
+              openExternalFile: (rawHref) => safeOpenExternalFilePreview(selectedProject.id, rawHref),
+              ...(selectedWorktreePath ? { worktreePath: selectedWorktreePath } : {})
             }
           : undefined
       ).catch((err) => {
@@ -1036,7 +1103,7 @@ export function useWorkbenchSync({
         })
       })
     },
-    [selectedProject, safeOpenFilePreview, safeOpenExternalFilePreview]
+    [selectedProject, selectedWorktreePath, safeOpenFilePreview, safeOpenExternalFilePreview]
   )
 
   return {

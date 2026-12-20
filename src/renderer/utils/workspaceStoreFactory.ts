@@ -3,20 +3,29 @@ import type { EngineId, ReasoningSummaryLevel, UnifiedMode } from '@shared/event
 import type { TransportMode } from '@shared/gateway'
 import type { IPatchbayTransport } from '@shared/transport'
 import type {
+  CreateWorktreeInput,
   EnvironmentProbeResult,
   InterruptedSessionRecoveryItem,
   PatchbaySettings,
   PinnedSkillBinding,
   Project,
   ProjectGroup,
+  PruneWorktreesResult,
   RelocateProjectOptions,
   RelocateProjectResult,
+  RemoveWorktreeInput,
+  RemoveWorktreeResult,
   Session,
   SessionBatchAction,
-  SessionGroup
+  SessionGroup,
+  SessionWorktreeBindingInput,
+  WorktreeInfo
 } from '@shared/types'
 import { pruneSelectedSessionIds } from './leftSidebarHelpers'
 import { shouldShowOnboarding } from './onboardingHelpers'
+import type { WorktreeDialogRequest } from './worktreeHelpers'
+
+export type { WorktreeDialogRequest }
 
 export type SettingsTabId =
   | 'general'
@@ -40,6 +49,11 @@ export interface WorkspaceState {
   projects: Project[]
   sessionGroups: SessionGroup[]
   sessions: Session[]
+  worktreesByProject: Record<string, WorktreeInfo[]>
+  worktreeLoadingByProject: Record<string, boolean>
+  worktreeErrorByProject: Record<string, string | null>
+  worktreeManagerProjectId: string | null
+  worktreeDialogRequest: WorktreeDialogRequest | null
   interruptedSessions: InterruptedSessionRecoveryItem[]
   dismissedInterruptedIds: string[]
   selectedProjectId: string | null
@@ -74,6 +88,21 @@ export interface WorkspaceState {
   setOnboardingOpen(open: boolean): void
   setUsageReportOpen(open: boolean): void
   setCliHistoryImportOpen(open: boolean): void
+  openWorktreeManager(projectId: string): void
+  closeWorktreeManager(): void
+  openWorktreeDialog(request: WorktreeDialogRequest): void
+  closeWorktreeDialog(): void
+
+  refreshProjectWorktrees(
+    projectId: string,
+    options?: { includeStatus?: boolean }
+  ): Promise<WorktreeInfo[]>
+  createProjectWorktree(projectId: string, input?: CreateWorktreeInput): Promise<WorktreeInfo>
+  removeProjectWorktree(
+    projectId: string,
+    input: RemoveWorktreeInput
+  ): Promise<RemoveWorktreeResult>
+  pruneProjectWorktrees(projectId: string): Promise<PruneWorktreesResult>
 
   selectProject(projectId: string | null): void
   selectSession(sessionId: string | null): Promise<void>
@@ -126,6 +155,7 @@ export interface WorkspaceState {
     engine?: EngineId
     model?: string | null
     mode?: UnifiedMode
+    worktree?: SessionWorktreeBindingInput | null
   }): Promise<Session>
   switchEmptySessionEngine(sessionId: string, targetEngine: EngineId): Promise<Session>
   updateSession(
@@ -191,10 +221,21 @@ export interface WorkspaceStoreDeps {
     | 'batchSessions'
     | 'deleteSession'
   > &
-    Partial<Pick<IPatchbayTransport, 'switchEmptySessionEngine' | 'relocateProject'>>
+    Partial<
+      Pick<
+        IPatchbayTransport,
+        | 'switchEmptySessionEngine'
+        | 'relocateProject'
+        | 'listWorktrees'
+        | 'createWorktree'
+        | 'removeWorktree'
+        | 'pruneWorktrees'
+      >
+    >
   getTransportMode: () => TransportMode
   onProjectRelocated?: (projectId: string, projectSessionIds: string[]) => void
   onProjectRelocatedRefreshed?: (projectId: string) => void
+  onWorktreeRemoved?: (projectId: string, removedWorktreePath: string) => void
 }
 
 export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
@@ -207,12 +248,18 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
   let settingsSeq = 0
   const inFlightRelocateProjects = new Set<string>()
   const recentLocalRelocateByProject = new Map<string, { nextRootPath: string; ts: number }>()
+  const worktreeFetchSeqByProject = new Map<string, number>()
 
   return create<WorkspaceState>((set, get) => ({
     projectGroups: [],
     projects: [],
     sessionGroups: [],
     sessions: [],
+    worktreesByProject: {},
+    worktreeLoadingByProject: {},
+    worktreeErrorByProject: {},
+    worktreeManagerProjectId: null,
+    worktreeDialogRequest: null,
     interruptedSessions: [],
     dismissedInterruptedIds: [],
     selectedProjectId: null,
@@ -238,11 +285,17 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
       workspaceSyncSeq++
       inFlightRelocateProjects.clear()
       recentLocalRelocateByProject.clear()
+      worktreeFetchSeqByProject.clear()
       set({
         projectGroups: [],
         projects: [],
         sessionGroups: [],
         sessions: [],
+        worktreesByProject: {},
+        worktreeLoadingByProject: {},
+        worktreeErrorByProject: {},
+        worktreeManagerProjectId: null,
+        worktreeDialogRequest: null,
         interruptedSessions: [],
         dismissedInterruptedIds: [],
         selectedProjectId: null,
@@ -438,6 +491,103 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
 
     setCliHistoryImportOpen(open) {
       set({ cliHistoryImportOpen: open })
+    },
+
+    openWorktreeManager(projectId) {
+      set({ worktreeManagerProjectId: projectId })
+    },
+
+    closeWorktreeManager() {
+      set({ worktreeManagerProjectId: null })
+    },
+
+    openWorktreeDialog(request) {
+      set({ worktreeDialogRequest: request })
+    },
+
+    closeWorktreeDialog() {
+      set({ worktreeDialogRequest: null })
+    },
+
+    async refreshProjectWorktrees(projectId, options) {
+      const request = generation
+      const project = get().projects.find((p) => p.id === projectId)
+      if (!project || project.vcsType !== 'git' || typeof deps.transport.listWorktrees !== 'function') {
+        set((state) => ({
+          worktreesByProject: { ...state.worktreesByProject, [projectId]: [] },
+          worktreeLoadingByProject: { ...state.worktreeLoadingByProject, [projectId]: false },
+          worktreeErrorByProject: { ...state.worktreeErrorByProject, [projectId]: null }
+        }))
+        return []
+      }
+      const seq = (worktreeFetchSeqByProject.get(projectId) ?? 0) + 1
+      worktreeFetchSeqByProject.set(projectId, seq)
+      set((state) => ({
+        worktreeLoadingByProject: { ...state.worktreeLoadingByProject, [projectId]: true },
+        worktreeErrorByProject: { ...state.worktreeErrorByProject, [projectId]: null }
+      }))
+      try {
+        const list = await deps.transport.listWorktrees(projectId, options)
+        if (request !== generation || worktreeFetchSeqByProject.get(projectId) !== seq) {
+          return list
+        }
+        set((state) => ({
+          worktreesByProject: { ...state.worktreesByProject, [projectId]: list },
+          worktreeLoadingByProject: { ...state.worktreeLoadingByProject, [projectId]: false },
+          worktreeErrorByProject: { ...state.worktreeErrorByProject, [projectId]: null }
+        }))
+        return list
+      } catch (err) {
+        if (request !== generation || worktreeFetchSeqByProject.get(projectId) !== seq) {
+          throw err
+        }
+        const message = err instanceof Error ? err.message : String(err)
+        set((state) => ({
+          worktreeLoadingByProject: { ...state.worktreeLoadingByProject, [projectId]: false },
+          worktreeErrorByProject: { ...state.worktreeErrorByProject, [projectId]: message }
+        }))
+        throw err
+      }
+    },
+
+    async createProjectWorktree(projectId, input) {
+      if (typeof deps.transport.createWorktree !== 'function') {
+        throw new Error('当前传输层不支持创建 Git Worktree')
+      }
+      const created = await deps.transport.createWorktree(projectId, input)
+      await get()
+        .refreshProjectWorktrees(projectId, { includeStatus: true })
+        .catch(() => undefined)
+      return created
+    },
+
+    async removeProjectWorktree(projectId, input) {
+      if (typeof deps.transport.removeWorktree !== 'function') {
+        throw new Error('当前传输层不支持清理 Git Worktree')
+      }
+      const result = await deps.transport.removeWorktree(projectId, input)
+      deps.onWorktreeRemoved?.(projectId, input.worktreePath)
+      await Promise.all([
+        get().refreshWorkspace(),
+        get()
+          .refreshProjectWorktrees(projectId, { includeStatus: true })
+          .catch(() => undefined)
+      ])
+      return result
+    },
+
+    async pruneProjectWorktrees(projectId) {
+      if (typeof deps.transport.pruneWorktrees !== 'function') {
+        throw new Error('当前传输层不支持清理失效 Worktree 记录')
+      }
+      const result = await deps.transport.pruneWorktrees(projectId)
+      for (const prunedPath of result.prunedPaths) {
+        deps.onWorktreeRemoved?.(projectId, prunedPath)
+      }
+      await get()
+        .refreshProjectWorktrees(projectId, { includeStatus: true })
+        .catch(() => undefined)
+      return result
     },
 
     selectProject(projectId) {
@@ -645,12 +795,26 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
 
     async deleteProject(id) {
       await deps.transport.deleteProject(id)
+      worktreeFetchSeqByProject.delete(id)
       set((state) => {
         const removedSessionIds = new Set(
           state.sessions.filter((s) => s.projectId === id).map((s) => s.id)
         )
+        const nextWorktrees = { ...state.worktreesByProject }
+        const nextWtLoading = { ...state.worktreeLoadingByProject }
+        const nextWtError = { ...state.worktreeErrorByProject }
+        delete nextWorktrees[id]
+        delete nextWtLoading[id]
+        delete nextWtError[id]
         return {
-          selectedSessionIds: state.selectedSessionIds.filter((sid) => !removedSessionIds.has(sid))
+          selectedSessionIds: state.selectedSessionIds.filter((sid) => !removedSessionIds.has(sid)),
+          worktreesByProject: nextWorktrees,
+          worktreeLoadingByProject: nextWtLoading,
+          worktreeErrorByProject: nextWtError,
+          worktreeManagerProjectId:
+            state.worktreeManagerProjectId === id ? null : state.worktreeManagerProjectId,
+          worktreeDialogRequest:
+            state.worktreeDialogRequest?.projectId === id ? null : state.worktreeDialogRequest
         }
       })
       await get().refreshWorkspace()
@@ -717,6 +881,11 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
       const startSelectSeq = selectSessionSeq
       const session = await deps.transport.createSession(input)
       await get().refreshWorkspace()
+      if (input.worktree?.mode === 'create' || session.worktreePath) {
+        void get()
+          .refreshProjectWorktrees(session.projectId, { includeStatus: false })
+          .catch(() => undefined)
+      }
       if (
         request === generation &&
         seq === sessionCreateSeq &&

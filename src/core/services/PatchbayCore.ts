@@ -43,10 +43,10 @@ import type {
   CliHistoryScanInput,
   CliHistoryScanResult,
   ComposerCatalogResult,
-  CreateGlobalPluginInput,
+  CreateGlobalPluginInput, CreateWorktreeInput,
   DiffBaselineSource,
   DiffMutationResult,
-  DoctorDiagnosticsReport,
+  DiagnosticZipExportOptions, DiagnosticZipExportResult, DoctorDiagnosticsReport,
   EngineQuotaQueryOptions,
   EngineQuotaSnapshot,
   EngineSwitchPreview,
@@ -72,11 +72,9 @@ import type {
   OpenInExternalIdeResult,
   PatchbaySettings,
   PinnedSkillBinding,
-  Project,
-  ProjectGroup,
-  RelocateProjectOptions,
-  RelocateProjectResult,
-  RemoveApprovalRuleInput,
+  Project, ProjectGroup, PruneWorktreesResult, RebuildSearchIndexResult,
+  RelocateProjectOptions, RelocateProjectResult,
+  RemoveApprovalRuleInput, RemoveWorktreeInput, RemoveWorktreeResult,
   RestoreBackupResult,
   RestoreBackupSource,
   Session,
@@ -84,7 +82,7 @@ import type {
   SessionGroup,
   SessionLineage,
   SessionMessageSearchQuery,
-  SessionMessageSearchResult,
+  SessionMessageSearchResult, SessionSearchIndexStatus,
   SessionRuntimeInfo,
   SessionRuntimeState,
   SessionSubagentsSnapshot,
@@ -109,8 +107,7 @@ import type {
   VcsCommit,
   VcsDiscardResult,
   VcsFileDiff,
-  VcsFileStatus,
-  VcsKind
+  VcsFileStatus, VcsKind, WorktreeInfo
 } from '@shared/types'
 import { EventRingBuffer } from '../adapters/EventRingBuffer'
 import { AgyAcpAdapter } from '../adapters/agy/AgyAcpAdapter'
@@ -130,6 +127,7 @@ import {
 } from '../db/Database'
 import { PatchbayRepository } from '../db/repositories'
 import { BaselineManager } from '../diff/BaselineManager'
+import { collectDatabaseTableCounts, DiagnosticBundleService } from '../diagnostics/DiagnosticBundleService'
 import { DiffService } from '../diff/DiffService'
 import { TurnBaselineTracker } from '../diff/TurnBaselineTracker'
 import { formatSessionMarkdown } from '../export/MarkdownExportService'
@@ -146,6 +144,7 @@ import { DiagnosticLogger, formatDiagnosticError } from '../utils/DiagnosticLogg
 import { PluginService } from '../plugins/PluginService'
 import { TerminalManager } from '../terminal/TerminalManager'
 import { TtlCleanupService } from '../ttl/TtlCleanupService'
+import { createWorktreeRootResolver, GitWorktreeService, type WorktreeRootResolver } from '../vcs/GitWorktreeService'
 import { VcsService } from '../vcs/VcsService'
 import { AgyQuotaService, cloneRateLimitInfo } from './AgyQuotaService'
 import { mergeEngineQuotaRateLimit } from './engineQuotaMerge'
@@ -165,11 +164,13 @@ import {
 import {
   type CreateProjectInput,
   type CreateSessionInput,
+  type CreateSessionReturn,
   SessionLifecycleService,
   type UpdateProjectPatch,
   type UpdateSessionPatch
 } from './SessionLifecycleService'
 import { SessionMessageStore } from './SessionMessageStore'
+import { SessionFtsIndexService } from '../search/SessionFtsIndexService'
 import { SessionSearchService } from './SessionSearchService'
 import { SubagentInspectorService } from './SubagentInspectorService'
 import {
@@ -190,6 +191,7 @@ export interface PatchbayCoreOptions {
   inMemoryDb?: boolean
   adapters?: Partial<Record<EngineId, IAgentAdapter>>
   terminals?: TerminalManager
+  worktreeService?: GitWorktreeService
   probeService?: ProbeService
   modelDiscoveryService?: ModelDiscoveryService
   agyQuotaService?: AgyQuotaService
@@ -269,6 +271,7 @@ export class PatchbayCore {
   public readonly files: FileTreeService
   public readonly composerCatalog: ComposerCatalogService
   public readonly vcs: VcsService
+  public readonly worktrees: GitWorktreeService
   public readonly baselines: BaselineManager
   public readonly diff: DiffService
   public readonly terminals: TerminalManager
@@ -289,11 +292,13 @@ export class PatchbayCore {
   public readonly hostMcp: PatchbayHostMcpServer
   public readonly subagentInspector: SubagentInspectorService
   public readonly lanTlsCert: LanTlsCertService
-  public readonly diagnostics: DiagnosticLogger
+  public readonly diagnostics: DiagnosticLogger; public readonly diagnosticBundle: DiagnosticBundleService
   private readonly ownsDiagnostics: boolean
   private backupPatrolTimer: NodeJS.Timeout | null = null
 
   private readonly adapters: Record<EngineId, IAgentAdapter>
+  private readonly fileLock: WorkspaceFileLock
+  private readonly worktreeRoots: WorktreeRootResolver
   private readonly approvalPolicy: ApprovalPolicyService
   private readonly turnExecution: TurnExecutionService
   private readonly sessionDiffCoordinator: SessionDiffCoordinator
@@ -402,16 +407,21 @@ export class PatchbayCore {
     this.composerCatalog = new ComposerCatalogService()
     this.tunnelProbe = options?.tunnelProbeService ?? new TunnelProbeService(); this.tailscaleServe = options?.tailscaleServeService ?? new TailscaleServeService()
     this.files = new FileTreeService(this.paths)
-    const sharedFileLock = new WorkspaceFileLock()
-    this.vcs = new VcsService(this.paths, this.settings, undefined, undefined, sharedFileLock)
+    this.fileLock = new WorkspaceFileLock()
+    this.vcs = new VcsService(this.paths, this.settings, undefined, undefined, this.fileLock)
+    this.worktrees = options?.worktreeService ?? new GitWorktreeService()
+    this.worktreeRoots = createWorktreeRootResolver(this.worktrees)
     this.baselines = new BaselineManager(this.paths, this.repo)
     this.turnBaselines = new TurnBaselineTracker(this.vcs, this.baselines, this.paths.dataRoot)
-    this.diff = new DiffService(this.baselines, this.vcs, { fileLock: sharedFileLock })
+    this.diff = new DiffService(this.baselines, this.vcs, { fileLock: this.fileLock })
     this.terminals = options?.terminals ?? new TerminalManager()
     this.autoCompact = new AutoCompactService(this.paths)
     this.ttl = new TtlCleanupService(this.paths, this.repo)
     this.messageStore = new SessionMessageStore(this.paths)
-    this.sessionSearch = new SessionSearchService(this.paths, this.repo)
+    this.sessionSearch = new SessionSearchService(this.paths, this.repo, { ftsIndex: options?.inMemoryDb ? null : new SessionFtsIndexService(this.paths, this.repo, { isBusy: () => !this.dbClosed && Boolean(this.turnExecution) && this.getActiveTaskSummary().totalActiveCount > 0, diagnostics: this.diagnostics, now: this.nowFn }) })
+    this.messageStore.setOnMessagesWritten((id) => this.sessionSearch.markSessionDirty(id))
+    if (this.database.appliedStagedRestore) this.sessionSearch.resetPersistentIndexForReconcile(true)
+    this.diagnosticBundle = new DiagnosticBundleService({ paths: this.paths, getSettings: () => this.settings.get(), runDoctorDiagnostics: () => this.runDoctorDiagnostics(), getRuntimeDiagnostics: () => this.getRuntimeDiagnostics(), getDatabaseTableCounts: () => collectDatabaseTableCounts(this.database.db), getSearchIndexStatus: () => this.sessionSearch.getIndexStatus(), getCacheStats: () => this.getCacheStats(), appVersion: this.appVersion, now: this.nowFn })
     this.subagentInspector =
       options?.subagentInspectorService ?? new SubagentInspectorService({ now: options?.now })
     this.events = new EventRingBuffer(500)
@@ -421,7 +431,8 @@ export class PatchbayCore {
       handoffs: this.handoffs,
       messageStore: this.messageStore,
       diff: this.diff,
-      vcs: this.vcs
+      vcs: this.vcs,
+      resolveSessionWorkRoot: this.worktreeRoots.resolveSessionWorkRoot
     })
     this.plugins = new PluginService(this.repo)
     this.analytics = new UsageAnalyticsService(this.database.db)
@@ -466,6 +477,7 @@ export class PatchbayCore {
           if (!project) return this.settings.get().defaultMode ?? 'approve-edits'
           return resolveProjectSessionDefaults(project, this.settings.get()).mode
         },
+        listWorktrees: (projectId, opts) => this.listWorktrees(projectId, opts),
         createSession: (input) => this.createSession(input),
         updateSession: (id, patch) => this.updateSession(id, patch),
         startPromptAsync: (input, opts) => this.startPromptAsync(input, opts),
@@ -519,7 +531,8 @@ export class PatchbayCore {
       clearSessionSnoozeIfActive: (sessionId, emitEvent) =>
         this.sessionLifecycle.clearSessionSnoozeIfActive(sessionId, emitEvent),
       hasActiveTurn: (sessionId) => this.turnExecution.hasActiveTurn(sessionId),
-      getTurnSecurityContext: (sessionId) => this.turnExecution.getTurnSecurityContext(sessionId)
+      getTurnSecurityContext: (sessionId) => this.turnExecution.getTurnSecurityContext(sessionId),
+      resolveSessionWorkRootSync: this.worktreeRoots.resolveSessionWorkRootSync
     })
 
     this.sessionDiffCoordinator = new SessionDiffCoordinator({
@@ -531,7 +544,9 @@ export class PatchbayCore {
       closingBaselines: this.closingBaselines,
       isDbClosed: () => this.dbClosed,
       isDisposing: () => Boolean(this.disposePromise),
-      requireProject: (projectId) => this.sessionLifecycle.requireProject(projectId)
+      requireProject: (projectId) => this.sessionLifecycle.requireProject(projectId),
+      resolveSessionWorkRoot: this.worktreeRoots.resolveSessionWorkRoot,
+      resolveValidatedProjectWorkRoot: this.worktreeRoots.resolveProjectWorkRoot
     })
 
     registerCoreAsyncHooks(this, { search: (i) => (this.assertNotClosing(), this.sessionSearch.searchAsync(i)), listDiffs: (s) => this.sessionDiffCoordinator.listSessionDiffsAsync(s), getMessages: (s) => (this.assertNotClosing(), this.messageStore.readMessagesAsync(s)), getWorkspace: () => (this.assertNotClosing(), this.sessionLifecycle.getWorkspaceAsync()) })
@@ -540,7 +555,8 @@ export class PatchbayCore {
       repo: this.repo,
       messageStore: this.messageStore,
       diff: this.diff,
-      hasActiveTurn: (sessionId) => this.turnExecution.hasActiveTurn(sessionId)
+      hasActiveTurn: (sessionId) => this.turnExecution.hasActiveTurn(sessionId),
+      resolveSessionWorkRoot: this.worktreeRoots.resolveSessionWorkRoot
     })
 
     this.turnExecution = new TurnExecutionService({
@@ -565,6 +581,7 @@ export class PatchbayCore {
       isDeletingSession: (sessionId) => this.sessionLifecycle.isDeletingSession(sessionId),
       isDeletingProject: (projectId) => this.sessionLifecycle.isDeletingProject(projectId),
       isSwitchingEngine: (sessionId) => this.sessionLifecycle.isSwitchingEngine(sessionId),
+      isWorktreeRemoving: (worktreePath) => this.sessionLifecycle.isWorktreeRemoving(worktreePath),
       getClosingBaseline: (sessionId) => this.sessionDiffCoordinator.getClosingBaseline(sessionId),
       finalizeTurnBaselines: (sessionId, opts) => this.finalizeTurnBaselines(sessionId, opts),
       emitSessionEvent: (sessionId, event) => this.emitSessionEvent(sessionId, event),
@@ -594,7 +611,8 @@ export class PatchbayCore {
         if (session) {
           this.recordEngineQuota(session.engine, rateLimit, sessionId)
         }
-      }
+      },
+      resolveSessionWorkRoot: this.worktreeRoots.resolveSessionWorkRoot
     })
 
     this.sessionLifecycle = new SessionLifecycleService({
@@ -602,6 +620,8 @@ export class PatchbayCore {
       repo: this.repo,
       settings: this.settings,
       vcs: this.vcs,
+      worktrees: this.worktrees,
+      fileLock: this.fileLock,
       terminals: this.terminals,
       events: this.events,
       hostMcp: this.hostMcp,
@@ -631,6 +651,8 @@ export class PatchbayCore {
         this.rateLimitBySession.clear()
       },
       sendPrompt: (input, opts) => this.sendPrompt(input, opts),
+      resolveSessionWorkRoot: this.worktreeRoots.resolveSessionWorkRoot,
+      resolveValidatedProjectWorkRoot: this.worktreeRoots.resolveProjectWorkRoot,
       diagnostics: this.diagnostics
     })
 
@@ -811,9 +833,14 @@ export class PatchbayCore {
       checkDatabase: () =>
         this.dbClosed
           ? { ok: false, details: ['数据库连接已关闭'] }
-          : runQuickCheckOnDatabase(this.database.db)
+          : runQuickCheckOnDatabase(this.database.db),
+      checkSearchIndex: () => ({ status: this.sessionSearch.getIndexStatus(), health: this.sessionSearch.checkIndexHealth() })
     })
   }
+
+  getSearchIndexStatus(): SessionSearchIndexStatus { this.assertNotClosing(); return this.sessionSearch.getIndexStatus() }
+  rebuildSearchIndex(): Promise<RebuildSearchIndexResult> { this.assertNotClosing(); return this.sessionSearch.rebuildIndexAsync() }
+  exportDiagnosticsZip(destPath: string, options?: DiagnosticZipExportOptions): Promise<DiagnosticZipExportResult> { this.assertNotClosing(); return this.diagnosticBundle.exportBundleAsync(destPath, options) }
 
   async listEngineModels(
     engine: EngineId,
@@ -831,17 +858,10 @@ export class PatchbayCore {
     return existing ?? []
   }
 
-  async getComposerCatalog(input: {
-    engine: EngineId
-    projectId?: string | null
-    refresh?: boolean
-  }): Promise<ComposerCatalogResult> {
+  async getComposerCatalog(input: { engine: EngineId; projectId?: string | null; worktreePath?: string | null; refresh?: boolean }): Promise<ComposerCatalogResult> {
     const project = input.projectId ? this.repo.getProject(input.projectId) : null
-    return this.composerCatalog.getCatalogAsync({
-      engine: input.engine,
-      projectRoot: project?.rootPath ?? null,
-      refresh: input.refresh
-    })
+    const projectRoot = project ? await this.worktreeRoots.resolveProjectWorkRoot(project, input.worktreePath) : null
+    return this.composerCatalog.getCatalogAsync({ engine: input.engine, projectRoot, refresh: input.refresh })
   }
 
   getSettings(): PatchbaySettings {
@@ -911,6 +931,11 @@ export class PatchbayCore {
     this.repo.reorderProjects(items)
   }
 
+  listWorktrees(projectId: string, options?: { includeStatus?: boolean }): Promise<WorktreeInfo[]> { return this.sessionLifecycle.listWorktrees(projectId, options) }
+  createWorktree(projectId: string, input?: CreateWorktreeInput): Promise<WorktreeInfo> { return this.sessionLifecycle.createWorktree(projectId, input) }
+  removeWorktree(projectId: string, input: RemoveWorktreeInput): Promise<RemoveWorktreeResult> { return this.sessionLifecycle.removeWorktree(projectId, input) }
+  pruneWorktrees(projectId: string): Promise<PruneWorktreesResult> { return this.sessionLifecycle.pruneWorktrees(projectId) }
+
   // ---------------- Sessions & Single-Layer Session Groups ----------------
 
   createSessionGroup(input: { projectId: string; name: string }): SessionGroup {
@@ -932,7 +957,7 @@ export class PatchbayCore {
     this.repo.reorderSessionGroups(projectId, orderedIds)
   }
 
-  createSession(input: CreateSessionInput): Session {
+  createSession<T extends CreateSessionInput>(input: T): CreateSessionReturn<T> {
     return this.sessionLifecycle.createSession(input)
   }
 
@@ -1136,35 +1161,30 @@ export class PatchbayCore {
     if (!project) throw new Error(`Project not found: ${session.projectId}`)
     const messages = this.messageStore.readMessages(sessionId)
     const usageSummary = this.repo.getSessionUsageSummary(sessionId)
-    return formatSessionMarkdown({ project, session, messages, usageSummary, options })
+    const effectiveRootPath = this.worktreeRoots.resolveSessionWorkRootSync(session, project)
+    return formatSessionMarkdown({ project, session, messages, usageSummary, options, effectiveRootPath })
   }
 
   // ---------------- Files & Link Interception ----------------
 
-  async listDirectory(projectId: string, relDir = ''): Promise<FileTreeEntry[]> {
-    return this.files.listDirectory(this.sessionLifecycle.requireProject(projectId).rootPath, relDir)
+  private resolveProjectRootById(projectId: string, worktreePath?: string | null): Promise<string> {
+    return this.worktreeRoots.resolveProjectWorkRoot(this.sessionLifecycle.requireProject(projectId), worktreePath)
   }
 
-  async readProjectFile(projectId: string, relPath: string): Promise<FileContentResult> {
-    return this.files.readFile(this.sessionLifecycle.requireProject(projectId).rootPath, relPath)
+  async listDirectory(projectId: string, relDir = '', worktreePath?: string | null): Promise<FileTreeEntry[]> {
+    return this.files.listDirectory(await this.resolveProjectRootById(projectId, worktreePath), relDir)
   }
 
-  async searchProjectFiles(
-    projectId: string,
-    query: string,
-    limit = 40,
-    options?: { includeDirectories?: boolean }
-  ): Promise<FileSearchMatch[]> {
-    return this.files.searchFiles(
-      this.sessionLifecycle.requireProject(projectId).rootPath,
-      query,
-      limit,
-      options
-    )
+  async readProjectFile(projectId: string, relPath: string, worktreePath?: string | null): Promise<FileContentResult> {
+    return this.files.readFile(await this.resolveProjectRootById(projectId, worktreePath), relPath)
   }
 
-  async resolveWorkspaceLink(projectId: string, rawHref: string) {
-    return this.files.resolveLink(this.sessionLifecycle.requireProject(projectId).rootPath, rawHref, this.settings.get().previousRootPathsByProject?.[projectId])
+  async searchProjectFiles(projectId: string, query: string, limit = 40, options?: { includeDirectories?: boolean; worktreePath?: string | null }): Promise<FileSearchMatch[]> {
+    return this.files.searchFiles(await this.resolveProjectRootById(projectId, options?.worktreePath), query, limit, options)
+  }
+
+  async resolveWorkspaceLink(projectId: string, rawHref: string, worktreePath?: string | null) {
+    return this.files.resolveLink(await this.resolveProjectRootById(projectId, worktreePath), rawHref, this.settings.get().previousRootPathsByProject?.[projectId])
   }
 
   async readExternalFile(rawHref: string): Promise<ExternalFileContentResult> {
@@ -1184,16 +1204,12 @@ export class PatchbayCore {
     return this.sessionDiffCoordinator.listSessionDiffs(sessionId)
   }
 
-  async getFileDiff(
-    projectId: string,
-    relPath: string,
-    opts: { sessionId?: string | null; source: DiffBaselineSource; maxFullBytes?: number }
-  ): Promise<FileDiffView> {
+  async getFileDiff(projectId: string, relPath: string, opts: { sessionId?: string | null; source: DiffBaselineSource; maxFullBytes?: number; worktreePath?: string | null }): Promise<FileDiffView> {
     return this.sessionDiffCoordinator.getFileDiff(projectId, relPath, opts)
   }
 
-  captureBaseline(sessionId: string, relPath: string): void {
-    this.sessionDiffCoordinator.captureBaseline(sessionId, relPath)
+  captureBaseline(sessionId: string, relPath: string): void | Promise<void> {
+    return this.sessionDiffCoordinator.captureBaseline(sessionId, relPath)
   }
 
   async acceptDiffHunk(
@@ -1269,44 +1285,14 @@ export class PatchbayCore {
     return this.sessionDiffCoordinator.getVcsKind(projectId)
   }
 
-  async getVcsStatus(projectId: string): Promise<VcsFileStatus[]> {
-    return this.sessionDiffCoordinator.getVcsStatus(projectId)
-  }
-
-  async getVcsBranch(projectId: string): Promise<string | null> {
-    return this.sessionDiffCoordinator.getVcsBranch(projectId)
-  }
-
-  async getVcsLog(
-    projectId: string,
-    opts: { limit: number; filePath?: string; offset?: number }
-  ): Promise<VcsCommit[]> {
-    return this.sessionDiffCoordinator.getVcsLog(projectId, opts)
-  }
-
-  async getVcsCommitDiff(projectId: string, rev: string): Promise<VcsFileDiff[]> {
-    return this.sessionDiffCoordinator.getVcsCommitDiff(projectId, rev)
-  }
-
-  async getVcsBlame(projectId: string, relPath: string): Promise<VcsBlameLine[]> {
-    return this.sessionDiffCoordinator.getVcsBlame(projectId, relPath)
-  }
-
-  async vcsRevertFiles(
-    projectId: string,
-    relPaths: string[],
-    sessionId?: string | null
-  ): Promise<VcsDiscardResult[]> {
-    return this.sessionDiffCoordinator.vcsRevertFiles(projectId, relPaths, sessionId)
-  }
-
-  vcsRestoreTrash(projectId: string, relPath: string, trashPath: string): void | Promise<void> {
-    return this.sessionDiffCoordinator.vcsRestoreTrash(projectId, relPath, trashPath)
-  }
-
-  async vcsCommit(projectId: string, relPaths: string[], message: string): Promise<string> {
-    return this.sessionDiffCoordinator.vcsCommit(projectId, relPaths, message)
-  }
+  async getVcsStatus(projectId: string, worktreePath?: string | null): Promise<VcsFileStatus[]> { return this.sessionDiffCoordinator.getVcsStatus(projectId, worktreePath) }
+  async getVcsBranch(projectId: string, worktreePath?: string | null): Promise<string | null> { return this.sessionDiffCoordinator.getVcsBranch(projectId, worktreePath) }
+  async getVcsLog(projectId: string, opts: { limit: number; filePath?: string; offset?: number; worktreePath?: string | null }): Promise<VcsCommit[]> { return this.sessionDiffCoordinator.getVcsLog(projectId, opts) }
+  async getVcsCommitDiff(projectId: string, rev: string, worktreePath?: string | null): Promise<VcsFileDiff[]> { return this.sessionDiffCoordinator.getVcsCommitDiff(projectId, rev, worktreePath) }
+  async getVcsBlame(projectId: string, relPath: string, worktreePath?: string | null): Promise<VcsBlameLine[]> { return this.sessionDiffCoordinator.getVcsBlame(projectId, relPath, worktreePath) }
+  async vcsRevertFiles(projectId: string, relPaths: string[], sessionId?: string | null, worktreePath?: string | null): Promise<VcsDiscardResult[]> { return this.sessionDiffCoordinator.vcsRevertFiles(projectId, relPaths, sessionId, worktreePath) }
+  vcsRestoreTrash(projectId: string, relPath: string, trashPath: string, worktreePath?: string | null): void | Promise<void> { return this.sessionDiffCoordinator.vcsRestoreTrash(projectId, relPath, trashPath, worktreePath) }
+  async vcsCommit(projectId: string, relPaths: string[], message: string, worktreePath?: string | null): Promise<string> { return this.sessionDiffCoordinator.vcsCommit(projectId, relPaths, message, worktreePath) }
 
   // ---------------- Persistent Terminals (Project-Scoped) ----------------
 
@@ -1314,10 +1300,13 @@ export class PatchbayCore {
     return this.terminals.listByProject(projectId)
   }
 
-  createTerminal(projectId: string, title?: string): TerminalTabInfo {
+  createTerminal<W extends string | null | undefined = undefined>(projectId: string, title?: string, worktreePath?: W): W extends string ? Promise<TerminalTabInfo> : TerminalTabInfo {
     const project = this.sessionLifecycle.requireProject(projectId)
     const shellPreset = this.settings.get().workbench?.terminalShell ?? 'auto'
-    return this.terminals.create(projectId, project.rootPath, title, shellPreset)
+    const res = typeof worktreePath === 'string' && worktreePath.trim()
+      ? this.worktreeRoots.resolveProjectWorkRoot(project, worktreePath).then((root) => this.terminals.create(projectId, root, title, shellPreset))
+      : this.terminals.create(projectId, project.rootPath, title, shellPreset)
+    return res as W extends string ? Promise<TerminalTabInfo> : TerminalTabInfo
   }
 
   writeTerminal(terminalId: string, data: string): void {
@@ -1567,8 +1556,8 @@ export class PatchbayCore {
   }
 
   async openInExternalIde(input: OpenInExternalIdeInput): Promise<OpenInExternalIdeResult> {
-    const project = this.sessionLifecycle.requireProject(input.projectId)
-    return this.externalIde.open(project.rootPath, input)
+    const root = await this.resolveProjectRootById(input.projectId, input.worktreePath)
+    return this.externalIde.open(root, input)
   }
 
   async testExternalIde(config?: Partial<ExternalIdeConfig>): Promise<OpenInExternalIdeResult> {
@@ -1782,6 +1771,7 @@ export class PatchbayCore {
 
   private closeDatabase(): void {
     if (this.dbClosed) return
+    try { this.sessionSearch.dispose() } catch { /* ignore search index teardown errors */ }
     try {
       this.database.close()
       this.dbClosed = true

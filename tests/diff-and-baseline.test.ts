@@ -280,9 +280,9 @@ describe('P1.4 Full-File Inline Diff, Baseline Isolation, CRLF & Undo Stack', ()
     fs.writeFileSync(bigFile, bigBytes)
 
     // Simulate legacy sessions where baselines were captured without any subsequent edits
-    core.captureBaseline(sess.id, 'small.ts')
-    core.captureBaseline(sess.id, 'big.bin')
-    core.captureBaseline(sess.id, 'never-created.ts')
+    await core.captureBaseline(sess.id, 'small.ts')
+    await core.captureBaseline(sess.id, 'big.bin')
+    await core.captureBaseline(sess.id, 'never-created.ts')
 
     const emptyDiffs = await core.listSessionDiffs(sess.id)
     expect(emptyDiffs).toEqual([])

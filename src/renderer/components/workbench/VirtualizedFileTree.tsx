@@ -49,6 +49,7 @@ export interface VirtualizedFileTreeProps {
   projectId: string
   projectName: string
   projectRootPath: string
+  worktreePath?: string | null
   treeByDir: Record<string, FileTreeEntry[]>
   expandedDirs: Record<string, boolean>
   loadingDirs: Record<string, boolean>
@@ -84,6 +85,7 @@ export const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
   projectId,
   projectName,
   projectRootPath,
+  worktreePath,
   treeByDir,
   expandedDirs,
   loadingDirs,
@@ -214,8 +216,10 @@ export const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
     let cancelled = false
     setDeepSearching(true)
     const timer = window.setTimeout(() => {
-      void transport
-        .searchProjectFiles(projectId, trimmed, DEEP_SEARCH_LIMIT)
+      void (worktreePath
+        ? transport.searchProjectFiles(projectId, trimmed, DEEP_SEARCH_LIMIT, { worktreePath })
+        : transport.searchProjectFiles(projectId, trimmed, DEEP_SEARCH_LIMIT)
+      )
         .then((matches) => {
           if (!cancelled) {
             setDeepMatches(matches)
@@ -236,7 +240,7 @@ export const VirtualizedFileTree: React.FC<VirtualizedFileTreeProps> = ({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [projectId, searchQuery, effectiveChangedOnly])
+  }, [projectId, worktreePath, searchQuery, effectiveChangedOnly])
 
   const extraDeepMatches = useMemo(() => {
     if (!searchQuery.trim() || effectiveChangedOnly) return []

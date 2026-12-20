@@ -7,11 +7,15 @@ import type {
   DoctorCliCheckItem,
   DoctorDatabaseCheckResult,
   DoctorDiagnosticsReport,
+  DoctorSearchIndexCheckResult,
   DoctorSettingsCheckResult,
   DoctorStorageCheckResult,
-  EnvironmentProbeResult
+  EnvironmentProbeResult,
+  SessionSearchIndexStatus
 } from '@shared/types'
+import { redactDiagnosticText } from '../diagnostics/DiagnosticRedactor'
 import { stripUtf8Bom } from '../files/FileTreeService'
+import type { FtsHealthCheckResult } from '../search/SessionFtsIndexService'
 import { runBoundedCommand } from '../utils/runBoundedCommand'
 
 const MAX_PROBE_STDOUT_BYTES = 2 * 1024 * 1024
@@ -35,45 +39,25 @@ export interface DoctorStatfsLike {
   bsize: number
 }
 
+export interface DoctorSearchIndexProbeInput {
+  health: FtsHealthCheckResult
+  status: SessionSearchIndexStatus
+}
+
 export interface DoctorDiagnosticsOptions {
   settingsPath: string
   dataRoot: string
   svnPath?: string | null
   appVersion?: string
   checkDatabase?: () => { ok: boolean; details: string[] }
+  checkSearchIndex?: () => DoctorSearchIndexProbeInput | Promise<DoctorSearchIndexProbeInput>
   statfsFn?: (targetPath: string) => DoctorStatfsLike
 }
 
 const LOW_DISK_WARN_BYTES = 512 * 1024 * 1024 // 512 MB
 
-const DOCTOR_REDACT_PATTERNS: ReadonlyArray<[RegExp, string]> = [
-  [/pb_dev_[\w-]+/gi, '[redacted-token]'],
-  [/\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{12,}/g, '[redacted-key]'],
-  [/\bAIza[0-9A-Za-z_-]{20,}/g, '[redacted-key]'],
-  [/\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{12,}/g, '[redacted-token]'],
-  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[redacted-jwt]'],
-  [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [redacted]'],
-  [/(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[redacted]@'],
-  [
-    /(["']?(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|pairing[_-]?token|session[_-]?token|client[_-]?secret|secret|password|passwd|cookie|token)["']?\s*[:=]\s*)(["'])(?:\\.|(?!\2)[^\\\r\n])*\2/gi,
-    '$1$2[redacted]$2'
-  ],
-  [
-    /\b(api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|pairing[_-]?token|session[_-]?token|client[_-]?secret|secret|password|passwd|cookie)\s*[:=]\s*[^\s,;'"`}\]]+/gi,
-    '$1=[redacted]'
-  ],
-  [/([A-Za-z]:\\Users\\)[^\\/\r\n"'<>|:]+(?=\\)/gi, '$1<user>'],
-  [/([A-Za-z]:\\Users\\)[^\\/\s]+/gi, '$1<user>'],
-  [/(\/(?:Users|home)\/)[^/\r\n"'<>|:]+(?=\/)/g, '$1<user>'],
-  [/(\/(?:Users|home)\/)[^/\s]+/g, '$1<user>']
-]
-
 export function sanitizeDoctorText(raw: string): string {
-  let out = raw.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
-  for (const [pattern, replacement] of DOCTOR_REDACT_PATTERNS) {
-    out = out.replace(pattern, replacement)
-  }
-  return out
+  return redactDiagnosticText(raw, { preserveNewlines: true })
 }
 
 function sanitizeProbeStderr(stderr: string, fallback: string): string {
@@ -571,7 +555,87 @@ export class ProbeService {
 
     const storage = checkPrivateStorageHealth(options.dataRoot, options.statfsFn)
 
-    const overallStatus = maxSeverity([
+    let searchIndex: DoctorSearchIndexCheckResult | undefined
+    if (options.checkSearchIndex) {
+      try {
+        const probeRes = await options.checkSearchIndex()
+        const { health, status } = probeRes
+        const safeDetails = health.details.map((line) => sanitizeDoctorText(line)).slice(0, 12)
+        const rawDegraded = status.degradedReason ?? health.degradedReason
+        const safeDegraded = rawDegraded ? sanitizeDoctorText(rawDegraded) : null
+        const safeSqliteVersion =
+          status.sqliteVersion ?? health.sqliteVersion
+            ? sanitizeDoctorText((status.sqliteVersion ?? health.sqliteVersion)!)
+            : null
+
+        let severity: DoctorCheckSeverity = 'ok'
+        let ok = true
+        let summary: string
+        if (status.state === 'disabled') {
+          severity = 'ok'
+          ok = true
+          summary = 'FTS5 全文索引未启用（当前使用内存搜索）'
+        } else if (
+          status.state === 'degraded-memory' ||
+          !health.ok ||
+          !health.quickCheckOk ||
+          !health.ftsIntegrityOk
+        ) {
+          severity = 'warn'
+          ok = false
+          summary = safeDegraded
+            ? `FTS5 全文索引已降级为内存搜索：${safeDegraded}`
+            : 'FTS5 全文索引完整性异常，已自动降级为内存搜索（建议点击重建全文索引）'
+        } else if (status.state === 'indexing' || status.rebuilding) {
+          severity = 'ok'
+          ok = true
+          summary = `FTS5 全文索引构建中（已索引 ${status.indexedSessions}/${status.totalSessions} 会话，${status.indexedMessages} 条消息）`
+        } else {
+          severity = 'ok'
+          ok = true
+          summary = `FTS5 全文索引正常（已索引 ${status.indexedSessions}/${status.totalSessions} 会话，${status.indexedMessages} 条消息，占用 ${formatDoctorBytes(status.dbSizeBytes)}）`
+        }
+
+        searchIndex = {
+          severity,
+          ok,
+          state: status.state,
+          sqliteVersion: safeSqliteVersion,
+          fts5Available: status.fts5Available || health.fts5Available,
+          quickCheckOk: health.quickCheckOk,
+          ftsIntegrityOk: health.ftsIntegrityOk,
+          indexedSessions: status.indexedSessions,
+          indexedMessages: status.indexedMessages,
+          totalSessions: status.totalSessions,
+          dbSizeBytes: status.dbSizeBytes,
+          corruptRecoveryCount: Math.max(status.corruptRecoveryCount, health.corruptRecoveryCount),
+          degradedReason: safeDegraded,
+          details: safeDetails,
+          summary
+        }
+      } catch (err) {
+        const msg = sanitizeDoctorText(err instanceof Error ? err.message : String(err))
+        searchIndex = {
+          severity: 'warn',
+          ok: false,
+          state: 'degraded-memory',
+          sqliteVersion: null,
+          fts5Available: false,
+          quickCheckOk: false,
+          ftsIntegrityOk: false,
+          indexedSessions: 0,
+          indexedMessages: 0,
+          totalSessions: 0,
+          dbSizeBytes: 0,
+          corruptRecoveryCount: 0,
+          degradedReason: msg,
+          details: [msg],
+          summary: `FTS5 全文索引自检异常（已降级）：${msg}`
+        }
+      }
+    }
+
+    const severities: DoctorCheckSeverity[] = [
       cli.agy.severity,
       cli.codex.severity,
       cli.git.severity,
@@ -579,7 +643,11 @@ export class ProbeService {
       settings.severity,
       database.severity,
       storage.severity
-    ])
+    ]
+    if (searchIndex) {
+      severities.push(searchIndex.severity)
+    }
+    const overallStatus = maxSeverity(severities)
 
     const appVersion = options.appVersion ? sanitizeDoctorText(options.appVersion) : '0.1.0'
     const platform = `${process.platform}-${process.arch}`
@@ -610,6 +678,17 @@ export class ProbeService {
       `- PrivateDataDir: ${storage.writable ? 'WRITABLE' : 'UNWRITABLE'} | ${storage.summary}`
     ]
 
+    if (searchIndex) {
+      summaryLines.push(
+        '',
+        '[SearchIndex]',
+        `- FTS5: ${searchIndex.severity.toUpperCase()} (state=${searchIndex.state}, sqlite=${searchIndex.sqliteVersion ?? 'n/a'}, fts5=${searchIndex.fts5Available ? 'yes' : 'no'}, quickCheck=${searchIndex.quickCheckOk ? 'ok' : 'fail'}, ftsIntegrity=${searchIndex.ftsIntegrityOk ? 'ok' : 'fail'}) | ${searchIndex.summary}`
+      )
+      if (searchIndex.degradedReason) {
+        summaryLines.push(`  * DegradedReason: ${searchIndex.degradedReason}`)
+      }
+    }
+
     const redactedSummaryText = sanitizeDoctorText(summaryLines.join('\n'))
 
     return {
@@ -622,6 +701,7 @@ export class ProbeService {
       settings,
       database,
       storage,
+      ...(searchIndex ? { searchIndex } : {}),
       redactedSummaryText
     }
   }

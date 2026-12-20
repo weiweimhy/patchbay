@@ -453,6 +453,99 @@
   outline-offset: 1px;
 }
 
+.composer-attachment-chip.is-annotated {
+  border-color: var(--accent-ring);
+}
+
+.composer-attachment-annotated-badge {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  z-index: 1;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--surface-elevated);
+  color: var(--tone-info-text);
+  border: 1px solid var(--tone-info-border);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 14px;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+
+.composer-attachment-chip.is-thumb-only:hover .composer-attachment-annotated-badge,
+.composer-attachment-chip.is-thumb-only:focus-within .composer-attachment-annotated-badge {
+  opacity: 0;
+}
+
+.composer-attachment-annotate-btn {
+  position: absolute;
+  left: -6px;
+  bottom: -6px;
+  z-index: 2;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-elevated);
+  color: var(--text-1);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+}
+
+.composer-attachment-restore-btn {
+  position: absolute;
+  left: -6px;
+  top: -6px;
+  z-index: 2;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-elevated);
+  color: var(--text-1);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+}
+
+.composer-attachment-chip:hover .composer-attachment-annotate-btn,
+.composer-attachment-chip:focus-within .composer-attachment-annotate-btn,
+.composer-attachment-chip:hover .composer-attachment-restore-btn,
+.composer-attachment-chip:focus-within .composer-attachment-restore-btn {
+  opacity: 1;
+}
+
+.composer-attachment-annotate-btn:hover:not(:disabled) {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+  transform: scale(1.06);
+}
+
+.composer-attachment-restore-btn:hover:not(:disabled) {
+  background: var(--amber);
+  color: #0b0c0f;
+  border-color: var(--amber);
+  transform: scale(1.06);
+}
+
 .composer-attachment-fallback-icon {
   color: var(--text-2);
   margin-left: 4px;

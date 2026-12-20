@@ -7,16 +7,16 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：立项至 G 的 116 项自动阶段已归档；`v0.1.0`（Windows x64）已于 `2026-12-20` 完成隔离实机验收并正式开源发布。
-- **最新交接与治理基线**：[Windows RC 验收](handoff/V0.1-RC.md) · [handoff/G.FINAL-architecture-governance-closure.md](handoff/G.FINAL-architecture-governance-closure.md) · [reviews/governance-closure-report.md](reviews/governance-closure-report.md) · [reviews/release-readiness-report.md](reviews/release-readiness-report.md) · [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) · [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md)。
-- **下一步直接执行**：按 [人工清单](roadmap/02-人工实机核验清单.md) 择机补齐移动端 PWA / Android 真机联调（Beta），或在 [04-远期扩展Backlog.md](roadmap/04-远期扩展Backlog.md) 中规划 `v0.2.0` / `P10`。
+- **当前阶段**：`v0.1.0`（Windows x64）已于 `2026-12-20` 正式开源发布；立项至 G、`P10`（Git Worktree 托管，封板 `375fc93`）与 `P11`（SQLite FTS5 全文索引与脱敏诊断 ZIP，封板 `a352f92`）共 127 项自动阶段已归档，`v0.2.0` / `P12`（**待发截图应用内 Canvas 轻标注弹窗**）全部 4 项自动阶段（`P12.PLAN` + `P12.1`–`P12.3`）及后续安全加固均已合入 `main`。
+- **最新交接与治理基线**：[P12.3 收口交接](handoff/P12.3-canvas-annotation-closure.md) · [P12.2 标注弹窗与接线交接](handoff/P12.2-annotator-modal-and-composer-wiring.md) · [P12.1 标注引擎交接](handoff/P12.1-canvas-annotation-engine.md) · [17-P12 施工图](specs/17-P12-待发截图Canvas轻标注施工图.md) · [P11.4 收口交接](handoff/P11.4-fts5-and-diagnostic-zip-closure.md) · [16-P11 施工图](specs/16-P11-FTS5全文索引与脱敏诊断ZIP施工图.md) · [P10.5 收口交接](handoff/P10.5-git-worktree-closure.md) · [Windows RC 验收](handoff/V0.1-RC.md) · [handoff/G.FINAL-architecture-governance-closure.md](handoff/G.FINAL-architecture-governance-closure.md) · [reviews/governance-closure-report.md](reviews/governance-closure-report.md) · [reviews/release-readiness-report.md](reviews/release-readiness-report.md) · [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) · [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md)。
+- **下一步直接执行**：当前自动推进队列已全部完成，按 [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) 完成 `M-P10.1` / `M-P11.1` / `M-P12.1` 桌面抽检（及择机补齐移动端真机），准备下一版本 `v0.2.0` 发布。
 
 ## 细分专题索引（`docs/roadmap/`）
 
 | 细分文档 | 职责与内容 |
 |---|---|
-| [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) | 立项（`Pre.1`–`Pre.4`）、`P0`–`P9`、`R` 与 `G` 共 116 项已闭环阶段明细及全部 `docs/handoff/` 交接链接 |
-| [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) | 人工 GUI / 移动端真机 / 打包终审核验台账（已核验 16 项桌面端含 `M-RC.1`，待核验 3 项移动端 PWA、1 项 Android 真机；独立于自动队列） |
+| [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) | 立项（`Pre.1`–`Pre.4`）、`P0`–`P11`、`R` 与 `G` 共 127 项已闭环阶段明细及全部 `docs/handoff/` 交接链接 |
+| [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) | 人工 GUI / 移动端真机 / 打包终审核验台账（已核验 16 项桌面端含 `M-RC.1`，待核验 3 项 P10/P11/P12 桌面抽检、3 项移动端 PWA、1 项 Android 真机；独立于自动队列） |
 | [03-核心痛点与任务对照.md](roadmap/03-核心痛点与任务对照.md) | 立项 15 项核心痛点与各里程碑/施工图模块落点对照矩阵 |
 | [04-远期扩展Backlog.md](roadmap/04-远期扩展Backlog.md) | `v0.2.0` / `P10` 候选方向（Worktree 托管、多目录项目、FTS5 等，不进入当前自动队列） |
 
@@ -39,12 +39,23 @@
 | **P9** | 审阅批注闭环、跨会话检索与效率守护 | 6 / 6 | 已手测闭环（`M-P9.1`） | [13-P9审阅批注闭环与效率升级施工图](specs/13-P9-审阅批注闭环与工作台效率升级施工图.md) |
 | **R** | 发布前全量代码审查与质量收敛循环 *(上限 4 轮)* | 24 / 24 | 已手测闭环（`M-R.FINAL`） | [11-发布前全量代码审查与收敛施工图](specs/11-发布前全量代码审查与收敛施工图.md) |
 | **G** | 全仓架构治理、性能优化与上帝文件拆分 *(速赢 + Batch 1–4 + IO/索引)* | 19 / 19 | 桌面端已手测闭环（`M-G.1` 桌面、`M-G.2`；Mobile PWA 并入 `M-P4.3b`） | [14-G架构治理与性能重构施工图](specs/14-G-架构治理与性能重构施工图.md) · [治理终验报告](reviews/governance-closure-report.md) |
+| **P10** | `v0.2.0` Git Worktree 托管与「Fork 会话到新 Worktree」 | 6 / 6 | 待手测 `M-P10.1` | [15-P10-GitWorktree托管施工图](specs/15-P10-GitWorktree托管施工图.md) · [归档](roadmap/01-已完成阶段归档.md) |
+| **P11** | `v0.2.0` SQLite FTS5 持久化全文索引与脱敏诊断 ZIP 导出 | 5 / 5 | 待手测 `M-P11.1` | [16-P11-FTS5全文索引与脱敏诊断ZIP施工图](specs/16-P11-FTS5全文索引与脱敏诊断ZIP施工图.md) · [归档](roadmap/01-已完成阶段归档.md) |
+| **P12** | `v0.2.0` 待发截图应用内 Canvas 轻标注弹窗 | 4 / 4 | 待手测 `M-P12.1` | [17-P12-待发截图Canvas轻标注施工图](specs/17-P12-待发截图Canvas轻标注施工图.md) |
 
 ---
 
 ## 二、活跃可执行阶段队列（`roadmap-runner` 兼容格式）
 
-> 已闭环的立项、`P0`–`P9`、`R` 与 `G`（共 116 项 `- [x]`）均已完整归档至 [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md)。当前无活跃待推进自动阶段；后续规划新里程碑（如 `P10`）时，按 `roadmap-runner` 兼容格式在此追加。
+> 已闭环的立项、`P0`–`P11`、`R` 与 `G`（共 127 项 `- [x]`）均已完整归档至 [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md)。
+> **审批闸门**：`P12.1`–`P12.3` 须待监控台/用户拍板 `G-P12-01 ~ G-P12-03` 后按签认选项启动自动推进（零后端/零 DB/零新依赖、严守 `ChatPane.tsx <= 1,650` 与 `PromptComposer.tsx <= 1,000`）。
+
+### P12：`v0.2.0` 待发截图应用内 Canvas 轻标注弹窗（4 / 4）
+
+- [x] **P12.PLAN** [PLAN] [CHECKPOINT] 基于真实源码与 `ChatPane.tsx` / `PromptComposer.tsx` 行数门禁基线完成纯前端零依赖 Canvas 2D 矢量标注架构、高 DPI 坐标映射与防 OOM 方案、3 个垂直切片及 3 项待拍板决策（`G-P12-01 ~ G-P12-03`）候选施工图 | Spec: [17-P12-待发截图Canvas轻标注施工图.md](specs/17-P12-待发截图Canvas轻标注施工图.md)
+- [x] **P12.1** 纯前端零依赖 Canvas 2D 矢量标注引擎、高 DPI 双向坐标映射、防 OOM 尺寸/像素校验（`8192×8192`）、不可变 Undo/Redo 命令栈、确定性马赛克渲染器与 1:1 原图导出核心（纯逻辑 + 算法单测） | Spec: [17-P12-待发截图Canvas轻标注施工图.md](specs/17-P12-待发截图Canvas轻标注施工图.md) | 验收: `npm run typecheck && npm run test:run -- tests/p12-annotation-engine.test.ts` | 交接: [P12.1-canvas-annotation-engine.md](handoff/P12.1-canvas-annotation-engine.md)
+- [x] **P12.2** [CHECKPOINT] 独立懒加载 `ImageAnnotatorModal` 弹窗、工具栏与 IME 安全文字浮层、分层键盘隔离（`Ctrl+Z`/`Ctrl+Y`/`Esc`/`Enter` 不穿透）、ObjectURL 释放及 `useSessionComposer` 无损原地替换/一键「还原原图」接线（严守 `ChatPane.tsx <= 1,650`、`PromptComposer.tsx <= 1,000` 与零后端改动） | Spec: [17-P12-待发截图Canvas轻标注施工图.md](specs/17-P12-待发截图Canvas轻标注施工图.md) | 验收: `npm run typecheck && npm run test:run -- tests/p12-annotator-ui-and-composer.test.ts tests/p12-annotation-engine.test.ts tests/g3-chat-pane-hooks.test.ts tests/g3-prompt-composer-split.test.ts tests/chat-attachments-paste-and-lists.test.ts && npm run build` | 交接: [P12.2-annotator-modal-and-composer-wiring.md](handoff/P12.2-annotator-modal-and-composer-wiring.md)
+- [x] **P12.3** [CHECKPOINT] 边界硬化回归（高 DPI/OOM/远端 `10 MB` vs 本地 `20 MB`/ObjectURL 零泄漏/键盘隔离/零后端与行数静检）、登记 `M-P12.1`、更新 `AGENTS.md` 路由表与 P12 全量回归收口 | Spec: [17-P12-待发截图Canvas轻标注施工图.md](specs/17-P12-待发截图Canvas轻标注施工图.md) | 验收: `npm run typecheck && npm run lint && npm run test:run && npm run build` | 交接: [P12.3-canvas-annotation-closure.md](handoff/P12.3-canvas-annotation-closure.md)
 
 ---
 

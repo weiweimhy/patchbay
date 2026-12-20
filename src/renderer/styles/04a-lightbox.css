@@ -23,12 +23,20 @@
   flex-shrink: 0;
 }
 
-.composer-lightbox-copy-btn {
+.composer-lightbox-copy-btn,
+.composer-lightbox-annotate-btn,
+.composer-lightbox-restore-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   font-size: 11.5px;
   padding: 3px 8px;
+}
+
+.composer-lightbox-annotated-badge {
+  background: var(--tone-info-bg);
+  color: var(--tone-info-text);
+  border-color: var(--tone-info-border);
 }
 
 .composer-lightbox-remove-btn {

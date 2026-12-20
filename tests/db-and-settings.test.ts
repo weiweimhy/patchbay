@@ -2,7 +2,7 @@ import Database from 'better-sqlite3'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SettingsStore } from '@core/config/SettingsStore'
 import { PatchbayDatabase } from '@core/db/Database'
 import { PatchbayRepository } from '@core/db/repositories'
@@ -389,5 +389,89 @@ describe('P0.3 Storage, SQLite 7-Table Schema & Settings', () => {
     } finally {
       db.close()
     }
+  })
+
+  it('retries transient Windows EPERM on settings.json rename, fails closed on persistent lock without copyFileSync, and keeps EXDEV fallback safe', () => {
+    const dataRoot = makeTempDir('patchbay-settings-eperm-')
+    const paths = createPatchbayPaths(dataRoot)
+    const store = new SettingsStore(paths)
+    store.init()
+
+    const origRenameSync = fs.renameSync.bind(fs)
+    let transientCalls = 0
+    const retrySpy = vi.spyOn(fs, 'renameSync').mockImplementation((src, dst) => {
+      if (String(dst) === paths.settingsPath) {
+        transientCalls += 1
+        if (process.platform === 'win32' && transientCalls <= 2) {
+          throw Object.assign(new Error('EPERM: transient lock'), { code: 'EPERM' })
+        }
+      }
+      return origRenameSync(src, dst)
+    })
+    try {
+      store.replaceAll({ svnPath: 'C:\\Tools\\svn-retry.exe' })
+      expect(new SettingsStore(paths).get().svnPath).toBe('C:\\Tools\\svn-retry.exe')
+      if (process.platform === 'win32') {
+        expect(transientCalls).toBe(3)
+      }
+    } finally {
+      retrySpy.mockRestore()
+    }
+
+    // Persistent Windows lock (EPERM/EBUSY/EACCES) MUST fail closed: throw, do NOT call copyFileSync,
+    // preserve prior settings on disk and in cache, and clean up tmp files.
+    for (const lockCode of ['EPERM', 'EBUSY', 'EACCES'] as const) {
+      let lockAttempts = 0
+      const lockSpy = vi.spyOn(fs, 'renameSync').mockImplementation((src, dst) => {
+        if (String(dst) === paths.settingsPath) {
+          lockAttempts += 1
+          throw Object.assign(new Error(`${lockCode}: persistent rename lock`), {
+            code: lockCode
+          })
+        }
+        return origRenameSync(src, dst)
+      })
+      const copySpy = vi.spyOn(fs, 'copyFileSync')
+      try {
+        expect(() => store.replaceAll({ svnPath: `C:\\Tools\\svn-${lockCode}.exe` })).toThrow(
+          new RegExp(lockCode)
+        )
+        expect(copySpy).not.toHaveBeenCalled()
+        if (process.platform === 'win32') {
+          expect(lockAttempts).toBe(5)
+        }
+        // Prior valid settings remain completely intact on disk and in store cache
+        expect(store.get().svnPath).toBe('C:\\Tools\\svn-retry.exe')
+        expect(new SettingsStore(paths).get().svnPath).toBe('C:\\Tools\\svn-retry.exe')
+        const leftoverTmps = fs.readdirSync(dataRoot).filter((name) => name.endsWith('.tmp'))
+        expect(leftoverTmps).toEqual([])
+      } finally {
+        copySpy.mockRestore()
+        lockSpy.mockRestore()
+      }
+    }
+
+    // Genuine EXDEV (cross-device link) creates .bak and succeeds cleanly without leaving tmp files
+    const exdevSpy = vi.spyOn(fs, 'renameSync').mockImplementation((src, dst) => {
+      if (String(dst) === paths.settingsPath) {
+        throw Object.assign(new Error('EXDEV: cross-device link not permitted'), {
+          code: 'EXDEV'
+        })
+      }
+      return origRenameSync(src, dst)
+    })
+    try {
+      store.replaceAll({ svnPath: 'C:\\Tools\\svn-exdev.exe' })
+      expect(new SettingsStore(paths).get().svnPath).toBe('C:\\Tools\\svn-exdev.exe')
+      expect(fs.existsSync(`${paths.settingsPath}.bak`)).toBe(true)
+      const leftoverTmps = fs.readdirSync(dataRoot).filter((name) => name.endsWith('.tmp'))
+      expect(leftoverTmps).toEqual([])
+    } finally {
+      exdevSpy.mockRestore()
+    }
+
+    // If settings.json ever gets corrupted, get() recovers from .bak before falling back to defaults
+    fs.writeFileSync(paths.settingsPath, '{corrupt-json', 'utf8')
+    expect(new SettingsStore(paths).get().svnPath).toBe('C:\\Tools\\svn-retry.exe')
   })
 })

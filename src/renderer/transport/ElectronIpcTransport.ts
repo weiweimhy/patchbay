@@ -56,6 +56,10 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     invoke<ReturnType<IPatchbayTransport['probeEnvironment']>>('probeEnvironment', options)
   runDoctorDiagnostics = () =>
     invoke<ReturnType<IPatchbayTransport['runDoctorDiagnostics']>>('runDoctorDiagnostics')
+  exportDiagnosticsZip = (
+    options?: Parameters<IPatchbayTransport['exportDiagnosticsZip']>[0]
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['exportDiagnosticsZip']>>('exportDiagnosticsZip', options)
   listEngineModels = (
     engine: Parameters<IPatchbayTransport['listEngineModels']>[0],
     options?: Parameters<IPatchbayTransport['listEngineModels']>[1]
@@ -103,6 +107,21 @@ export class ElectronIpcTransport implements IPatchbayTransport {
   reorderProjects = (items: Parameters<IPatchbayTransport['reorderProjects']>[0]) =>
     invoke<void>('reorderProjects', items)
 
+  listWorktrees = (
+    projectId: string,
+    options?: Parameters<IPatchbayTransport['listWorktrees']>[1]
+  ) => invoke<ReturnType<IPatchbayTransport['listWorktrees']>>('listWorktrees', projectId, options)
+  createWorktree = (
+    projectId: string,
+    input?: Parameters<IPatchbayTransport['createWorktree']>[1]
+  ) => invoke<ReturnType<IPatchbayTransport['createWorktree']>>('createWorktree', projectId, input)
+  removeWorktree = (
+    projectId: string,
+    input: Parameters<IPatchbayTransport['removeWorktree']>[1]
+  ) => invoke<ReturnType<IPatchbayTransport['removeWorktree']>>('removeWorktree', projectId, input)
+  pruneWorktrees = (projectId: string) =>
+    invoke<ReturnType<IPatchbayTransport['pruneWorktrees']>>('pruneWorktrees', projectId)
+
   createSessionGroup = (input: Parameters<IPatchbayTransport['createSessionGroup']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['createSessionGroup']>>('createSessionGroup', input)
   updateSessionGroup = (
@@ -133,6 +152,10 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     invoke<ReturnType<IPatchbayTransport['getSessionMessages']>>('getSessionMessages', sessionId)
   searchSessionMessages = (input: Parameters<IPatchbayTransport['searchSessionMessages']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['searchSessionMessages']>>('searchSessionMessages', input)
+  getSearchIndexStatus = () =>
+    invoke<ReturnType<IPatchbayTransport['getSearchIndexStatus']>>('getSearchIndexStatus')
+  rebuildSearchIndex = () =>
+    invoke<ReturnType<IPatchbayTransport['rebuildSearchIndex']>>('rebuildSearchIndex')
   setMessageFeedback = (
     sessionId: string,
     messageId: string,
@@ -214,15 +237,25 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     listener: Parameters<IPatchbayTransport['subscribeSessionEvents']>[0]
   ) => (hasLocalIpcBridge() ? window.patchbayApi.onSessionEvent(listener) : () => {})
 
-  listDirectory = (projectId: string, relDir?: string) =>
-    invoke<ReturnType<IPatchbayTransport['listDirectory']>>('listDirectory', projectId, relDir)
-  readProjectFile = (projectId: string, relPath: string) =>
-    invoke<ReturnType<IPatchbayTransport['readProjectFile']>>('readProjectFile', projectId, relPath)
+  listDirectory = (projectId: string, relDir?: string, worktreePath?: string | null) =>
+    invoke<ReturnType<IPatchbayTransport['listDirectory']>>(
+      'listDirectory',
+      projectId,
+      relDir,
+      worktreePath
+    )
+  readProjectFile = (projectId: string, relPath: string, worktreePath?: string | null) =>
+    invoke<ReturnType<IPatchbayTransport['readProjectFile']>>(
+      'readProjectFile',
+      projectId,
+      relPath,
+      worktreePath
+    )
   searchProjectFiles = (
     projectId: string,
     query: string,
     limit?: number,
-    options?: { includeDirectories?: boolean }
+    options?: { includeDirectories?: boolean; worktreePath?: string | null }
   ) =>
     invoke<ReturnType<IPatchbayTransport['searchProjectFiles']>>(
       'searchProjectFiles',
@@ -231,11 +264,12 @@ export class ElectronIpcTransport implements IPatchbayTransport {
       limit,
       options
     )
-  resolveWorkspaceLink = (projectId: string, rawHref: string) =>
+  resolveWorkspaceLink = (projectId: string, rawHref: string, worktreePath?: string | null) =>
     invoke<ReturnType<IPatchbayTransport['resolveWorkspaceLink']>>(
       'resolveWorkspaceLink',
       projectId,
-      rawHref
+      rawHref,
+      worktreePath
     )
   openExternalUrl = (url: string) => invoke<void>('openExternalUrl', url)
   readExternalFile = (rawHref: string) =>
@@ -310,7 +344,7 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     projectId: string,
     relPath: string,
     hunkIndex: number,
-    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string; worktreePath?: string | null }
   ) =>
     invoke<ReturnType<IPatchbayTransport['revertVcsDiffHunk']>>(
       'revertVcsDiffHunk',
@@ -322,7 +356,7 @@ export class ElectronIpcTransport implements IPatchbayTransport {
   revertAllVcsDiff = (
     projectId: string,
     relPath: string,
-    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string; worktreePath?: string | null }
   ) =>
     invoke<ReturnType<IPatchbayTransport['revertAllVcsDiff']>>(
       'revertAllVcsDiff',
@@ -333,7 +367,7 @@ export class ElectronIpcTransport implements IPatchbayTransport {
   undoVcsDiffAction = (
     projectId: string,
     relPath: string,
-    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string }
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string; worktreePath?: string | null }
   ) =>
     invoke<ReturnType<IPatchbayTransport['undoVcsDiffAction']>>(
       'undoVcsDiffAction',
@@ -344,32 +378,68 @@ export class ElectronIpcTransport implements IPatchbayTransport {
 
   getVcsKind = (projectId: string) =>
     invoke<ReturnType<IPatchbayTransport['getVcsKind']>>('getVcsKind', projectId)
-  getVcsBranch = (projectId: string) =>
-    invoke<ReturnType<IPatchbayTransport['getVcsBranch']>>('getVcsBranch', projectId)
-  getVcsStatus = (projectId: string) =>
-    invoke<ReturnType<IPatchbayTransport['getVcsStatus']>>('getVcsStatus', projectId)
+  getVcsBranch = (projectId: string, worktreePath?: string | null) =>
+    invoke<ReturnType<IPatchbayTransport['getVcsBranch']>>('getVcsBranch', projectId, worktreePath)
+  getVcsStatus = (projectId: string, worktreePath?: string | null) =>
+    invoke<ReturnType<IPatchbayTransport['getVcsStatus']>>('getVcsStatus', projectId, worktreePath)
   getVcsLog = (projectId: string, opts: Parameters<IPatchbayTransport['getVcsLog']>[1]) =>
     invoke<ReturnType<IPatchbayTransport['getVcsLog']>>('getVcsLog', projectId, opts)
-  getVcsCommitDiff = (projectId: string, rev: string) =>
-    invoke<ReturnType<IPatchbayTransport['getVcsCommitDiff']>>('getVcsCommitDiff', projectId, rev)
-  getVcsBlame = (projectId: string, relPath: string) =>
-    invoke<ReturnType<IPatchbayTransport['getVcsBlame']>>('getVcsBlame', projectId, relPath)
-  vcsRevertFiles = (projectId: string, relPaths: string[], sessionId?: string | null) =>
+  getVcsCommitDiff = (projectId: string, rev: string, worktreePath?: string | null) =>
+    invoke<ReturnType<IPatchbayTransport['getVcsCommitDiff']>>(
+      'getVcsCommitDiff',
+      projectId,
+      rev,
+      worktreePath
+    )
+  getVcsBlame = (projectId: string, relPath: string, worktreePath?: string | null) =>
+    invoke<ReturnType<IPatchbayTransport['getVcsBlame']>>(
+      'getVcsBlame',
+      projectId,
+      relPath,
+      worktreePath
+    )
+  vcsRevertFiles = (
+    projectId: string,
+    relPaths: string[],
+    sessionId?: string | null,
+    worktreePath?: string | null
+  ) =>
     invoke<ReturnType<IPatchbayTransport['vcsRevertFiles']>>(
       'vcsRevertFiles',
       projectId,
       relPaths,
-      sessionId
+      sessionId,
+      worktreePath
     )
-  vcsRestoreTrash = (projectId: string, relPath: string, trashPath: string) =>
-    invoke<void>('vcsRestoreTrash', projectId, relPath, trashPath)
-  vcsCommit = (projectId: string, relPaths: string[], message: string) =>
-    invoke<ReturnType<IPatchbayTransport['vcsCommit']>>('vcsCommit', projectId, relPaths, message)
+  vcsRestoreTrash = (
+    projectId: string,
+    relPath: string,
+    trashPath: string,
+    worktreePath?: string | null
+  ) => invoke<void>('vcsRestoreTrash', projectId, relPath, trashPath, worktreePath)
+  vcsCommit = (
+    projectId: string,
+    relPaths: string[],
+    message: string,
+    worktreePath?: string | null
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['vcsCommit']>>(
+      'vcsCommit',
+      projectId,
+      relPaths,
+      message,
+      worktreePath
+    )
 
   listTerminals = (projectId: string) =>
     invoke<ReturnType<IPatchbayTransport['listTerminals']>>('listTerminals', projectId)
-  createTerminal = (projectId: string, title?: string) =>
-    invoke<ReturnType<IPatchbayTransport['createTerminal']>>('createTerminal', projectId, title)
+  createTerminal = (projectId: string, title?: string, worktreePath?: string | null) =>
+    invoke<ReturnType<IPatchbayTransport['createTerminal']>>(
+      'createTerminal',
+      projectId,
+      title,
+      worktreePath
+    )
   writeTerminal = (terminalId: string, data: string) =>
     invoke<void>('writeTerminal', terminalId, data)
   resizeTerminal = (terminalId: string, cols: number, rows: number) =>

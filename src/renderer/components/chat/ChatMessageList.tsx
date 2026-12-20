@@ -42,6 +42,9 @@ export interface ChatMessageListProps {
   onExpandQuestionDock: () => void
   onReusePrompt: (msg: ChatMessage) => void
   onForkFromMessage: (messageId: string) => void
+  onForkToWorktreeFromMessage?: (messageId: string) => void
+  forkToWorktreeDisabled?: boolean
+  forkToWorktreeDisabledReason?: string | null
   onSetFeedback: (messageId: string, feedback: ChatMessageFeedback | null) => void
   onOpenWorkspacePath: OpenWorkspacePathHandler
   onInspectSubagent: (callId: string) => void
@@ -84,6 +87,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = memo(
     onExpandQuestionDock,
     onReusePrompt,
     onForkFromMessage,
+    onForkToWorktreeFromMessage,
+    forkToWorktreeDisabled,
+    forkToWorktreeDisabledReason,
     onSetFeedback,
     onOpenWorkspacePath,
     onInspectSubagent,
@@ -133,6 +139,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = memo(
                 retryDisabled={retryDisabled}
                 isRetrying={retryingLastPrompt && canRetryThisAssistant}
                 onForkFromMessage={onForkFromMessage}
+                onForkToWorktreeFromMessage={onForkToWorktreeFromMessage}
+                forkToWorktreeDisabled={forkToWorktreeDisabled}
+                forkToWorktreeDisabledReason={forkToWorktreeDisabledReason}
                 onSetFeedback={onSetFeedback}
                 onOpenWorkspacePath={onOpenWorkspacePath}
                 onInspectSubagent={onInspectSubagent}

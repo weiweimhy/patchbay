@@ -52,6 +52,7 @@ export interface HandleMarkdownLinkOptions {
   openSessionHandoff?: (fileName: string) => void | Promise<void>
   openExternalFile?: (href: string) => void | Promise<void>
   baseFileRelPath?: string
+  worktreePath?: string | null
 }
 
 export async function handleMarkdownLink(
@@ -75,7 +76,10 @@ export async function handleMarkdownLink(
     openExternal: (url) => {
       openExternalHref(url)
     },
-    resolveWorkspaceLink: (pid, rawHref) => transport.resolveWorkspaceLink(pid, rawHref),
+    resolveWorkspaceLink: (pid, rawHref) =>
+      options?.worktreePath
+        ? transport.resolveWorkspaceLink(pid, rawHref, options.worktreePath)
+        : transport.resolveWorkspaceLink(pid, rawHref),
     openFile,
     openExternalFile: options?.openExternalFile,
     resolveSessionHandoff: options?.resolveSessionHandoff,

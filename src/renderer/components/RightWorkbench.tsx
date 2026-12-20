@@ -66,6 +66,8 @@ import {
   WorkbenchDocTabBar,
   WorkbenchPrimaryTabBar
 } from './workbench/WorkbenchTabBar'
+import { WorkbenchWorktreeBar } from './workbench/WorkbenchWorktreeBar'
+import { normalizeWorktreePathForCompare } from '../utils/worktreeHelpers'
 
 const CodeMirrorDiffView = lazy(() =>
   import('./CodeMirrorDiffView').then((m) => ({
@@ -101,7 +103,10 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     selectedProjectId,
     activeSessionId,
     settings,
-    updateSettings
+    updateSettings,
+    projectWorktrees,
+    refreshProjectWorktrees,
+    openWorktreeManager
   } = useWorkspaceStore(
     useShallow((s) => ({
       projects: s.projects,
@@ -109,7 +114,10 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       selectedProjectId: s.selectedProjectId,
       activeSessionId: s.activeSessionId,
       settings: s.settings,
-      updateSettings: s.updateSettings
+      updateSettings: s.updateSettings,
+      projectWorktrees: s.selectedProjectId ? s.worktreesByProject[s.selectedProjectId] : undefined,
+      refreshProjectWorktrees: s.refreshProjectWorktrees,
+      openWorktreeManager: s.openWorktreeManager
     }))
   )
   const { enabledPluginCount, pluginDockCollapsed, setPluginDockCollapsed } = usePluginDockStore(
@@ -152,9 +160,12 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     sessions.find((s) => s.id === activeSessionId && s.projectId === selectedProjectId)?.id ?? null
   const {
     selectedProjectState,
+    selectedWorktreePath,
     scopedSessionDiffs,
     editorLineWrap,
     diffCollapseUnchanged,
+    setSelectedWorktree,
+    handleWorktreeRemoved,
     toggleEditorLineWrap: toggleStoreEditorLineWrap,
     toggleDiffCollapseUnchanged: toggleStoreDiffCollapseUnchanged,
     refreshSessionDiffs: refreshStoreSessionDiffs,
@@ -189,11 +200,16 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   } = useWorkbenchStore(
     useShallow((s) => ({
       selectedProjectState: selectedProjectId ? s.byProject[selectedProjectId] : undefined,
+      selectedWorktreePath: selectedProjectId
+        ? s.selectedWorktreeByProject[selectedProjectId] ?? null
+        : null,
       scopedSessionDiffs: projectScopedSessionId
         ? s.sessionDiffsBySession[projectScopedSessionId]
         : undefined,
       editorLineWrap: s.editorLineWrap,
       diffCollapseUnchanged: s.diffCollapseUnchanged,
+      setSelectedWorktree: s.setSelectedWorktree,
+      handleWorktreeRemoved: s.handleWorktreeRemoved,
       toggleEditorLineWrap: s.toggleEditorLineWrap,
       toggleDiffCollapseUnchanged: s.toggleDiffCollapseUnchanged,
       refreshSessionDiffs: s.refreshSessionDiffs,
@@ -382,6 +398,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       setActiveTab,
       closeTab,
       setVcsSubTab,
+      setSelectedWorktree,
+      handleWorktreeRemoved,
       loadDirectory,
       refreshDirectoryTree,
       refreshVcs,
@@ -402,6 +420,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       setActiveTab,
       closeTab,
       setVcsSubTab,
+      setSelectedWorktree,
+      handleWorktreeRemoved,
       loadDirectory,
       refreshDirectoryTree,
       refreshVcs,
@@ -447,6 +467,9 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     projects,
     selectedProject,
     selectedProjectId,
+    selectedWorktreePath,
+    projectWorktrees,
+    scopedSession,
     projectState,
     projectScopedSessionId,
     validProjectSessionIds,
@@ -459,6 +482,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     shortcuts,
     sessionDiffs,
     projectReviewComments,
+    refreshProjectWorktrees,
     actions: syncActions
   })
 
@@ -520,12 +544,22 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     )
   }
 
+  const effectiveProjectRootPath = selectedWorktreePath || selectedProject.rootPath
+  const alignedSessionId =
+    scopedSession &&
+    normalizeWorktreePathForCompare(scopedSession.worktreePath) ===
+      normalizeWorktreePathForCompare(selectedWorktreePath)
+      ? projectScopedSessionId
+      : null
+  const worktreeIdeExtra = selectedWorktreePath ? { worktreePath: selectedWorktreePath } : {}
+
   const openFileIdeContextMenu: OpenFileMenuFn = (e, relPath, opts) => {
     e.preventDefault()
     e.stopPropagation()
     const menu = buildWorkbenchFileContextMenu({
       projectId: selectedProject.id,
-      projectRootPath: selectedProject.rootPath,
+      projectRootPath: effectiveProjectRootPath,
+      worktreePath: selectedWorktreePath,
       relPath,
       line: opts?.line ?? 1,
       isDirectory: Boolean(opts?.isDirectory),
@@ -553,7 +587,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       tabs,
       closableTabs,
       projectState,
-      projectScopedSessionId,
+      projectScopedSessionId: alignedSessionId,
       shortcuts,
       openMenu,
       openFileIdeContextMenu,
@@ -625,8 +659,9 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
         <WorkbenchHubView
           key={selectedProject.id}
           project={selectedProject}
+          worktreePath={selectedWorktreePath}
           scopedSession={scopedSession}
-          sessionDiffs={sessionDiffs}
+          sessionDiffs={alignedSessionId ? sessionDiffs : []}
           vcsKind={projectState?.vcsKind ?? selectedProject.vcsType}
           vcsBranch={projectState?.vcsBranch ?? null}
           vcsStatus={projectState?.vcsStatus ?? []}
@@ -651,8 +686,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           onOpenFilePreview={(relPath) => void safeOpenFilePreview(selectedProject.id, relPath)}
           onOpenFileDiff={(relPath) =>
             void safeOpenDiffTab(selectedProject.id, relPath, {
-              sessionId: projectScopedSessionId,
-              source: projectScopedSessionId ? 'session' : 'vcs'
+              sessionId: alignedSessionId,
+              source: alignedSessionId ? 'session' : 'vcs'
             })
           }
           onOpenDetachedPopout={handleOpenDetachedWindow}
@@ -694,14 +729,15 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           key={selectedProject.id}
           projectId={selectedProject.id}
           projectName={selectedProject.name}
-          projectRootPath={selectedProject.rootPath}
+          projectRootPath={effectiveProjectRootPath}
+          worktreePath={selectedWorktreePath}
           treeByDir={projectState?.treeByDir ?? {}}
           expandedDirs={projectState?.expandedDirs ?? {}}
           loadingDirs={projectState?.loadingDirs ?? {}}
           dirErrors={projectState?.dirErrors ?? {}}
           vcsStatus={projectState?.vcsStatus ?? []}
-          hasScopedSession={projectScopedSessionId !== null}
-          sessionDiffs={sessionDiffs}
+          hasScopedSession={alignedSessionId !== null}
+          sessionDiffs={alignedSessionId ? sessionDiffs : []}
           activeFileRelPath={activeFileRelPath}
           revealRequest={projectState?.revealRequest ?? null}
           onRevealConsumed={handleRevealConsumed}
@@ -711,7 +747,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             openMenu({
               x: e.clientX,
               y: e.clientY,
-              title: selectedProject.rootPath,
+              title: effectiveProjectRootPath,
               items: [
                 {
                   id: 'open-root-ide',
@@ -720,7 +756,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                   disabled: !caps.canOpenExternalIde,
                   onSelect: () => {
                     if (!caps.canOpenExternalIde) return
-                    void launchExternalIde({ projectId: selectedProject.id })
+                    void launchExternalIde({ projectId: selectedProject.id, ...worktreeIdeExtra })
                   }
                 }
               ]
@@ -729,7 +765,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           onOpenFileMenu={openFileIdeContextMenu}
           onOpenRootInIde={() => {
             if (!caps.canOpenExternalIde) return
-            void launchExternalIde({ projectId: selectedProject.id })
+            void launchExternalIde({ projectId: selectedProject.id, ...worktreeIdeExtra })
           }}
           canOpenExternalIde={caps.canOpenExternalIde}
           externalIdeReason={caps.externalIdeReason}
@@ -750,8 +786,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           onOpenPreview={(relPath) => safeOpenFilePreview(selectedProject.id, relPath)}
           onOpenDiff={(relPath) =>
             void safeOpenDiffTab(selectedProject.id, relPath, {
-              sessionId: projectScopedSessionId,
-              source: projectScopedSessionId ? 'session' : 'vcs'
+              sessionId: alignedSessionId,
+              source: alignedSessionId ? 'session' : 'vcs'
             })
           }
           onOpenBlame={(relPath) =>
@@ -950,8 +986,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               onRevealInTree={() => handleRevealFile(file.relPath)}
               onOpenDiff={() =>
                 void safeOpenDiffTab(selectedProject.id, file.relPath, {
-                  sessionId: projectScopedSessionId,
-                  source: projectScopedSessionId ? 'session' : 'vcs'
+                  sessionId: alignedSessionId,
+                  source: alignedSessionId ? 'session' : 'vcs'
                 })
               }
               onOpenBlame={() =>
@@ -1009,6 +1045,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           <ReadOnlyCodePreview
             key={`${selectedProject.id}:${activeTab.id}`}
             projectId={selectedProject.id}
+            worktreePath={selectedWorktreePath}
             file={file}
             tab={activeTab}
             lineWrap={editorLineWrap}
@@ -1029,7 +1066,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                 projectId: selectedProject.id,
                 relPath: file.relPath,
                 line,
-                column: 1
+                column: 1,
+                ...worktreeIdeExtra
               })
             }}
             onOpenLinkedFile={(relPath, range) =>
@@ -1046,8 +1084,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             externalIdeReason={caps.externalIdeReason}
             onOpenDiff={() =>
               void safeOpenDiffTab(selectedProject.id, file.relPath, {
-                sessionId: projectScopedSessionId,
-                source: projectScopedSessionId ? 'session' : 'vcs'
+                sessionId: alignedSessionId,
+                source: alignedSessionId ? 'session' : 'vcs'
               })
             }
             onOpenBlame={() =>
@@ -1104,7 +1142,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                   projectId: selectedProject.id,
                   relPath: activeTab.relPath!,
                   line: line ?? 1,
-                  column: 1
+                  column: 1,
+                  ...worktreeIdeExtra
                 })
               }
               onRevealInTree={() => handleRevealFile(activeTab.relPath!)}
@@ -1224,7 +1263,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                 const res = await transport.revertVcsDiffHunk(selectedProject.id, relPath, hunkIndex, {
                   expectedBaselineSha256: view.baselineSha256,
                   expectedDiskSha256: view.diskSha256,
-                  expectedHunkId: view.hunks[hunkIndex]?.id
+                  expectedHunkId: view.hunks[hunkIndex]?.id,
+                  ...worktreeIdeExtra
                 })
                 applyDiffMutationResult(res.view, 'vcs')
                 return
@@ -1249,7 +1289,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               if (source === 'vcs') {
                 const res = await transport.revertAllVcsDiff(selectedProject.id, relPath, {
                   expectedBaselineSha256: view.baselineSha256,
-                  expectedDiskSha256: view.diskSha256
+                  expectedDiskSha256: view.diskSha256,
+                  ...worktreeIdeExtra
                 })
                 applyDiffMutationResult(res.view, 'vcs')
                 return
@@ -1263,7 +1304,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                 const res = await transport.undoVcsDiffAction(selectedProject.id, relPath, {
                   expectedBaselineSha256: view.baselineSha256,
                   expectedDiskSha256: view.diskSha256,
-                  expectedUndoId: view.latestUndoId ?? undefined
+                  expectedUndoId: view.latestUndoId ?? undefined,
+                  ...worktreeIdeExtra
                 })
                 applyDiffMutationResult(res.view, 'vcs')
                 return
@@ -1287,7 +1329,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                 projectId: selectedProject.id,
                 relPath,
                 line: line ?? 1,
-                column: 1
+                column: 1,
+                ...worktreeIdeExtra
               })
             }
             onRevealInTree={() => handleRevealFile(relPath)}
@@ -1316,6 +1359,13 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
 
   return (
     <section className={`panel right-workbench ${isHubActive ? 'is-hub-active' : ''}`}>
+      <WorkbenchWorktreeBar
+        project={selectedProject}
+        worktrees={projectWorktrees}
+        selectedWorktreePath={selectedWorktreePath}
+        onSelectWorktree={(wtPath) => setSelectedWorktree(selectedProject.id, wtPath)}
+        onOpenManager={!isDetachedWindow ? () => openWorktreeManager(selectedProject.id) : undefined}
+      />
       {/* Row 1: Compact Focus Navigation (shown when drilled into a tool view; hidden on Hub overview) */}
       {!isHubActive && (
         <WorkbenchPrimaryTabBar

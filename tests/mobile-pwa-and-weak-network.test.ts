@@ -247,7 +247,7 @@ it('pairs a mobile device over HTTP, reads diff metadata then content, enforces 
   const file = 'change.txt'
   const filename = path.join(rootPath, file)
   fs.writeFileSync(filename, 'before\n')
-  core.captureBaseline(id, file)
+  await core.captureBaseline(id, file)
   fs.writeFileSync(filename, 'after\n')
   await core.gateway.start({ port: 0 })
   const { baseUrl, code } = core.createPairingCode()

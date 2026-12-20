@@ -4,6 +4,7 @@ import type Database from 'better-sqlite3'
 import type { EngineId, UnifiedMode } from '@shared/events'
 import { normalizeModelId, normalizeNullableUnifiedMode } from '@shared/sessionDefaults'
 import { mapUsageRecord, type UsageRecordRow } from '@shared/runtimeGuards'
+import { isPathInsideOrEqual, normalizeWorktreePathKey } from '../vcs/GitWorktreeService'
 import type {
   DiffBaselineRecord,
   GlobalPlugin,
@@ -23,6 +24,18 @@ function normalizeProjectPathKey(rawPath: string): string {
   if (!trimmed) return ''
   const resolved = path.resolve(trimmed).replace(/[\\/]+$/, '')
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function normalizeNullableWorktreePath(rawPath: string | null | undefined): string | null {
+  if (typeof rawPath !== 'string') return null
+  const trimmed = rawPath.trim()
+  return trimmed ? path.resolve(trimmed) : null
+}
+
+function normalizeNullableWorktreeMeta(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  return trimmed.length > 0 ? trimmed : null
 }
 
 interface ProjectGroupRow {
@@ -77,6 +90,9 @@ interface SessionRow {
   created_at: number
   parent_session_id: string | null
   handoff_path: string | null
+  worktree_path?: string | null
+  worktree_branch?: string | null
+  worktree_base_ref?: string | null
 }
 
 interface DiffBaselineRow {
@@ -164,7 +180,10 @@ function mapSession(row: SessionRow): Session {
     archivedAt: row.archived_at,
     createdAt: row.created_at,
     parentSessionId: row.parent_session_id ?? null,
-    handoffPath: row.handoff_path ?? null
+    handoffPath: row.handoff_path ?? null,
+    worktreePath: row.worktree_path ?? null,
+    worktreeBranch: row.worktree_branch ?? null,
+    worktreeBaseRef: row.worktree_base_ref ?? null
   }
 }
 
@@ -547,6 +566,112 @@ export class PatchbayRepository {
     return rows.map(mapSession)
   }
 
+  listSessionsByWorktreePath(projectId: string, worktreePath: string): Session[] {
+    const targetKey = normalizeWorktreePathKey(worktreePath)
+    if (!targetKey) return []
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM sessions
+         WHERE project_id = ? AND worktree_path IS NOT NULL
+         ORDER BY sort_order ASC, created_at DESC`
+      )
+      .all(projectId) as SessionRow[]
+    return rows
+      .filter(
+        (row) =>
+          row.worktree_path !== null &&
+          row.worktree_path !== undefined &&
+          (normalizeWorktreePathKey(row.worktree_path) === targetKey ||
+            isPathInsideOrEqual(worktreePath, row.worktree_path))
+      )
+      .map(mapSession)
+  }
+
+  listAllSessionsByWorktreePath(worktreePath: string): Session[] {
+    const targetKey = normalizeWorktreePathKey(worktreePath)
+    if (!targetKey) return []
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM sessions
+         WHERE worktree_path IS NOT NULL
+         ORDER BY sort_order ASC, created_at DESC`
+      )
+      .all() as SessionRow[]
+    return rows
+      .filter(
+        (row) =>
+          row.worktree_path !== null &&
+          row.worktree_path !== undefined &&
+          (normalizeWorktreePathKey(row.worktree_path) === targetKey ||
+            isPathInsideOrEqual(worktreePath, row.worktree_path))
+      )
+      .map(mapSession)
+  }
+
+  clearWorktreeBinding(projectId: string, worktreePath: string): number {
+    const targetKey = normalizeWorktreePathKey(worktreePath)
+    if (!targetKey) return 0
+    const tx = this.db.transaction(() => {
+      const rows = this.db
+        .prepare(
+          `SELECT id, worktree_path FROM sessions
+           WHERE project_id = ? AND worktree_path IS NOT NULL`
+        )
+        .all(projectId) as Array<{ id: string; worktree_path: string | null }>
+      const matchingIds = rows
+        .filter(
+          (row) =>
+            row.worktree_path !== null &&
+            (normalizeWorktreePathKey(row.worktree_path) === targetKey ||
+              isPathInsideOrEqual(worktreePath, row.worktree_path))
+        )
+        .map((row) => row.id)
+      if (matchingIds.length === 0) return 0
+      const updateStmt = this.stmt(
+        `UPDATE sessions
+         SET worktree_path = NULL, worktree_branch = NULL, worktree_base_ref = NULL
+         WHERE id = ?`
+      )
+      for (const id of matchingIds) {
+        updateStmt.run(id)
+      }
+      return matchingIds.length
+    })
+    return tx()
+  }
+
+  clearWorktreeBindingAcrossProjects(worktreePath: string): number {
+    const targetKey = normalizeWorktreePathKey(worktreePath)
+    if (!targetKey) return 0
+    const tx = this.db.transaction(() => {
+      const rows = this.db
+        .prepare(
+          `SELECT id, worktree_path FROM sessions
+           WHERE worktree_path IS NOT NULL`
+        )
+        .all() as Array<{ id: string; worktree_path: string | null }>
+      const matchingIds = rows
+        .filter(
+          (row) =>
+            row.worktree_path !== null &&
+            (normalizeWorktreePathKey(row.worktree_path) === targetKey ||
+              isPathInsideOrEqual(worktreePath, row.worktree_path))
+        )
+        .map((row) => row.id)
+      if (matchingIds.length === 0) return 0
+      const updateStmt = this.stmt(
+        `UPDATE sessions
+         SET worktree_path = NULL, worktree_branch = NULL, worktree_base_ref = NULL
+         WHERE id = ?`
+      )
+      for (const id of matchingIds) {
+        updateStmt.run(id)
+      }
+      return matchingIds.length
+    })
+    return tx()
+  }
+
   createSession(input: {
     id?: string
     projectId: string
@@ -557,6 +682,9 @@ export class PatchbayRepository {
     mode?: UnifiedMode
     parentSessionId?: string | null
     handoffPath?: string | null
+    worktreePath?: string | null
+    worktreeBranch?: string | null
+    worktreeBaseRef?: string | null
   }): Session {
     const id = input.id?.trim() || crypto.randomUUID()
     const now = Date.now()
@@ -584,8 +712,9 @@ export class PatchbayRepository {
             id, project_id, group_id, title, engine, external_session_id,
             model, mode, status, unread, pinned, never_expire, sort_order,
             tags_json, last_active_at, archived_at, created_at,
-            parent_session_id, handoff_path
-          ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, 'idle', 0, 0, 0, 0, '[]', ?, NULL, ?, ?, ?)`
+            parent_session_id, handoff_path,
+            worktree_path, worktree_branch, worktree_base_ref
+          ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, 'idle', 0, 0, 0, 0, '[]', ?, NULL, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           id,
@@ -598,7 +727,10 @@ export class PatchbayRepository {
           now,
           now,
           input.parentSessionId ?? null,
-          input.handoffPath ?? null
+          input.handoffPath ?? null,
+          normalizeNullableWorktreePath(input.worktreePath),
+          normalizeNullableWorktreeMeta(input.worktreeBranch),
+          normalizeNullableWorktreeMeta(input.worktreeBaseRef)
         )
     })
     tx()
@@ -623,6 +755,9 @@ export class PatchbayRepository {
         | 'tags'
         | 'lastActiveAt'
         | 'archivedAt'
+        | 'worktreePath'
+        | 'worktreeBranch'
+        | 'worktreeBaseRef'
       >
     > & { engine?: never; parentSessionId?: never; handoffPath?: never }
   ): Session {
@@ -648,12 +783,25 @@ export class PatchbayRepository {
           : existing.tags
       const nextArchivedAt =
         patch.archivedAt !== undefined ? patch.archivedAt : existing.archivedAt
+      const nextWorktreePath =
+        patch.worktreePath !== undefined
+          ? normalizeNullableWorktreePath(patch.worktreePath)
+          : (existing.worktreePath ?? null)
+      const nextWorktreeBranch =
+        patch.worktreeBranch !== undefined
+          ? normalizeNullableWorktreeMeta(patch.worktreeBranch)
+          : (existing.worktreeBranch ?? null)
+      const nextWorktreeBaseRef =
+        patch.worktreeBaseRef !== undefined
+          ? normalizeNullableWorktreeMeta(patch.worktreeBaseRef)
+          : (existing.worktreeBaseRef ?? null)
       this.db
         .prepare(
           `UPDATE sessions
            SET title = ?, group_id = ?, external_session_id = ?, model = ?, mode = ?,
                status = ?, unread = ?, pinned = ?, never_expire = ?, sort_order = ?,
-               tags_json = ?, last_active_at = ?, archived_at = ?
+               tags_json = ?, last_active_at = ?, archived_at = ?,
+               worktree_path = ?, worktree_branch = ?, worktree_base_ref = ?
            WHERE id = ?`
         )
         .run(
@@ -678,6 +826,9 @@ export class PatchbayRepository {
           JSON.stringify(nextTags),
           patch.lastActiveAt ?? existing.lastActiveAt,
           nextArchivedAt,
+          nextWorktreePath,
+          nextWorktreeBranch,
+          nextWorktreeBaseRef,
           id
         )
       if (nextArchivedAt === null && nextGroupId !== null) {

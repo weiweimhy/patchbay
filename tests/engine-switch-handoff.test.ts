@@ -227,7 +227,7 @@ describe('P2.2 Engine Lock, Idempotent Lineage Migration & Bidirectional Switch 
       sessionId: agySession.id,
       text: '先帮我梳理 app.ts 的版本逻辑并准备升级。'
     })
-    core1.captureBaseline(agySession.id, 'app.ts')
+    await core1.captureBaseline(agySession.id, 'app.ts')
     fs.writeFileSync(path.join(repoDir, 'app.ts'), 'export const version = 2\n', 'utf8')
 
     // 1. Prepare switch preview: AGY -> Codex

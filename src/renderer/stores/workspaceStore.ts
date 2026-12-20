@@ -3,12 +3,13 @@ import { getTransportMode, transport } from '../transport/ElectronIpcTransport'
 import {
   createWorkspaceStore,
   type SettingsTabId,
+  type WorktreeDialogRequest,
   type WorkspaceState,
   type WorkspaceStoreDeps
 } from '../utils/workspaceStoreFactory'
 import { useWorkbenchStore } from './workbenchStore'
 
-export type { SettingsTabId, WorkspaceState, WorkspaceStoreDeps }
+export type { SettingsTabId, WorktreeDialogRequest, WorkspaceState, WorkspaceStoreDeps }
 export { createWorkspaceStore }
 
 export const useWorkspaceStore = createWorkspaceStore({
@@ -24,5 +25,10 @@ export const useWorkspaceStore = createWorkspaceStore({
     void wb.loadDirectory(projectId, '')
     void wb.refreshVcs(projectId)
     void wb.refreshTerminals(projectId)
+  },
+  onWorktreeRemoved: (projectId, removedWorktreePath) => {
+    const wb = useWorkbenchStore.getState()
+    wb.handleWorktreeRemoved(projectId, removedWorktreePath)
+    void wb.refreshTerminals(projectId).catch(() => {})
   }
 })

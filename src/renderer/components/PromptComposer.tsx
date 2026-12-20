@@ -30,7 +30,8 @@ import {
   ComposerAttachmentBar,
   ComposerAttachmentLightbox,
   ComposerQuotesBar,
-  useComposerAttachmentLightbox
+  useComposerAttachmentLightbox,
+  type ComposerAttachmentAnnotationBridge
 } from './composer/ComposerAttachmentBar'
 import {
   ComposerCardStrips,
@@ -89,6 +90,7 @@ export interface PromptComposerProps {
   stagingCount?: number
   onStageFiles: (files: File[]) => void
   onRemoveAttachment: (id: string) => void
+  attachmentAnnotation?: ComposerAttachmentAnnotationBridge
   onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void
   quotes?: ChatQuoteItem[]
   onRemoveQuote?: (quoteId: string) => void
@@ -194,6 +196,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   stagingCount = 0,
   onStageFiles,
   onRemoveAttachment,
+  attachmentAnnotation,
   onPaste,
   quotes = [],
   onRemoveQuote,
@@ -410,7 +413,8 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     focusSignal,
     attachments,
     previewUrls,
-    onRemoveAttachment
+    onRemoveAttachment,
+    attachmentAnnotation
   })
 
   const contextMetrics = useComposerContextMetrics({
@@ -767,6 +771,9 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               onChange={onChange}
               onRemoveAttachment={onRemoveAttachment}
               onOpenLightbox={lightbox.openLightbox}
+              annotatedOrigins={lightbox.annotatedOrigins}
+              onOpenAnnotator={lightbox.canAnnotateAttachments ? lightbox.openAnnotator : undefined}
+              onRestoreOriginalAttachment={lightbox.canAnnotateAttachments ? lightbox.handleRestoreOriginalAttachment : undefined}
               onOpenFilePreview={onOpenFilePreview}
               onRemoveReferencedSession={onRemoveReferencedSession}
               onOpenReferencedSession={onOpenReferencedSession}

@@ -47,6 +47,7 @@ export const LeftSidebar: React.FC = () => {
     projects,
     sessionGroups,
     sessions,
+    worktreesByProject,
     selectedProjectId,
     activeSessionId,
     searchQuery,
@@ -63,6 +64,7 @@ export const LeftSidebar: React.FC = () => {
       projects: s.projects,
       sessionGroups: s.sessionGroups,
       sessions: s.sessions,
+      worktreesByProject: s.worktreesByProject,
       selectedProjectId: s.selectedProjectId,
       activeSessionId: s.activeSessionId,
       searchQuery: s.searchQuery,
@@ -116,6 +118,10 @@ export const LeftSidebar: React.FC = () => {
   const openRelocateProjectModal = useCallback((project: Project) => {
     setRelocateProjectId(project.id)
   }, [])
+  const openWorktreeManagerForProject = useCallback(
+    (project: Project) => actions.openWorktreeManager(project.id),
+    [actions]
+  )
 
   useEffect(() => {
     if (!workspaceError) {
@@ -359,6 +365,7 @@ export const LeftSidebar: React.FC = () => {
     projects,
     sessionGroups,
     sessions,
+    worktreesByProject,
     activeSessionId,
     settings,
     caps,
@@ -371,6 +378,8 @@ export const LeftSidebar: React.FC = () => {
     openNewSessionGroupForm,
     openProjectDefaultsSettings: actions.openProjectDefaultsSettings,
     openRelocateProjectModal,
+    openWorktreeManager: actions.openWorktreeManager,
+    openWorktreeDialog: actions.openWorktreeDialog,
     startInlineEdit,
     setSelectedSessionIds: actions.setSelectedSessionIds,
     runBatchAction: actions.runBatchAction,
@@ -479,6 +488,7 @@ export const LeftSidebar: React.FC = () => {
   )
 
   const projectNodeSharedProps = {
+    worktreesByProject,
     selectedProjectId,
     activeSessionId,
     batchMode,
@@ -498,6 +508,7 @@ export const LeftSidebar: React.FC = () => {
     handleQuickCreateSession,
     openProjectContextMenu: menus.openProjectContextMenu,
     onOpenRelocateProject: openRelocateProjectModal,
+    onOpenWorktreeManager: openWorktreeManagerForProject,
     openSessionGroupContextMenu: menus.openSessionGroupContextMenu,
     openSessionContextMenu: menus.openSessionContextMenu,
     handleNavRowKeyDown,

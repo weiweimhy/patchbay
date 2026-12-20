@@ -39,6 +39,7 @@ import {
   buildSettingsDraftFromSettings,
   canSwitchOverrideMode,
   createEmptyOverrideRow,
+  DEFAULT_MAX_MANAGED_WORKTREES,
   getDirtySettingsAreas,
   getDirtySettingsTabs,
   isSettingsDraftDirty,
@@ -49,8 +50,10 @@ import {
   validateAutoCompactMaxTokens,
   validateAutoCompactRatioPct,
   validateCacheMaxDiskGbInput,
+  validateMaxManagedWorktreesInput,
   validateTtlDaysInput,
   validateWatchdogStallSeconds,
+  validateWorktreeRootDirInput,
   type ContextOverrideRow,
   type SettingsDraftSnapshot
 } from '../../utils/settingsHelpers'
@@ -144,6 +147,8 @@ export interface SettingsDraftContextValue {
   ttlPendingCheck: ReturnType<typeof validateTtlDaysInput>
   ttlCkptCheck: ReturnType<typeof validateTtlDaysInput>
   ttlMaxDiskCheck: ReturnType<typeof validateCacheMaxDiskGbInput>
+  worktreeRootDirCheck: ReturnType<typeof validateWorktreeRootDirInput>
+  maxManagedWorktreesCheck: ReturnType<typeof validateMaxManagedWorktreesInput>
 
   // Project defaults draft (preserved across tab switches)
   effectiveProjectDefaultId: string
@@ -564,6 +569,14 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
     () => validateCacheMaxDiskGbInput(draft.ttlMaxDiskGb),
     [draft.ttlMaxDiskGb]
   )
+  const worktreeRootDirCheck = useMemo(
+    () => validateWorktreeRootDirInput(draft.worktreeRootDir),
+    [draft.worktreeRootDir]
+  )
+  const maxManagedWorktreesCheck = useMemo(
+    () => validateMaxManagedWorktreesInput(draft.maxManagedWorktreesPerProject),
+    [draft.maxManagedWorktreesPerProject]
+  )
 
   const syncSettingsFromCore = useCallback(async () => {
     const latest = await transport.getSettings()
@@ -657,6 +670,16 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
       setSettingsTab('workbench')
       return
     }
+    if (!worktreeRootDirCheck.valid) {
+      setError(worktreeRootDirCheck.error ?? 'Worktree 根目录路径无效')
+      setSettingsTab('workbench')
+      return
+    }
+    if (!maxManagedWorktreesCheck.valid) {
+      setError(maxManagedWorktreesCheck.error ?? '单项目托管 Worktree 上限无效')
+      setSettingsTab('workbench')
+      return
+    }
 
     for (const check of [ttlTmpCheck, ttlAcceptedCheck, ttlPendingCheck, ttlCkptCheck]) {
       if (!check.valid) {
@@ -714,6 +737,9 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
           terminalShell: draft.terminalShell,
           terminalFontSize: draft.terminalFontSize
         },
+        worktreeRootDir: worktreeRootDirCheck.value,
+        maxManagedWorktreesPerProject:
+          maxManagedWorktreesCheck.value ?? DEFAULT_MAX_MANAGED_WORKTREES,
         shortcuts: draft.shortcuts,
         promptTemplates: templatesToSave,
         desktop: {
@@ -808,6 +834,8 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
     ttlPendingCheck,
     ttlCkptCheck,
     ttlMaxDiskCheck,
+    worktreeRootDirCheck,
+    maxManagedWorktreesCheck,
     baselineDraft,
     currentDraft,
     updateSettings,
@@ -1055,6 +1083,8 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
       ttlPendingCheck,
       ttlCkptCheck,
       ttlMaxDiskCheck,
+      worktreeRootDirCheck,
+      maxManagedWorktreesCheck,
       effectiveProjectDefaultId,
       selectedProjectForDefaults,
       projectDefaultsDraft,
@@ -1137,6 +1167,8 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
       ttlPendingCheck,
       ttlCkptCheck,
       ttlMaxDiskCheck,
+      worktreeRootDirCheck,
+      maxManagedWorktreesCheck,
       effectiveProjectDefaultId,
       selectedProjectForDefaults,
       projectDefaultsDraft,

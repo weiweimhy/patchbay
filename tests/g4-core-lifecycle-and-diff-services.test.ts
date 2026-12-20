@@ -114,7 +114,7 @@ describe('G4.2 PatchbayCore collaborator split (SessionLifecycleService & Sessio
     expect(fs.existsSync(diffCoordFile)).toBe(true)
 
     const publicMethods = collectPublicMethodNames(coreFile, 'PatchbayCore')
-    expect(publicMethods).toHaveLength(142)
+    expect(publicMethods).toHaveLength(149)
 
     for (const required of [
       'getWorkspace',
@@ -123,6 +123,10 @@ describe('G4.2 PatchbayCore collaborator split (SessionLifecycleService & Sessio
       'relocateProject',
       'subscribeProjectRelocated',
       'deleteProject',
+      'listWorktrees',
+      'createWorktree',
+      'removeWorktree',
+      'pruneWorktrees',
       'createSession',
       'updateSession',
       'deleteSession',
@@ -154,7 +158,10 @@ describe('G4.2 PatchbayCore collaborator split (SessionLifecycleService & Sessio
       'getVcsBlame',
       'vcsRevertFiles',
       'vcsRestoreTrash',
-      'vcsCommit'
+      'vcsCommit',
+      'getSearchIndexStatus',
+      'rebuildSearchIndex',
+      'exportDiagnosticsZip'
     ]) {
       expect(publicMethods).toContain(required)
     }
@@ -308,7 +315,7 @@ describe('G4.2 PatchbayCore collaborator split (SessionLifecycleService & Sessio
     ).rejects.toThrow(/跨项目操作已拦截/)
 
     // Normal baseline capture -> edit -> list -> accept -> undo round-trip
-    core.captureBaseline(sessA.id, 'hello.txt')
+    await core.captureBaseline(sessA.id, 'hello.txt')
     fs.writeFileSync(fileA, 'line1\nline2-edited\n', 'utf8')
 
     const diffs = await core.listSessionDiffs(sessA.id)

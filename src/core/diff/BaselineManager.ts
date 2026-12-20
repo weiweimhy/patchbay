@@ -12,6 +12,18 @@ import {
 } from '../files/FileTreeService'
 import type { PatchbayPaths } from '../paths'
 
+const SYNC_SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4))
+const WIN_RENAME_RETRY_DELAYS_MS = [15, 30, 50, 80, 120] as const
+
+function sleepSyncNonSpin(ms: number): void {
+  if (ms <= 0) return
+  try {
+    Atomics.wait(SYNC_SLEEP_BUFFER, 0, 0, ms)
+  } catch {
+    // Avoid CPU busy-spin if Atomics.wait is disallowed on the current thread
+  }
+}
+
 export interface BaselineSnapshot {
   record: DiffBaselineRecord
   state: DiffBaselineState
@@ -46,7 +58,22 @@ export class BaselineManager {
       } else {
         fs.writeFileSync(tmpPath, data, { flag: 'wx' })
       }
-      fs.renameSync(tmpPath, blobPath)
+      const retryDelays = process.platform === 'win32' ? WIN_RENAME_RETRY_DELAYS_MS : []
+      for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+        try {
+          fs.renameSync(tmpPath, blobPath)
+          return
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null)?.code
+          const retryable =
+            process.platform === 'win32' &&
+            attempt < retryDelays.length &&
+            (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')
+          if (!retryable) throw err
+          // Short bounded non-spin backoff for transient Windows Defender / Search Indexer file locks
+          sleepSyncNonSpin(retryDelays[attempt]!)
+        }
+      }
     } catch (err) {
       try {
         fs.rmSync(tmpPath, { force: true })

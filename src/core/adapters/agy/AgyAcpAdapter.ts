@@ -17,6 +17,7 @@ import {
   type UnifiedMode
 } from '@shared/events'
 import { resolveAdapterModelAndEffort } from '@shared/modelSpec'
+import { normalizeWorktreePathKey } from '../../vcs/GitWorktreeService'
 import { classifyAgyToolCall, mergeToolMutationScopes } from '../../diff/toolMutationClassifier'
 import {
   PATCHBAY_HOST_MCP_MUTATING_TOOLS,
@@ -157,6 +158,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
   private readonly startingClients = new Map<string, JsonRpcStdioClient>()
   private readonly ensuringSessions = new Map<string, Promise<string>>()
   private readonly pendingModes = new Map<string, UnifiedMode>()
+  private readonly compactingSessions = new Set<string>()
   private readonly modeUpdateSeq = new Map<string, number>()
   private nextModeSeq = 0
   private readonly clients = new Set<JsonRpcStdioClient>()
@@ -229,6 +231,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
   private isApprovalForced(runtime: AgySessionRuntime): boolean {
     return (
       runtime.activeTurnForceApproval === true ||
+      this.compactingSessions.has(runtime.sessionId) ||
       this.options.isApprovalForced?.(runtime.sessionId) === true
     )
   }
@@ -877,6 +880,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
       return { method: 'checkpoint-handoff-ready' }
     }
     runtime.callbacks = callbacks
+    const prevForceApproval = runtime.activeTurnForceApproval
+    runtime.activeTurnForceApproval = true
+    this.compactingSessions.add(sessionId)
     const endOp = this.beginInFlightOp(sessionId)
     const startGen = this.closedGenerations.get(sessionId) ?? 0
     try {
@@ -928,6 +934,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
       if (!newRuntime) {
         throw new Error('Failed to initialize clean agy continuation session')
       }
+      newRuntime.activeTurnForceApproval = true
       await newRuntime.client.request(
         'session/prompt',
         {
@@ -943,6 +950,12 @@ export class AgyAcpAdapter implements IAgentAdapter {
       )
       return { method: 'agy:clean-session-handoff', newExternalSessionId: newExtId }
     } finally {
+      this.compactingSessions.delete(sessionId)
+      runtime.activeTurnForceApproval = prevForceApproval
+      const latestRuntime = this.sessions.get(sessionId)
+      if (latestRuntime && latestRuntime !== runtime) {
+        latestRuntime.activeTurnForceApproval = false
+      }
       endOp()
     }
   }
@@ -959,9 +972,12 @@ export class AgyAcpAdapter implements IAgentAdapter {
     if (!sourceExternalId) return null
 
     const sourceRuntime = this.sessions.get(params.sourceSessionId)
+    const sameCwd =
+      sourceRuntime != null &&
+      normalizeWorktreePathKey(sourceRuntime.cwd) === normalizeWorktreePathKey(params.cwd)
     if (sourceRuntime && sourceRuntime.client.isRunning()) {
       if (!sourceRuntime.supportsNativeFork) return null
-      if (!sourceRuntime.hasActiveTurn) {
+      if (sameCwd && !sourceRuntime.hasActiveTurn) {
         const endOp = this.beginInFlightOp(params.sourceSessionId)
         try {
           const res = asRecord(

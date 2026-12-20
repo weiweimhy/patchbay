@@ -28,6 +28,8 @@ import { pushToast } from '../../stores/toastStore'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { useSessionComposer } from '../../hooks/useSessionComposer'
+import type { AnnotationOp } from '../../utils/imageAnnotation/annotationTypes'
+import type { AnnotatedAttachmentOrigin } from '../../utils/composerHelpers'
 import { transport } from '../../transport/ElectronIpcTransport'
 import { getActiveTransport, subscribeTransportChange } from '../../transport/transportRegistry'
 import {
@@ -99,6 +101,10 @@ import {
   parseBtwCommand,
   useSideChatStore
 } from '../../utils/sideChatStore'
+import {
+  resolveSessionWorktreeBadge,
+  shouldShowWorktreeEntriesForProject
+} from '../../utils/worktreeHelpers'
 import type { ChatExportOptions } from './ChatHeaderBar'
 
 const EMPTY_QUEUED_ITEMS: QueuedPromptItem[] = []
@@ -123,6 +129,7 @@ export interface EditResendSessionState {
 }
 
 export interface ChatCapabilitiesSlice {
+  isRemote?: boolean
   canUseAutoMode: boolean
   canUseTurboMode: boolean
 }
@@ -193,7 +200,10 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     switchEmptySessionEngine,
     refreshWorkspace,
     updateSession,
-    openSettingsTab
+    openSettingsTab,
+    openWorktreeDialog,
+    openWorktreeManager,
+    activeProjectWorktrees
   } = useWorkspaceStore(
     useShallow((s) => ({
       selectSession: s.selectSession,
@@ -201,9 +211,35 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
       switchEmptySessionEngine: s.switchEmptySessionEngine,
       refreshWorkspace: s.refreshWorkspace,
       updateSession: s.updateSession,
-      openSettingsTab: s.openSettingsTab
+      openSettingsTab: s.openSettingsTab,
+      openWorktreeDialog: s.openWorktreeDialog,
+      openWorktreeManager: s.openWorktreeManager,
+      activeProjectWorktrees: activeProject ? s.worktreesByProject[activeProject.id] : undefined
     }))
   )
+
+  const activeSessionWorktreeBadge = useMemo(
+    () =>
+      activeSession ? resolveSessionWorktreeBadge(activeSession, activeProjectWorktrees) : null,
+    [activeSession, activeProjectWorktrees]
+  )
+
+  const handleCopyActiveWorktreePath = useCallback(() => {
+    const wtPath = activeSession?.worktreePath?.trim()
+    if (!wtPath) return
+    void copyToClipboard(wtPath).then((ok) => {
+      showChatNotice(
+        ok ? 'success' : 'error',
+        ok ? `已复制 Worktree 路径：${wtPath}` : '复制 Worktree 路径失败：剪贴板不可用',
+        2400
+      )
+    })
+  }, [activeSession?.worktreePath, showChatNotice])
+
+  const handleOpenActiveWorktreeManager = useCallback(() => {
+    if (!activeProject || !shouldShowWorktreeEntriesForProject(activeProject)) return
+    openWorktreeManager(activeProject.id)
+  }, [activeProject, openWorktreeManager])
 
   const {
     modelsBySession,
@@ -612,12 +648,15 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     attachments,
     setAttachments,
     previewUrls,
+    annotatedOriginById,
     stagingCount,
     stagingCountBySession,
     protectSubmittingAttachments,
     releaseSubmittingAttachments,
     restoreAttachments,
     replaceAttachments,
+    replaceStagedAttachment,
+    restoreOriginalAttachment,
     setAttachmentPreview,
     stageImageFiles,
     removeAttachment,
@@ -625,6 +664,42 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     history,
     pushHistory
   } = useSessionComposer(activeSessionId, handleComposerError, seededPromptHistory)
+
+  const handleReplaceAttachment = useCallback(
+    (
+      oldAttachmentId: string,
+      nextAttachment: StagedAttachment,
+      nextPreviewUrl: string,
+      ops: readonly AnnotationOp[]
+    ) => {
+      if (!activeSessionId) return
+      replaceStagedAttachment(oldAttachmentId, nextAttachment, nextPreviewUrl, ops, activeSessionId)
+    },
+    [activeSessionId, replaceStagedAttachment]
+  )
+
+  const handleRestoreOriginalAttachment = useCallback(
+    (annotatedAttachmentId: string) => {
+      if (!activeSessionId) return
+      restoreOriginalAttachment(annotatedAttachmentId, activeSessionId)
+      pushToast({
+        id: 'composer-attachment-restored',
+        tone: 'info',
+        message: '已还原为原图',
+        durationMs: 1800
+      })
+    },
+    [activeSessionId, restoreOriginalAttachment]
+  )
+
+  const attachmentAnnotation = useMemo(
+    () => ({
+      origins: annotatedOriginById as Record<string, AnnotatedAttachmentOrigin>,
+      onReplace: handleReplaceAttachment,
+      onRestore: handleRestoreOriginalAttachment
+    }),
+    [annotatedOriginById, handleReplaceAttachment, handleRestoreOriginalAttachment]
+  )
 
   const promptTextRef = useRef(promptText)
   promptTextRef.current = promptText
@@ -2686,6 +2761,33 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     [activeSessionId, activeSessionIdRef, refreshWorkspace, selectSession]
   )
 
+  const handleForkToWorktreeFromMessage = useCallback(
+    (messageId: string) => {
+      if (!activeSessionId || !activeProject || activeProject.vcsType !== 'git') return
+      if (caps.isRemote) {
+        pushToast({
+          tone: 'warn',
+          message: '远程连接模式下禁止在主机新建 Worktree，请在主机端操作'
+        })
+        return
+      }
+      if (activeProject.rootPathMissing) {
+        pushToast({
+          tone: 'warn',
+          message: '项目路径不存在，请先重新定位项目路径'
+        })
+        return
+      }
+      openWorktreeDialog({
+        mode: 'fork-session',
+        projectId: activeProject.id,
+        sourceSessionId: activeSessionId,
+        upToMessageId: messageId
+      })
+    },
+    [activeProject, activeSessionId, caps.isRemote, openWorktreeDialog]
+  )
+
   const handleSetMessageFeedback = useCallback(
     (messageId: string, feedback: ChatMessageFeedback | null) => {
       if (!activeSessionId) return
@@ -2759,6 +2861,10 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     setPromptText,
     attachments,
     previewUrls,
+    annotatedOrigins: annotatedOriginById,
+    handleReplaceAttachment,
+    handleRestoreOriginalAttachment,
+    attachmentAnnotation,
     stagingCount,
     stageImageFiles,
     removeAttachment,
@@ -2798,6 +2904,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     handleReusePrompt,
     forkingMessageId,
     handleForkFromMessage,
+    handleForkToWorktreeFromMessage,
     handleSetMessageFeedback,
     // Queue, stash, steer, send
     activeQueuedItems,
@@ -2852,6 +2959,9 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     handleEngineSwitched,
     handleCopyActiveProjectPath,
     handleOpenActiveProjectVcs,
-    handleSelectStarterPrompt
+    handleSelectStarterPrompt,
+    activeSessionWorktreeBadge,
+    handleCopyActiveWorktreePath,
+    handleOpenActiveWorktreeManager
   }
 }

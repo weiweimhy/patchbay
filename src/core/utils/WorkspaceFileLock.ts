@@ -53,6 +53,36 @@ export class WorkspaceFileLock {
     return `${this.normalizeRootKey(projectRoot)}::${normalizeRelPath(relPath)}`
   }
 
+  /**
+   * Evicts cached realpath mappings for a workspace root (e.g. when removing a Git worktree)
+   * so stale entries do not accumulate or shadow a recreated directory/symlink.
+   */
+  evictRootKey(projectRoot: string): void {
+    const trimmed = projectRoot.trim()
+    if (!trimmed) return
+    const resolved = path.resolve(trimmed)
+    this.realRootCache.delete(resolved)
+    const targetKey = process.platform === 'win32' ? resolved.toLowerCase() : resolved
+    let realTargetKey: string | null = null
+    try {
+      const real = fs.realpathSync(resolved)
+      realTargetKey = process.platform === 'win32' ? real.toLowerCase() : real
+    } catch {
+      // Directory may already be deleted; match against resolved path and cached values
+    }
+    for (const [cachedKey, cachedVal] of this.realRootCache.entries()) {
+      const normalizedCachedKey = process.platform === 'win32' ? cachedKey.toLowerCase() : cachedKey
+      if (
+        normalizedCachedKey === targetKey ||
+        cachedVal === targetKey ||
+        (realTargetKey !== null &&
+          (normalizedCachedKey === realTargetKey || cachedVal === realTargetKey))
+      ) {
+        this.realRootCache.delete(cachedKey)
+      }
+    }
+  }
+
   async fileKeyAsync(projectRoot: string, relPath: string): Promise<string> {
     const rootKey = await this.normalizeRootKeyAsync(projectRoot)
     return `${rootKey}::${normalizeRelPath(relPath)}`

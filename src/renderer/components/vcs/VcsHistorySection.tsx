@@ -21,6 +21,7 @@ const VCS_LOG_ROW_GAP = 6
 export interface VcsCommitLogSectionProps {
   projectId: string
   projectRootPath: string
+  worktreePath?: string | null
   logItems: VcsCommit[]
   totalLoadedCount: number
   searchQuery: string
@@ -41,6 +42,7 @@ export interface VcsCommitLogSectionProps {
 export const VcsCommitLogSection: React.FC<VcsCommitLogSectionProps> = ({
   projectId,
   projectRootPath,
+  worktreePath,
   logItems,
   totalLoadedCount,
   searchQuery,
@@ -304,7 +306,8 @@ export const VcsCommitLogSection: React.FC<VcsCommitLogSectionProps> = ({
                                             projectId,
                                             relPath: d.relPath,
                                             line: 1,
-                                            column: 1
+                                            column: 1,
+                                            ...(worktreePath ? { worktreePath } : {})
                                           })
                                         }
                                       },
@@ -369,6 +372,7 @@ export const VcsCommitLogSection: React.FC<VcsCommitLogSectionProps> = ({
 interface VirtualizedBlameViewProps {
   projectId: string
   projectRootPath: string
+  worktreePath?: string | null
   relPath: string
   blame: VcsBlameLine[]
   canOpenExternalIde: boolean
@@ -379,6 +383,7 @@ interface VirtualizedBlameViewProps {
 const VirtualizedBlameView: React.FC<VirtualizedBlameViewProps> = ({
   projectId,
   projectRootPath,
+  worktreePath,
   relPath,
   blame,
   canOpenExternalIde,
@@ -430,7 +435,8 @@ const VirtualizedBlameView: React.FC<VirtualizedBlameViewProps> = ({
                           projectId,
                           relPath,
                           line: b.lineNumber,
-                          column: 1
+                          column: 1,
+                          ...(worktreePath ? { worktreePath } : {})
                         })
                       }
                     },
@@ -523,6 +529,7 @@ export interface VcsFileHistoryData {
 export interface VcsHistorySectionProps {
   projectId: string
   projectRootPath: string
+  worktreePath?: string | null
   fileHistory: VcsFileHistoryData | null
   fileHistoryLoading: boolean
   fileHistoryError: string | null
@@ -538,6 +545,7 @@ export interface VcsHistorySectionProps {
 export const VcsHistorySection: React.FC<VcsHistorySectionProps> = ({
   projectId,
   projectRootPath,
+  worktreePath,
   fileHistory,
   fileHistoryLoading,
   fileHistoryError,
@@ -642,6 +650,7 @@ export const VcsHistorySection: React.FC<VcsHistorySectionProps> = ({
               key={fileHistory.relPath}
               projectId={projectId}
               projectRootPath={projectRootPath}
+              worktreePath={worktreePath}
               relPath={fileHistory.relPath}
               blame={fileHistory.blame}
               canOpenExternalIde={canOpenExternalIde}

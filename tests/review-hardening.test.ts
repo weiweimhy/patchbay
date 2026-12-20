@@ -108,7 +108,7 @@ describe('Cross-Review Hardening Regressions (P0 & P1)', () => {
     ).rejects.toThrow(/跨项目读取 Diff 已拦截/)
 
     // Cross-project WRITE guard: Session A MUST NOT mutate when expectedProjectId is Project B
-    core.captureBaseline(sessA.id, 'shared.ts')
+    await core.captureBaseline(sessA.id, 'shared.ts')
     fs.writeFileSync(path.join(projADir, 'shared.ts'), 'export const fromA = 99\n', 'utf8')
     await expect(
       core.revertAllDiff(sessA.id, 'shared.ts', { expectedProjectId: projB.id })

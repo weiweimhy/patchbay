@@ -41,12 +41,14 @@ export type VcsDiffMutationOptions = {
   expectedDiskSha256?: string
   expectedBaselineSha256?: string
   expectedHunkId?: string
+  worktreePath?: string | null
 }
 
 export type VcsUndoDiffOptions = {
   expectedDiskSha256?: string
   expectedBaselineSha256?: string
   expectedUndoId?: string
+  worktreePath?: string | null
 }
 
 export interface SessionDiffCoordinatorDeps {
@@ -59,6 +61,11 @@ export interface SessionDiffCoordinatorDeps {
   isDbClosed: () => boolean
   isDisposing: () => boolean
   requireProject: (projectId: string) => Project
+  resolveSessionWorkRoot?: (session: Session, project: Project) => Promise<string>
+  resolveValidatedProjectWorkRoot?: (
+    project: Project,
+    worktreePath?: string | null
+  ) => Promise<string>
 }
 
 /**
@@ -187,6 +194,23 @@ export class SessionDiffCoordinator {
 
   // ---------------- Full-File Inline Diff & Baseline ----------------
 
+  private async resolveSessionRoot(session: Session, project: Project): Promise<string> {
+    if (!session.worktreePath?.trim() || !this.deps.resolveSessionWorkRoot) {
+      return project.rootPath
+    }
+    return this.deps.resolveSessionWorkRoot(session, project)
+  }
+
+  private async resolveProjectRoot(
+    project: Project,
+    worktreePath?: string | null
+  ): Promise<string> {
+    if (!worktreePath?.trim() || !this.deps.resolveValidatedProjectWorkRoot) {
+      return project.rootPath
+    }
+    return this.deps.resolveValidatedProjectWorkRoot(project, worktreePath)
+  }
+
   listSessionDiffs(sessionId: string): FileDiffSummary[] | Promise<FileDiffSummary[]> {
     const session = this.deps.repo.getSession(sessionId)
     if (!session) return []
@@ -195,11 +219,16 @@ export class SessionDiffCoordinator {
     const pending =
       this.deps.closingBaselines.get(sessionId)?.promise ??
       this.deps.turnBaselines.discover(sessionId)
-    const list = () =>
+    const listWithRoot = (rootPath: string) =>
       !this.deps.isDbClosed() && this.deps.repo.getSession(sessionId)
-        ? this.deps.diff.listSessionDiffs(sessionId, project.rootPath)
+        ? this.deps.diff.listSessionDiffs(sessionId, rootPath)
         : []
-    return pending ? pending.then(list) : list()
+    if (session.worktreePath?.trim() && this.deps.resolveSessionWorkRoot) {
+      return Promise.all([pending, this.resolveSessionRoot(session, project)]).then(([, root]) =>
+        listWithRoot(root)
+      )
+    }
+    return pending ? pending.then(() => listWithRoot(project.rootPath)) : listWithRoot(project.rootPath)
   }
 
   async listSessionDiffsAsync(sessionId: string): Promise<FileDiffSummary[]> {
@@ -207,18 +236,18 @@ export class SessionDiffCoordinator {
     if (!session) return []
     const project = this.deps.repo.getProject(session.projectId)
     if (!project) return []
-    const pending =
+    const [pending, effectiveRoot] = await Promise.all([
       this.deps.closingBaselines.get(sessionId)?.promise ??
-      this.deps.turnBaselines.discover(sessionId)
-    if (pending) {
-      await pending
-    }
+        this.deps.turnBaselines.discover(sessionId),
+      this.resolveSessionRoot(session, project)
+    ])
+    void pending
     if (this.deps.isDbClosed() || !this.deps.repo.getSession(sessionId)) {
       return []
     }
     return this.deps.diff.listSessionDiffsAsync(
       sessionId,
-      project.rootPath,
+      effectiveRoot,
       () => this.deps.isDbClosed() || !this.deps.repo.getSession(sessionId)
     )
   }
@@ -226,18 +255,32 @@ export class SessionDiffCoordinator {
   async getFileDiff(
     projectId: string,
     relPath: string,
-    opts: { sessionId?: string | null; source: DiffBaselineSource; maxFullBytes?: number }
+    opts: {
+      sessionId?: string | null
+      source: DiffBaselineSource
+      maxFullBytes?: number
+      worktreePath?: string | null
+    }
   ): Promise<FileDiffView> {
     const project = this.deps.requireProject(projectId)
+    let session: Session | null = null
     if (opts.sessionId) {
-      const session = this.deps.repo.getSession(opts.sessionId)
+      session = this.deps.repo.getSession(opts.sessionId)
       if (!session || session.projectId !== projectId) {
         throw new Error(
           `跨项目读取 Diff 已拦截：会话 ${opts.sessionId} 不属于项目 ${projectId}`
         )
       }
     }
-    return this.deps.diff.getFileDiff(project.rootPath, relPath, {
+    const effectiveRoot =
+      opts.source === 'session' && session
+        ? await this.resolveSessionRoot(session, project)
+        : opts.worktreePath !== undefined
+          ? await this.resolveProjectRoot(project, opts.worktreePath)
+          : session
+            ? await this.resolveSessionRoot(session, project)
+            : project.rootPath
+    return this.deps.diff.getFileDiff(effectiveRoot, relPath, {
       sessionId: opts.sessionId,
       source: opts.source,
       maxFullBytes: opts.maxFullBytes,
@@ -245,10 +288,17 @@ export class SessionDiffCoordinator {
     })
   }
 
-  captureBaseline(sessionId: string, relPath: string): void {
+  captureBaseline(sessionId: string, relPath: string): void | Promise<void> {
     const session = this.deps.repo.getSession(sessionId)
     if (!session) throw new Error(`Session not found: ${sessionId}`)
     const project = this.deps.requireProject(session.projectId)
+    if (session.worktreePath?.trim() && this.deps.resolveSessionWorkRoot) {
+      return this.resolveSessionRoot(session, project).then((root) => {
+        if (!this.deps.isDbClosed() && this.deps.repo.getSession(sessionId)) {
+          this.deps.diff.captureBaseline(sessionId, root, relPath)
+        }
+      })
+    }
     this.deps.diff.captureBaseline(sessionId, project.rootPath, relPath)
   }
 
@@ -273,10 +323,11 @@ export class SessionDiffCoordinator {
     hunkIndex: number,
     opts?: SessionDiffMutationOptions
   ): Promise<DiffMutationResult> {
-    const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
+    const { session, project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
+    const effectiveRoot = await this.resolveSessionRoot(session, project)
     return this.deps.diff.acceptHunk(
       sessionId,
-      project.rootPath,
+      effectiveRoot,
       relPath,
       hunkIndex,
       project.vcsType,
@@ -292,10 +343,11 @@ export class SessionDiffCoordinator {
     hunkIndex: number,
     opts?: SessionDiffMutationOptions
   ): Promise<DiffMutationResult> {
-    const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
+    const { session, project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
+    const effectiveRoot = await this.resolveSessionRoot(session, project)
     return this.deps.diff.revertHunk(
       sessionId,
-      project.rootPath,
+      effectiveRoot,
       relPath,
       hunkIndex,
       project.vcsType,
@@ -310,10 +362,11 @@ export class SessionDiffCoordinator {
     relPath: string,
     opts?: SessionDiffMutationOptions
   ): Promise<DiffMutationResult> {
-    const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
+    const { session, project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
+    const effectiveRoot = await this.resolveSessionRoot(session, project)
     return this.deps.diff.acceptAll(
       sessionId,
-      project.rootPath,
+      effectiveRoot,
       relPath,
       project.vcsType,
       opts?.expectedDiskSha256,
@@ -327,10 +380,11 @@ export class SessionDiffCoordinator {
     relPath: string,
     opts?: SessionDiffMutationOptions
   ): Promise<DiffMutationResult> {
-    const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
+    const { session, project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
+    const effectiveRoot = await this.resolveSessionRoot(session, project)
     return this.deps.diff.revertAll(
       sessionId,
-      project.rootPath,
+      effectiveRoot,
       relPath,
       project.vcsType,
       opts?.expectedDiskSha256,
@@ -344,10 +398,11 @@ export class SessionDiffCoordinator {
     relPath: string,
     opts?: SessionUndoDiffOptions
   ): Promise<DiffMutationResult> {
-    const { project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
+    const { session, project } = this.requireSessionAndOwnedProject(sessionId, opts?.expectedProjectId)
+    const effectiveRoot = await this.resolveSessionRoot(session, project)
     return this.deps.diff.undoAction(
       sessionId,
-      project.rootPath,
+      effectiveRoot,
       relPath,
       project.vcsType,
       opts?.expectedDiskSha256,
@@ -363,8 +418,9 @@ export class SessionDiffCoordinator {
     opts?: VcsDiffMutationOptions
   ): Promise<DiffMutationResult> {
     const project = this.deps.requireProject(projectId)
+    const effectiveRoot = await this.resolveProjectRoot(project, opts?.worktreePath)
     return this.deps.diff.revertVcsHunk(
-      project.rootPath,
+      effectiveRoot,
       relPath,
       hunkIndex,
       project.vcsType,
@@ -380,8 +436,9 @@ export class SessionDiffCoordinator {
     opts?: VcsDiffMutationOptions
   ): Promise<DiffMutationResult> {
     const project = this.deps.requireProject(projectId)
+    const effectiveRoot = await this.resolveProjectRoot(project, opts?.worktreePath)
     return this.deps.diff.revertAllVcs(
-      project.rootPath,
+      effectiveRoot,
       relPath,
       project.vcsType,
       opts?.expectedDiskSha256,
@@ -396,8 +453,9 @@ export class SessionDiffCoordinator {
     opts?: VcsUndoDiffOptions
   ): Promise<DiffMutationResult> {
     const project = this.deps.requireProject(projectId)
+    const effectiveRoot = await this.resolveProjectRoot(project, opts?.worktreePath)
     return this.deps.diff.undoVcsAction(
-      project.rootPath,
+      effectiveRoot,
       relPath,
       project.vcsType,
       opts?.expectedDiskSha256,
@@ -417,43 +475,59 @@ export class SessionDiffCoordinator {
     return detected
   }
 
-  async getVcsStatus(projectId: string): Promise<VcsFileStatus[]> {
+  async getVcsStatus(projectId: string, worktreePath?: string | null): Promise<VcsFileStatus[]> {
     const project = this.deps.requireProject(projectId)
-    return this.deps.vcs.getStatus(project.rootPath, project.vcsType)
+    const effectiveRoot = await this.resolveProjectRoot(project, worktreePath)
+    return this.deps.vcs.getStatus(effectiveRoot, project.vcsType)
   }
 
-  async getVcsBranch(projectId: string): Promise<string | null> {
+  async getVcsBranch(projectId: string, worktreePath?: string | null): Promise<string | null> {
     const project = this.deps.requireProject(projectId)
-    return this.deps.vcs.getBranch(project.rootPath, project.vcsType)
+    const effectiveRoot = await this.resolveProjectRoot(project, worktreePath)
+    return this.deps.vcs.getBranch(effectiveRoot, project.vcsType)
   }
 
   async getVcsLog(
     projectId: string,
-    opts: { limit: number; filePath?: string; offset?: number }
+    opts: { limit: number; filePath?: string; offset?: number; worktreePath?: string | null }
   ): Promise<VcsCommit[]> {
     const project = this.deps.requireProject(projectId)
-    return this.deps.vcs.getLog(project.rootPath, opts, project.vcsType)
+    const { worktreePath, ...logOpts } = opts
+    const effectiveRoot = await this.resolveProjectRoot(project, worktreePath)
+    return this.deps.vcs.getLog(effectiveRoot, logOpts, project.vcsType)
   }
 
-  async getVcsCommitDiff(projectId: string, rev: string): Promise<VcsFileDiff[]> {
+  async getVcsCommitDiff(
+    projectId: string,
+    rev: string,
+    worktreePath?: string | null
+  ): Promise<VcsFileDiff[]> {
     const project = this.deps.requireProject(projectId)
-    return this.deps.vcs.getCommitDiff(project.rootPath, rev, project.vcsType)
+    const effectiveRoot = await this.resolveProjectRoot(project, worktreePath)
+    return this.deps.vcs.getCommitDiff(effectiveRoot, rev, project.vcsType)
   }
 
-  async getVcsBlame(projectId: string, relPath: string): Promise<VcsBlameLine[]> {
+  async getVcsBlame(
+    projectId: string,
+    relPath: string,
+    worktreePath?: string | null
+  ): Promise<VcsBlameLine[]> {
     const project = this.deps.requireProject(projectId)
-    return this.deps.vcs.getBlame(project.rootPath, relPath, project.vcsType)
+    const effectiveRoot = await this.resolveProjectRoot(project, worktreePath)
+    return this.deps.vcs.getBlame(effectiveRoot, relPath, project.vcsType)
   }
 
   async vcsRevertFiles(
     projectId: string,
     relPaths: string[],
-    sessionId?: string | null
+    sessionId?: string | null,
+    worktreePath?: string | null
   ): Promise<VcsDiscardResult[]> {
     const project = this.deps.requireProject(projectId)
+    const effectiveRoot = await this.resolveProjectRoot(project, worktreePath)
     try {
       return await this.deps.vcs.safeRevertFiles(
-        project.rootPath,
+        effectiveRoot,
         relPaths,
         sessionId,
         project.vcsType
@@ -465,13 +539,29 @@ export class SessionDiffCoordinator {
     }
   }
 
-  vcsRestoreTrash(projectId: string, relPath: string, trashPath: string): void | Promise<void> {
+  vcsRestoreTrash(
+    projectId: string,
+    relPath: string,
+    trashPath: string,
+    worktreePath?: string | null
+  ): void | Promise<void> {
     const project = this.deps.requireProject(projectId)
+    if (worktreePath?.trim() && this.deps.resolveValidatedProjectWorkRoot) {
+      return this.resolveProjectRoot(project, worktreePath).then((root) =>
+        this.deps.vcs.restoreFromTrash(root, relPath, trashPath)
+      )
+    }
     return this.deps.vcs.restoreFromTrash(project.rootPath, relPath, trashPath)
   }
 
-  async vcsCommit(projectId: string, relPaths: string[], message: string): Promise<string> {
+  async vcsCommit(
+    projectId: string,
+    relPaths: string[],
+    message: string,
+    worktreePath?: string | null
+  ): Promise<string> {
     const project = this.deps.requireProject(projectId)
-    return this.deps.vcs.commit(project.rootPath, relPaths, message, project.vcsType)
+    const effectiveRoot = await this.resolveProjectRoot(project, worktreePath)
+    return this.deps.vcs.commit(effectiveRoot, relPaths, message, project.vcsType)
   }
 }

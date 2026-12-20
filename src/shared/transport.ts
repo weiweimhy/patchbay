@@ -33,10 +33,13 @@ import type {
   CliHistoryScanResult,
   ComposerCatalogResult,
   CreateGlobalPluginInput,
+  CreateWorktreeInput,
   DiffBaselineSource,
   DiffMutationResult,
   DiffReviewDispatchInput,
   DiffReviewDispatchResult,
+  DiagnosticZipExportOptions,
+  DiagnosticZipExportResult,
   DoctorDiagnosticsReport,
   EngineQuotaQueryOptions,
   EngineQuotaSnapshot,
@@ -68,9 +71,13 @@ import type {
   PinnedSkillBinding,
   Project,
   ProjectGroup,
+  PruneWorktreesResult,
+  RebuildSearchIndexResult,
   RelocateProjectOptions,
   RelocateProjectResult,
   RemoveApprovalRuleInput,
+  RemoveWorktreeInput,
+  RemoveWorktreeResult,
   RestoreBackupResult,
   RestoreBackupSource,
   Session,
@@ -79,10 +86,12 @@ import type {
   SessionLineage,
   SessionMessageSearchQuery,
   SessionMessageSearchResult,
+  SessionSearchIndexStatus,
   SessionRuntimeInfo,
   SessionRuntimeState,
   SessionSubagentsSnapshot,
   SessionUsageSummary,
+  SessionWorktreeBindingInput,
   StagedAttachment,
   SteerTurnInput,
   SteerTurnResult,
@@ -103,7 +112,8 @@ import type {
   VcsDiscardResult,
   VcsFileDiff,
   VcsFileStatus,
-  VcsKind
+  VcsKind,
+  WorktreeInfo
 } from './types'
 
 export interface WorkspaceSnapshot {
@@ -118,10 +128,12 @@ export interface IPatchbayTransport {
   // Environment & Settings
   probeEnvironment(options?: { svnPathOverride?: string | null }): Promise<EnvironmentProbeResult>
   runDoctorDiagnostics(): Promise<DoctorDiagnosticsReport>
+  exportDiagnosticsZip(options?: DiagnosticZipExportOptions): Promise<DiagnosticZipExportResult>
   listEngineModels(engine: EngineId, options?: { refresh?: boolean }): Promise<ModelOption[]>
   getComposerCatalog?(input: {
     engine: EngineId
     projectId?: string | null
+    worktreePath?: string | null
     refresh?: boolean
   }): Promise<ComposerCatalogResult>
   getSettings(): Promise<PatchbaySettings>
@@ -161,6 +173,12 @@ export interface IPatchbayTransport {
   deleteProject(id: string): Promise<void>
   reorderProjects(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): Promise<void>
 
+  // Git Worktree Management (P10)
+  listWorktrees(projectId: string, options?: { includeStatus?: boolean }): Promise<WorktreeInfo[]>
+  createWorktree(projectId: string, input?: CreateWorktreeInput): Promise<WorktreeInfo>
+  removeWorktree(projectId: string, input: RemoveWorktreeInput): Promise<RemoveWorktreeResult>
+  pruneWorktrees(projectId: string): Promise<PruneWorktreesResult>
+
   // Sessions & Single-layer Session Groups
   createSessionGroup(input: { projectId: string; name: string }): Promise<SessionGroup>
   updateSessionGroup(
@@ -177,6 +195,7 @@ export interface IPatchbayTransport {
     engine?: EngineId
     model?: string | null
     mode?: UnifiedMode
+    worktree?: SessionWorktreeBindingInput | null
   }): Promise<Session>
   switchEmptySessionEngine(sessionId: string, targetEngine: EngineId): Promise<Session>
   updateSession(
@@ -210,6 +229,8 @@ export interface IPatchbayTransport {
   // Agent Conversation, Messages, Approvals, Usage, Export, Auto-Compact
   getSessionMessages(sessionId: string): Promise<ChatMessage[]>
   searchSessionMessages(input: SessionMessageSearchQuery): Promise<SessionMessageSearchResult>
+  getSearchIndexStatus(): Promise<SessionSearchIndexStatus>
+  rebuildSearchIndex(): Promise<RebuildSearchIndexResult>
   setMessageFeedback(
     sessionId: string,
     messageId: string,
@@ -272,17 +293,26 @@ export interface IPatchbayTransport {
   subscribeSessionEvents(listener: (envelope: EventEnvelope) => void): () => void
 
   // Independent Right Workbench: File Tree & Read-Only Preview
-  listDirectory(projectId: string, relDir?: string): Promise<FileTreeEntry[]>
-  readProjectFile(projectId: string, relPath: string): Promise<FileContentResult>
+  listDirectory(
+    projectId: string,
+    relDir?: string,
+    worktreePath?: string | null
+  ): Promise<FileTreeEntry[]>
+  readProjectFile(
+    projectId: string,
+    relPath: string,
+    worktreePath?: string | null
+  ): Promise<FileContentResult>
   searchProjectFiles(
     projectId: string,
     query: string,
     limit?: number,
-    options?: { includeDirectories?: boolean }
+    options?: { includeDirectories?: boolean; worktreePath?: string | null }
   ): Promise<FileSearchMatch[]>
   resolveWorkspaceLink(
     projectId: string,
-    rawHref: string
+    rawHref: string,
+    worktreePath?: string | null
   ): Promise<{
     isWorkspaceFile: boolean
     relPath?: string
@@ -305,7 +335,12 @@ export interface IPatchbayTransport {
   getFileDiff(
     projectId: string,
     relPath: string,
-    opts: { sessionId?: string | null; source: DiffBaselineSource; maxFullBytes?: number }
+    opts: {
+      sessionId?: string | null
+      source: DiffBaselineSource
+      maxFullBytes?: number
+      worktreePath?: string | null
+    }
   ): Promise<FileDiffView>
   captureBaseline(sessionId: string, relPath: string): Promise<void>
   acceptDiffHunk(
@@ -339,40 +374,63 @@ export interface IPatchbayTransport {
     projectId: string,
     relPath: string,
     hunkIndex: number,
-    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string; worktreePath?: string | null }
   ): Promise<DiffMutationResult>
   revertAllVcsDiff(
     projectId: string,
     relPath: string,
-    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string; worktreePath?: string | null }
   ): Promise<DiffMutationResult>
   undoVcsDiffAction(
     projectId: string,
     relPath: string,
-    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string }
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string; worktreePath?: string | null }
   ): Promise<DiffMutationResult>
 
   // Unified VCS (Git & SVN)
   getVcsKind(projectId: string): Promise<VcsKind>
-  getVcsBranch(projectId: string): Promise<string | null>
-  getVcsStatus(projectId: string): Promise<VcsFileStatus[]>
+  getVcsBranch(projectId: string, worktreePath?: string | null): Promise<string | null>
+  getVcsStatus(projectId: string, worktreePath?: string | null): Promise<VcsFileStatus[]>
   getVcsLog(
     projectId: string,
-    opts: { limit: number; filePath?: string; offset?: number }
+    opts: { limit: number; filePath?: string; offset?: number; worktreePath?: string | null }
   ): Promise<VcsCommit[]>
-  getVcsCommitDiff(projectId: string, rev: string): Promise<VcsFileDiff[]>
-  getVcsBlame(projectId: string, relPath: string): Promise<VcsBlameLine[]>
+  getVcsCommitDiff(
+    projectId: string,
+    rev: string,
+    worktreePath?: string | null
+  ): Promise<VcsFileDiff[]>
+  getVcsBlame(
+    projectId: string,
+    relPath: string,
+    worktreePath?: string | null
+  ): Promise<VcsBlameLine[]>
   vcsRevertFiles(
     projectId: string,
     relPaths: string[],
-    sessionId?: string | null
+    sessionId?: string | null,
+    worktreePath?: string | null
   ): Promise<VcsDiscardResult[]>
-  vcsRestoreTrash(projectId: string, relPath: string, trashPath: string): Promise<void>
-  vcsCommit(projectId: string, relPaths: string[], message: string): Promise<string>
+  vcsRestoreTrash(
+    projectId: string,
+    relPath: string,
+    trashPath: string,
+    worktreePath?: string | null
+  ): Promise<void>
+  vcsCommit(
+    projectId: string,
+    relPaths: string[],
+    message: string,
+    worktreePath?: string | null
+  ): Promise<string>
 
   // Persistent Project-Scoped Terminal
   listTerminals(projectId: string): Promise<TerminalTabInfo[]>
-  createTerminal(projectId: string, title?: string): Promise<TerminalTabInfo>
+  createTerminal(
+    projectId: string,
+    title?: string,
+    worktreePath?: string | null
+  ): Promise<TerminalTabInfo>
   writeTerminal(terminalId: string, data: string): Promise<void>
   resizeTerminal(terminalId: string, cols: number, rows: number): Promise<void>
   closeTerminal(terminalId: string): Promise<void>

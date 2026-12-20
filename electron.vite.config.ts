@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import type { Plugin } from 'vite'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
+import { PRODUCTION_RENDERER_META_CSP } from './src/shared/rendererCsp'
 
 export function resolveRendererManualChunk(id: string): string | undefined {
   const normalized = id.replace(/\\/g, '/')
@@ -34,6 +35,27 @@ export function resolveRendererChunkFileName(chunkInfo: {
     return 'assets/mobile-shell-[hash].js'
   }
   return 'assets/[name]-[hash].js'
+}
+
+// Inject static CSP <meta> ONLY in production builds so packaged `file://`
+// BrowserWindows enforce CSP directly without relying solely on HTTP headers.
+export function productionRendererCspMeta(csp: string = PRODUCTION_RENDERER_META_CSP): Plugin {
+  return {
+    name: 'patchbay-production-csp-meta',
+    apply: 'build',
+    transformIndexHtml() {
+      return [
+        {
+          tag: 'meta',
+          attrs: {
+            'http-equiv': 'Content-Security-Policy',
+            content: csp
+          },
+          injectTo: 'head-prepend'
+        }
+      ]
+    }
+  }
 }
 
 // Renderer libraries are bundled from devDependencies; npm --omit=dev misses them.
@@ -102,7 +124,7 @@ export default defineConfig({
         '@renderer': resolve('src/renderer')
       }
     },
-    plugins: [react(), distributionNotices()],
+    plugins: [react(), productionRendererCspMeta(), distributionNotices()],
     build: {
       minify: 'esbuild',
       cssMinify: true,

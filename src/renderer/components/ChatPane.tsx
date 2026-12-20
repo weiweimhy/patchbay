@@ -71,6 +71,10 @@ import { useChatMessageActions } from './chat/useChatMessageActions'
 import { useChatScrollAndVirtualizer } from './chat/useChatScrollAndVirtualizer'
 import { useChatShortcuts } from './chat/useChatShortcuts'
 import { useChatStreamingRender } from './chat/useChatStreamingRender'
+import {
+  getWorktreeActionDisabledReason,
+  shouldShowWorktreeEntriesForProject
+} from '../utils/worktreeHelpers'
 
 export type { MessageLightboxItem }
 export type { ApprovalRowCardProps }
@@ -506,6 +510,14 @@ export const ChatPane: React.FC = () => {
         tagsOpen={tagsOpen}
         exportOpen={exportOpen}
         searchOpen={scrollCtl.searchOpen}
+        worktreeBadge={msgActions.activeSessionWorktreeBadge}
+        worktreePath={activeSession.worktreePath ?? null}
+        onCopyWorktreePath={msgActions.handleCopyActiveWorktreePath}
+        onOpenWorktreeManager={
+          shouldShowWorktreeEntriesForProject(activeProject)
+            ? msgActions.handleOpenActiveWorktreeManager
+            : undefined
+        }
         onToggleTags={handleToggleTags}
         onCloseTags={handleCloseTags}
         onCloseExport={handleCloseExport}
@@ -738,6 +750,21 @@ export const ChatPane: React.FC = () => {
                         onExpandQuestionDock={approvalFlow.handleExpandQuestionDock}
                         onReusePrompt={msgActions.handleReusePrompt}
                         onForkFromMessage={msgActions.handleForkFromMessage}
+                        onForkToWorktreeFromMessage={
+                          shouldShowWorktreeEntriesForProject(activeProject)
+                            ? msgActions.handleForkToWorktreeFromMessage
+                            : undefined
+                        }
+                        forkToWorktreeDisabled={Boolean(
+                          activeProject
+                            ? getWorktreeActionDisabledReason(activeProject, caps.isRemote)
+                            : true
+                        )}
+                        forkToWorktreeDisabledReason={
+                          activeProject
+                            ? getWorktreeActionDisabledReason(activeProject, caps.isRemote)
+                            : null
+                        }
                         onSetFeedback={msgActions.handleSetMessageFeedback}
                         onOpenWorkspacePath={streamingRender.handleOpenToolWorkspacePath}
                         onInspectSubagent={subagentActivity.handleInspectSubagent}
@@ -1451,6 +1478,7 @@ export const ChatPane: React.FC = () => {
             stagingCount={msgActions.stagingCount}
             onStageFiles={(files) => msgActions.stageImageFiles(files, activeSession.id)}
             onRemoveAttachment={(id) => msgActions.removeAttachment(id, activeSession.id)}
+            attachmentAnnotation={msgActions.attachmentAnnotation}
             onPaste={msgActions.handlePaste}
             quotes={msgActions.activeQuotes}
             onRemoveQuote={msgActions.handleRemoveMainQuote}
@@ -1484,9 +1512,7 @@ export const ChatPane: React.FC = () => {
             canUseTurboMode={caps.canUseTurboMode}
             turboModeReason={caps.turboModeReason}
             onSend={msgActions.handleSend}
-            onBtwSubmit={() => {
-              msgActions.handleBtwSubmit()
-            }}
+            onBtwSubmit={() => { msgActions.handleBtwSubmit() }}
             onSendAndMoveOn={msgActions.handleSendAndMoveOn}
             onCompactAndSend={msgActions.handleCompactAndSend}
             isCompactAndSending={msgActions.compactAndSendingSessionId === activeSession.id}
@@ -1540,7 +1566,7 @@ export const ChatPane: React.FC = () => {
             onOpenFilePreview={
               activeProject
                 ? (relPath) =>
-                    void openFilePreview(activeProject.id, relPath).catch((err) => {
+                    void openFilePreview(activeProject.id, relPath, { worktreePath: activeSession.worktreePath ?? null }).catch((err) => {
                       showChatNotice('error', err instanceof Error ? err.message : String(err))
                     })
                 : undefined

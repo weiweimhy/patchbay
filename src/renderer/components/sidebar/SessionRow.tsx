@@ -124,6 +124,9 @@ export const InlineTagEditor: React.FC<InlineTagEditorProps> = ({
 
 export interface SessionRowProps {
   session: Session
+  worktreeBadgeLabel?: string | null
+  worktreeBadgeMissing?: boolean
+  worktreeBadgeTooltip?: string
   isActive: boolean
   isChecked: boolean
   isHighlighted: boolean
@@ -162,6 +165,9 @@ export interface SessionRowProps {
 
 const SessionRowInner: React.FC<SessionRowProps> = ({
   session: s,
+  worktreeBadgeLabel = null,
+  worktreeBadgeMissing = false,
+  worktreeBadgeTooltip,
   isActive,
   isChecked,
   isHighlighted,
@@ -286,6 +292,20 @@ const SessionRowInner: React.FC<SessionRowProps> = ({
             title={formatSidebarSessionTooltip(s)}
           >
             {s.title}
+          </span>
+        )}
+        {!isRenaming && worktreeBadgeLabel && (
+          <span
+            className={`sidebar-session-wt-badge${worktreeBadgeMissing ? ' is-missing' : ''}`}
+            title={worktreeBadgeTooltip}
+            aria-label={
+              worktreeBadgeMissing
+                ? `Worktree 目录缺失：${worktreeBadgeLabel}`
+                : `Worktree 分支：${worktreeBadgeLabel}`
+            }
+          >
+            <span aria-hidden="true">⎇</span>
+            <span className="sidebar-session-wt-branch">{worktreeBadgeLabel}</span>
           </span>
         )}
         {!isRenaming && statusMeta.badgeText && (

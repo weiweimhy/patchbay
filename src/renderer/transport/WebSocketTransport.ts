@@ -1105,6 +1105,13 @@ export class WebSocketTransport implements IPatchbayTransport {
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['runDoctorDiagnostics']>>>(
       'runDoctorDiagnostics'
     )
+  exportDiagnosticsZip = (
+    options?: Parameters<IPatchbayTransport['exportDiagnosticsZip']>[0]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['exportDiagnosticsZip']>>>(
+      'exportDiagnosticsZip',
+      options
+    )
   listEngineModels = (
     engine: Parameters<IPatchbayTransport['listEngineModels']>[0],
     options?: Parameters<IPatchbayTransport['listEngineModels']>[1]
@@ -1169,6 +1176,39 @@ export class WebSocketTransport implements IPatchbayTransport {
   reorderProjects = (items: Parameters<IPatchbayTransport['reorderProjects']>[0]) =>
     this.invokeRpc<void>('reorderProjects', items)
 
+  listWorktrees = (
+    projectId: string,
+    options?: Parameters<IPatchbayTransport['listWorktrees']>[1]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listWorktrees']>>>(
+      'listWorktrees',
+      projectId,
+      options
+    )
+  createWorktree = (
+    projectId: string,
+    input?: Parameters<IPatchbayTransport['createWorktree']>[1]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['createWorktree']>>>(
+      'createWorktree',
+      projectId,
+      input
+    )
+  removeWorktree = (
+    projectId: string,
+    input: Parameters<IPatchbayTransport['removeWorktree']>[1]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['removeWorktree']>>>(
+      'removeWorktree',
+      projectId,
+      input
+    )
+  pruneWorktrees = (projectId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['pruneWorktrees']>>>(
+      'pruneWorktrees',
+      projectId
+    )
+
   createSessionGroup = (input: Parameters<IPatchbayTransport['createSessionGroup']>[0]) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['createSessionGroup']>>>(
       'createSessionGroup',
@@ -1220,6 +1260,14 @@ export class WebSocketTransport implements IPatchbayTransport {
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['searchSessionMessages']>>>(
       'searchSessionMessages',
       input
+    )
+  getSearchIndexStatus = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getSearchIndexStatus']>>>(
+      'getSearchIndexStatus'
+    )
+  rebuildSearchIndex = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['rebuildSearchIndex']>>>(
+      'rebuildSearchIndex'
     )
   setMessageFeedback = (
     sessionId: string,
@@ -1363,23 +1411,25 @@ export class WebSocketTransport implements IPatchbayTransport {
     }
   }
 
-  listDirectory = (projectId: string, relDir?: string) =>
+  listDirectory = (projectId: string, relDir?: string, worktreePath?: string | null) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listDirectory']>>>(
       'listDirectory',
       projectId,
-      relDir
+      relDir,
+      worktreePath
     )
-  readProjectFile = (projectId: string, relPath: string) =>
+  readProjectFile = (projectId: string, relPath: string, worktreePath?: string | null) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['readProjectFile']>>>(
       'readProjectFile',
       projectId,
-      relPath
+      relPath,
+      worktreePath
     )
   searchProjectFiles = (
     projectId: string,
     query: string,
     limit?: number,
-    options?: { includeDirectories?: boolean }
+    options?: { includeDirectories?: boolean; worktreePath?: string | null }
   ) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['searchProjectFiles']>>>(
       'searchProjectFiles',
@@ -1388,11 +1438,12 @@ export class WebSocketTransport implements IPatchbayTransport {
       limit,
       options
     )
-  resolveWorkspaceLink = (projectId: string, rawHref: string) =>
+  resolveWorkspaceLink = (projectId: string, rawHref: string, worktreePath?: string | null) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['resolveWorkspaceLink']>>>(
       'resolveWorkspaceLink',
       projectId,
-      rawHref
+      rawHref,
+      worktreePath
     )
 
   listSessionDiffs = (sessionId: string) => {
@@ -1478,7 +1529,7 @@ export class WebSocketTransport implements IPatchbayTransport {
     projectId: string,
     relPath: string,
     hunkIndex: number,
-    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string; worktreePath?: string | null }
   ) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['revertVcsDiffHunk']>>>(
       'revertVcsDiffHunk',
@@ -1490,7 +1541,7 @@ export class WebSocketTransport implements IPatchbayTransport {
   revertAllVcsDiff = (
     projectId: string,
     relPath: string,
-    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string }
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedHunkId?: string; worktreePath?: string | null }
   ) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['revertAllVcsDiff']>>>(
       'revertAllVcsDiff',
@@ -1501,7 +1552,7 @@ export class WebSocketTransport implements IPatchbayTransport {
   undoVcsDiffAction = (
     projectId: string,
     relPath: string,
-    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string }
+    opts?: { expectedDiskSha256?: string; expectedBaselineSha256?: string; expectedUndoId?: string; worktreePath?: string | null }
   ) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['undoVcsDiffAction']>>>(
       'undoVcsDiffAction',
@@ -1512,48 +1563,75 @@ export class WebSocketTransport implements IPatchbayTransport {
 
   getVcsKind = (projectId: string) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsKind']>>>('getVcsKind', projectId)
-  getVcsBranch = (projectId: string) =>
-    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsBranch']>>>('getVcsBranch', projectId)
-  getVcsStatus = (projectId: string) =>
-    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsStatus']>>>('getVcsStatus', projectId)
+  getVcsBranch = (projectId: string, worktreePath?: string | null) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsBranch']>>>(
+      'getVcsBranch',
+      projectId,
+      worktreePath
+    )
+  getVcsStatus = (projectId: string, worktreePath?: string | null) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsStatus']>>>(
+      'getVcsStatus',
+      projectId,
+      worktreePath
+    )
   getVcsLog = (projectId: string, opts: Parameters<IPatchbayTransport['getVcsLog']>[1]) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsLog']>>>('getVcsLog', projectId, opts)
-  getVcsCommitDiff = (projectId: string, rev: string) =>
+  getVcsCommitDiff = (projectId: string, rev: string, worktreePath?: string | null) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsCommitDiff']>>>(
       'getVcsCommitDiff',
       projectId,
-      rev
+      rev,
+      worktreePath
     )
-  getVcsBlame = (projectId: string, relPath: string) =>
+  getVcsBlame = (projectId: string, relPath: string, worktreePath?: string | null) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getVcsBlame']>>>(
       'getVcsBlame',
       projectId,
-      relPath
+      relPath,
+      worktreePath
     )
-  vcsRevertFiles = (projectId: string, relPaths: string[], sessionId?: string | null) =>
+  vcsRevertFiles = (
+    projectId: string,
+    relPaths: string[],
+    sessionId?: string | null,
+    worktreePath?: string | null
+  ) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['vcsRevertFiles']>>>(
       'vcsRevertFiles',
       projectId,
       relPaths,
-      sessionId
+      sessionId,
+      worktreePath
     )
-  vcsRestoreTrash = (projectId: string, relPath: string, trashPath: string) =>
-    this.invokeRpc<void>('vcsRestoreTrash', projectId, relPath, trashPath)
-  vcsCommit = (projectId: string, relPaths: string[], message: string) =>
+  vcsRestoreTrash = (
+    projectId: string,
+    relPath: string,
+    trashPath: string,
+    worktreePath?: string | null
+  ) => this.invokeRpc<void>('vcsRestoreTrash', projectId, relPath, trashPath, worktreePath)
+  vcsCommit = (
+    projectId: string,
+    relPaths: string[],
+    message: string,
+    worktreePath?: string | null
+  ) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['vcsCommit']>>>(
       'vcsCommit',
       projectId,
       relPaths,
-      message
+      message,
+      worktreePath
     )
 
   listTerminals = (projectId: string) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listTerminals']>>>('listTerminals', projectId)
-  createTerminal = (projectId: string, title?: string) =>
+  createTerminal = (projectId: string, title?: string, worktreePath?: string | null) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['createTerminal']>>>(
       'createTerminal',
       projectId,
-      title
+      title,
+      worktreePath
     )
   writeTerminal = (terminalId: string, data: string) =>
     this.invokeRpc<void>('writeTerminal', terminalId, data)

@@ -8,14 +8,20 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   HelpCircle,
   Loader2,
   Pin,
   Plus,
   X
 } from 'lucide-react'
-import type { Project, Session, SessionGroup } from '@shared/types'
+import type { Project, Session, SessionGroup, WorktreeInfo } from '@shared/types'
 import type { RemoteCapabilityFlags } from '../../utils/remoteHostHelpers'
+import {
+  countLinkedWorktrees,
+  resolveSessionWorktreeBadge,
+  shouldShowWorktreeEntriesForProject
+} from '../../utils/worktreeHelpers'
 import {
   canAcceptDrop,
   formatCollapsedStatusSummaryTooltip,
@@ -84,6 +90,7 @@ export type SidebarDragDropController = ReturnType<typeof useSidebarDragDrop>
 
 export interface ProjectNodeProps {
   project: Project
+  worktreesByProject: Record<string, WorktreeInfo[]>
   selectedProjectId: string | null
   activeSessionId: string | null
   batchMode: boolean
@@ -103,6 +110,7 @@ export interface ProjectNodeProps {
   handleQuickCreateSession: (project: Project, groupId?: string | null) => Promise<void>
   openProjectContextMenu: (project: Project, x: number, y: number) => void
   onOpenRelocateProject: (project: Project) => void
+  onOpenWorktreeManager: (project: Project) => void
   openSessionGroupContextMenu: (sg: SessionGroup, x: number, y: number) => void
   openSessionContextMenu: (session: Session, source: 'tree' | 'board', x: number, y: number) => void
   handleNavRowKeyDown: (
@@ -127,6 +135,7 @@ export interface ProjectNodeProps {
 
 export const ProjectNode: React.FC<ProjectNodeProps> = ({
   project,
+  worktreesByProject,
   selectedProjectId,
   activeSessionId,
   batchMode,
@@ -146,6 +155,7 @@ export const ProjectNode: React.FC<ProjectNodeProps> = ({
   handleQuickCreateSession,
   openProjectContextMenu,
   onOpenRelocateProject,
+  onOpenWorktreeManager,
   openSessionGroupContextMenu,
   openSessionContextMenu,
   handleNavRowKeyDown,
@@ -226,6 +236,9 @@ export const ProjectNode: React.FC<ProjectNodeProps> = ({
   const hasVisibleProjectChildren =
     visibleProjSessionGroups.length > 0 || ungroupedSessions.length > 0 || showUngroupSessionHint
   const isActiveProjectBranch = activeSidebarPath.activeProjectId === project.id
+  const isGitProject = shouldShowWorktreeEntriesForProject(project)
+  const projectWorktrees = isGitProject ? worktreesByProject[project.id] : undefined
+  const linkedWorktreeCount = isGitProject ? countLinkedWorktrees(projectWorktrees) : 0
 
   const renderSession = (s: Session) => {
     const isRenaming =
@@ -236,11 +249,15 @@ export const ProjectNode: React.FC<ProjectNodeProps> = ({
       inlineEdit?.kind === 'session-tags' &&
       inlineEdit.id === s.id &&
       inlineEdit.source === 'tree'
+    const wtBadge = isGitProject ? resolveSessionWorktreeBadge(s, projectWorktrees) : null
 
     return (
       <SessionRow
         key={s.id}
         session={s}
+        worktreeBadgeLabel={wtBadge?.label ?? null}
+        worktreeBadgeMissing={wtBadge?.missing ?? false}
+        worktreeBadgeTooltip={wtBadge?.tooltip}
         isActive={s.id === activeSessionId}
         isChecked={selectedSessionIdSet.has(s.id)}
         isHighlighted={highlightedSessionId === s.id}
@@ -465,6 +482,22 @@ export const ProjectNode: React.FC<ProjectNodeProps> = ({
           >
             {projSessions.length}
           </span>
+        )}
+        {!isRenamingProject && isGitProject && linkedWorktreeCount > 0 && (
+          <button
+            type="button"
+            tabIndex={-1}
+            className="badge sidebar-wt-badge"
+            title={`管理 Git Worktree（当前 ${linkedWorktreeCount} 个独立工作树）`}
+            aria-label={`管理「${project.name}」的 Git Worktree（${linkedWorktreeCount} 个）`}
+            onClick={(e) => {
+              e.stopPropagation()
+              onOpenWorktreeManager(project)
+            }}
+          >
+            <GitBranch size={10} aria-hidden="true" />
+            <span>WT {linkedWorktreeCount}</span>
+          </button>
         )}
         {!isRenamingProject && project.vcsType !== 'none' && (
           <span className={`pill-vcs ${project.vcsType}`}>{project.vcsType.toUpperCase()}</span>

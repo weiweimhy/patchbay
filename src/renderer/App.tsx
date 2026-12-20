@@ -85,6 +85,16 @@ const UsageReportModal = lazy(() =>
     default: m.UsageReportModal
   }))
 )
+const WorktreeManagerModal = lazy(() =>
+  import('./components/WorktreeManagerModal').then((m) => ({
+    default: m.WorktreeManagerModal
+  }))
+)
+const CreateWorktreeDialog = lazy(() =>
+  import('./components/CreateWorktreeDialog').then((m) => ({
+    default: m.CreateWorktreeDialog
+  }))
+)
 const MobilePwaShell = lazy(() =>
   import('./mobile/MobilePwaShell').then((m) => ({
     default: m.MobilePwaShell
@@ -144,6 +154,8 @@ function hasBlockingModalOpen(): boolean {
       ws.settingsOpen ||
       ws.usageReportOpen ||
       ws.cliHistoryImportOpen ||
+      Boolean(ws.worktreeManagerProjectId) ||
+      Boolean(ws.worktreeDialogRequest) ||
       useRemoteHostStore.getState().connectViewOpen
   })
 }
@@ -201,13 +213,36 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   const dismissInterruptedSessions = useWorkspaceStore((s) => s.dismissInterruptedSessions)
   const activeSessionId = useWorkspaceStore((s) => s.activeSessionId)
   const appSettings = useWorkspaceStore((s) => s.settings)
-  const hasProjects = useWorkspaceStore((s) => s.projects.length > 0)
+  const workspaceProjects = useWorkspaceStore((s) => s.projects)
+  const hasProjects = workspaceProjects.length > 0
   const onboardingOpen = useWorkspaceStore((s) => s.onboardingOpen)
   const settingsOpen = useWorkspaceStore((s) => s.settingsOpen)
   const usageReportOpen = useWorkspaceStore((s) => s.usageReportOpen)
   const cliHistoryImportOpen = useWorkspaceStore((s) => s.cliHistoryImportOpen)
+  const worktreeManagerProjectId = useWorkspaceStore((s) => s.worktreeManagerProjectId)
+  const closeWorktreeManager = useWorkspaceStore((s) => s.closeWorktreeManager)
+  const worktreeDialogRequest = useWorkspaceStore((s) => s.worktreeDialogRequest)
+  const closeWorktreeDialog = useWorkspaceStore((s) => s.closeWorktreeDialog)
   const globalSearchOpen = useGlobalSearchStore((s) => s.open)
   const [recoveringInterrupted, setRecoveringInterrupted] = useState(false)
+
+  const worktreeManagerProject = useMemo(
+    () =>
+      worktreeManagerProjectId
+        ? workspaceProjects.find((p) => p.id === worktreeManagerProjectId) ?? null
+        : null,
+    [workspaceProjects, worktreeManagerProjectId]
+  )
+
+  // On-demand lightweight Git worktree fetch for Git projects only (zero calls for SVN/none)
+  useEffect(() => {
+    const ws = useWorkspaceStore.getState()
+    for (const p of workspaceProjects) {
+      if (p.vcsType !== 'git' || p.rootPathMissing) continue
+      if (ws.worktreesByProject[p.id] !== undefined || ws.worktreeLoadingByProject[p.id]) continue
+      void ws.refreshProjectWorktrees(p.id, { includeStatus: false }).catch(() => undefined)
+    }
+  }, [workspaceProjects])
 
   // Pause infinite CSS animations when hidden & report renderer long tasks
   useEffect(() => startRendererPerformanceGuards(), [])
@@ -1229,6 +1264,24 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       {cliHistoryImportOpen && (
         <Suspense fallback={<LazyViewFallback variant="modal" label="正在加载历史导入…" />}>
           <CliHistoryImportModal />
+        </Suspense>
+      )}
+      {worktreeManagerProject && (
+        <Suspense fallback={<LazyViewFallback variant="modal" label="正在加载 Worktree 管理…" />}>
+          <WorktreeManagerModal
+            open={Boolean(worktreeManagerProject)}
+            project={worktreeManagerProject}
+            onClose={closeWorktreeManager}
+          />
+        </Suspense>
+      )}
+      {worktreeDialogRequest && (
+        <Suspense fallback={<LazyViewFallback variant="modal" label="正在加载 Worktree 对话框…" />}>
+          <CreateWorktreeDialog
+            open={Boolean(worktreeDialogRequest)}
+            request={worktreeDialogRequest}
+            onClose={closeWorktreeDialog}
+          />
         </Suspense>
       )}
       {globalSearchOpen && (

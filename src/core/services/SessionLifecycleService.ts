@@ -13,6 +13,7 @@ import { normalizeModelId, resolveProjectSessionDefaults } from '@shared/session
 import { SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
 import type { WorkspaceSnapshot } from '@shared/transport'
 import type {
+  CreateWorktreeInput,
   EngineSwitchPreview,
   ForkSessionInput,
   ForkSessionResult,
@@ -22,17 +23,22 @@ import type {
   PatchbaySettings,
   PinnedSkillBinding,
   Project,
+  PruneWorktreesResult,
   RelocateProjectOptions,
   RelocateProjectResult,
+  RemoveWorktreeInput,
+  RemoveWorktreeResult,
   Session,
   SessionBatchAction,
   SessionGroup,
   SessionLineage,
+  SessionWorktreeBindingInput,
   SwitchSessionEngineInput,
-  SwitchSessionEngineResult
+  SwitchSessionEngineResult,
+  WorktreeInfo
 } from '@shared/types'
 import type { EventRingBuffer } from '../adapters/EventRingBuffer'
-import type { IAgentAdapter } from '../adapters/types'
+import type { AgentForkSessionResult, IAgentAdapter } from '../adapters/types'
 import {
   type SettingsStore,
   recordPreviousProjectRootPath,
@@ -40,12 +46,23 @@ import {
   upsertRecentProjectEntry
 } from '../config/SettingsStore'
 import type { PatchbayRepository } from '../db/repositories'
-import { DEFAULT_CONTINUATION_PROMPT, type HandoffPackService } from '../handoff/HandoffPackService'
+import {
+  DEFAULT_CONTINUATION_PROMPT,
+  type HandoffPackService,
+  type SessionWorktreeMetadata
+} from '../handoff/HandoffPackService'
 import type { HandoffStore } from '../handoff/HandoffStore'
 import type { PatchbayHostMcpServer } from '../mcp/PatchbayHostMcpServer'
 import type { PatchbayPaths } from '../paths'
 import type { TerminalManager } from '../terminal/TerminalManager'
 import { formatDiagnosticError, type DiagnosticLogger } from '../utils/DiagnosticLogger'
+import type { WorkspaceFileLock } from '../utils/WorkspaceFileLock'
+import {
+  type GitWorktreeService,
+  isPathInsideOrEqual,
+  normalizeWorktreePathKey,
+  WorktreeError
+} from '../vcs/GitWorktreeService'
 import type { VcsService } from '../vcs/VcsService'
 import type { ApprovalPolicyService } from './ApprovalPolicyService'
 import type { SessionDiffCoordinator } from './SessionDiffCoordinator'
@@ -118,6 +135,24 @@ export type CreateSessionInput = {
   engine?: EngineId
   model?: string | null
   mode?: UnifiedMode
+  worktree?: SessionWorktreeBindingInput | null
+}
+
+export type CreateSessionReturn<T extends CreateSessionInput> = 'worktree' extends keyof T
+  ? T['worktree'] extends null | undefined
+    ? Session
+    : T extends { worktree: SessionWorktreeBindingInput }
+      ? Promise<Session>
+      : Session | Promise<Session>
+  : Session
+
+interface ResolvedWorktreeBinding extends SessionWorktreeMetadata {
+  effectiveRoot: string
+  createdWorktree?: {
+    path: string
+    branch: string | null
+    createdNewBranch: boolean
+  }
 }
 
 export type UpdateSessionPatch = Partial<
@@ -150,6 +185,8 @@ export interface SessionLifecycleServiceDeps {
   repo: PatchbayRepository
   settings: SettingsStore
   vcs: VcsService
+  worktrees: GitWorktreeService
+  fileLock: WorkspaceFileLock
   terminals: TerminalManager
   events: EventRingBuffer
   hostMcp: PatchbayHostMcpServer
@@ -172,6 +209,11 @@ export interface SessionLifecycleServiceDeps {
   clearSessionRateLimitCache: (sessionId: string) => void
   clearAllSessionRuntimeCaches: () => void
   sendPrompt: (input: SendPromptInput, opts?: SendPromptOptions) => Promise<void>
+  resolveSessionWorkRoot: (session: Session, project: Project) => Promise<string>
+  resolveValidatedProjectWorkRoot: (
+    project: Project,
+    worktreePath?: string | null
+  ) => Promise<string>
   diagnostics?: DiagnosticLogger
 }
 
@@ -192,6 +234,7 @@ export class SessionLifecycleService {
   >()
   private readonly deletingSessions = new Set<string>()
   private readonly switchingEngineSessions = new Set<string>()
+  private readonly removingWorktrees = new Set<string>()
   private readonly snoozedUntilBySession = new Map<string, number | null>()
   private readonly pinnedSkillBySession = new Map<string, PinnedSkillBinding | null>()
   private snoozeWakeTimer: NodeJS.Timeout | null = null
@@ -219,6 +262,17 @@ export class SessionLifecycleService {
 
   isSwitchingEngine(sessionId: string): boolean {
     return this.switchingEngineSessions.has(sessionId)
+  }
+
+  isWorktreeRemoving(worktreePath: string | null | undefined): boolean {
+    if (!worktreePath || !worktreePath.trim()) return false
+    const key = normalizeWorktreePathKey(worktreePath)
+    if (!key) return false
+    if (this.removingWorktrees.has(key)) return true
+    for (const removingKey of this.removingWorktrees) {
+      if (isPathInsideOrEqual(removingKey, key)) return true
+    }
+    return false
   }
 
   hasSwitchingEngineSessions(): boolean {
@@ -708,17 +762,7 @@ export class SessionLifecycleService {
     }
 
     const sessions = this.deps.repo.listSessions(id)
-    const activeApprovalSessionIds = new Set<string>()
-    this.deps.approvalPolicy.collectActiveSessionIds(activeApprovalSessionIds)
-    const busySessions = sessions.filter(
-      (s) =>
-        s.status === 'running' ||
-        s.status === 'waiting-approval' ||
-        s.status === 'waiting-input' ||
-        this.deps.turnExecution.isSessionBusy(s.id) ||
-        this.switchingEngineSessions.has(s.id) ||
-        activeApprovalSessionIds.has(s.id)
-    )
+    const busySessions = this.findBusySessions(sessions)
     if (busySessions.length > 0) {
       const previewTitles = busySessions
         .slice(0, 2)
@@ -771,7 +815,12 @@ export class SessionLifecycleService {
         }
 
         this.deps.diffCoordinator.clearProject(existing.rootPath)
+        this.deps.fileLock.evictRootKey(existing.rootPath)
         for (const session of sessions) {
+          if (session.worktreePath?.trim()) {
+            this.deps.diffCoordinator.clearProject(session.worktreePath)
+            this.deps.fileLock.evictRootKey(session.worktreePath)
+          }
           this.deps.diffCoordinator.clearSessionUndoAndTurnState(session.id)
         }
 
@@ -867,12 +916,24 @@ export class SessionLifecycleService {
     this.deletingProjects.add(id)
     try {
       const targetProject = this.deps.repo.getProject(id)
-      for (const session of this.deps.repo.listSessions(id)) await this.deleteSession(session.id)
+      const projectSessions = this.deps.repo.listSessions(id)
+      const linkedWorktreePaths = new Set<string>()
+      for (const session of projectSessions) {
+        if (session.worktreePath?.trim()) {
+          linkedWorktreePaths.add(path.resolve(session.worktreePath))
+        }
+        await this.deleteSession(session.id)
+      }
       for (const term of this.deps.terminals.listByProject(id)) {
         this.deps.terminals.close(term.terminalId)
       }
       if (targetProject) {
         this.deps.diffCoordinator.clearProject(targetProject.rootPath)
+        this.deps.fileLock.evictRootKey(targetProject.rootPath)
+        for (const wtPath of linkedWorktreePaths) {
+          this.deps.diffCoordinator.clearProject(wtPath)
+          this.deps.fileLock.evictRootKey(wtPath)
+        }
         this.rootPathExistsCache.delete(normalizeProjectTargetKey(targetProject.rootPath))
       }
       this.deps.repo.deleteProject(id)
@@ -906,6 +967,297 @@ export class SessionLifecycleService {
     }
   }
 
+  // ---------------- Git Worktree Management (P10.2) ----------------
+
+  private findBusySessions(sessions: readonly Session[]): Session[] {
+    const activeApprovalSessionIds = new Set<string>()
+    this.deps.approvalPolicy.collectActiveSessionIds(activeApprovalSessionIds)
+    return sessions.filter(
+      (s) =>
+        s.status === 'running' ||
+        s.status === 'waiting-approval' ||
+        s.status === 'waiting-input' ||
+        this.deps.turnExecution.isSessionBusy(s.id) ||
+        this.switchingEngineSessions.has(s.id) ||
+        activeApprovalSessionIds.has(s.id)
+    )
+  }
+
+  private async resolveWorktreeBinding(
+    project: Project,
+    binding: SessionWorktreeBindingInput,
+    titleHint?: string
+  ): Promise<ResolvedWorktreeBinding> {
+    if (binding.mode === 'existing') {
+      const rawPath = typeof binding.worktreePath === 'string' ? binding.worktreePath.trim() : ''
+      if (!rawPath) {
+        throw new WorktreeError('WORKTREE_INVALID_PATH', 'Worktree 路径不能为空。')
+      }
+      const targetKey = normalizeWorktreePathKey(rawPath)
+      if (targetKey === normalizeWorktreePathKey(project.rootPath)) {
+        return {
+          worktreePath: null,
+          worktreeBranch: null,
+          worktreeBaseRef: null,
+          effectiveRoot: path.resolve(project.rootPath)
+        }
+      }
+      const effectiveRoot = await this.deps.resolveValidatedProjectWorkRoot(project, rawPath)
+      const listed = await this.deps.worktrees.list(project.rootPath, {
+        vcsType: project.vcsType,
+        includeStatus: false
+      })
+      const matched = listed.find((w) => normalizeWorktreePathKey(w.path) === targetKey)
+      if (!matched || matched.bare) {
+        throw new WorktreeError('WORKTREE_NOT_FOUND', `未找到已注册的 Worktree：${rawPath}`)
+      }
+      if (matched.isMain) {
+        return {
+          worktreePath: null,
+          worktreeBranch: null,
+          worktreeBaseRef: null,
+          effectiveRoot
+        }
+      }
+      if (matched.missing) {
+        throw new WorktreeError('WORKTREE_NOT_FOUND', `Worktree 目录已缺失：${matched.path}`)
+      }
+      if (this.removingWorktrees.has(normalizeWorktreePathKey(matched.path))) {
+        throw new Error('目标 Worktree 正在删除中，请稍候重试')
+      }
+      return {
+        worktreePath: matched.path,
+        worktreeBranch: matched.branch,
+        worktreeBaseRef: matched.baseRef,
+        effectiveRoot
+      }
+    }
+
+    const settings = this.deps.settings.get()
+    const created = await this.deps.worktrees.create(project.rootPath, {
+      branch: binding.branch,
+      slug: binding.slug ?? titleHint,
+      baseRef: binding.baseRef,
+      useExistingBranch: binding.useExistingBranch,
+      enforceLimit: binding.enforceLimit,
+      vcsType: project.vcsType,
+      projectId: project.id,
+      rootDir: settings.worktreeRootDir,
+      maxManagedWorktrees: settings.maxManagedWorktreesPerProject
+    })
+    const effectiveRoot = await this.deps.resolveValidatedProjectWorkRoot(project, created.path)
+    return {
+      worktreePath: created.path,
+      worktreeBranch: created.branch,
+      worktreeBaseRef: created.baseRef ?? binding.baseRef?.trim() ?? null,
+      effectiveRoot,
+      createdWorktree: {
+        path: created.path,
+        branch: created.branch,
+        createdNewBranch: !binding.useExistingBranch
+      }
+    }
+  }
+
+  private async rollbackCreatedWorktree(
+    project: Project,
+    created: NonNullable<ResolvedWorktreeBinding['createdWorktree']>
+  ): Promise<void> {
+    try {
+      this.deps.diffCoordinator.clearProject(created.path)
+      this.deps.fileLock.evictRootKey(created.path)
+      await this.deps.worktrees.remove(project.rootPath, {
+        worktreePath: created.path,
+        force: true,
+        deleteBranch: created.createdNewBranch,
+        forceDeleteBranch: created.createdNewBranch,
+        vcsType: project.vcsType
+      })
+    } catch (err) {
+      this.deps.diagnostics?.warn(
+        'core.worktree.rollback-failed',
+        formatDiagnosticError(err)
+      )
+    }
+  }
+
+  async listWorktrees(
+    projectId: string,
+    options?: { includeStatus?: boolean }
+  ): Promise<WorktreeInfo[]> {
+    this.deps.assertNotClosing()
+    const project = this.requireProject(projectId)
+    const baseRefsByPath: Record<string, string> = {}
+    const seenBaseRefKeys = new Set<string>()
+    const sessions = this.deps.repo
+      .listSessions(projectId)
+      .slice()
+      .sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0))
+    for (const s of sessions) {
+      if (s.worktreePath?.trim() && s.worktreeBaseRef?.trim()) {
+        const key = normalizeWorktreePathKey(s.worktreePath)
+        if (key && !seenBaseRefKeys.has(key)) {
+          seenBaseRefKeys.add(key)
+          baseRefsByPath[s.worktreePath] = s.worktreeBaseRef.trim()
+        }
+      }
+    }
+    return this.deps.worktrees.list(project.rootPath, {
+      vcsType: project.vcsType,
+      includeStatus: options?.includeStatus,
+      baseRefsByPath
+    })
+  }
+
+  async createWorktree(projectId: string, input?: CreateWorktreeInput): Promise<WorktreeInfo> {
+    this.deps.assertNotClosing()
+    if (this.deletingProjects.has(projectId)) throw new Error('项目正在删除，无法创建 Worktree')
+    if (this.relocatingProjects.has(projectId)) throw new Error('项目路径正在修改中，请稍候重试')
+    const project = this.requireProject(projectId)
+    const settings = this.deps.settings.get()
+    return this.deps.worktrees.create(project.rootPath, {
+      ...input,
+      vcsType: project.vcsType,
+      projectId: project.id,
+      rootDir: input?.rootDir !== undefined ? input.rootDir : settings.worktreeRootDir,
+      maxManagedWorktrees: input?.maxManagedWorktrees ?? settings.maxManagedWorktreesPerProject
+    })
+  }
+
+  async removeWorktree(
+    projectId: string,
+    input: RemoveWorktreeInput
+  ): Promise<RemoveWorktreeResult> {
+    this.deps.assertNotClosing()
+    if (this.deletingProjects.has(projectId)) throw new Error('项目正在删除，请稍候')
+    if (this.relocatingProjects.has(projectId)) throw new Error('项目路径正在修改中，请稍候')
+    const project = this.requireProject(projectId)
+    const rawPath = typeof input?.worktreePath === 'string' ? input.worktreePath.trim() : ''
+    const targetKey = normalizeWorktreePathKey(rawPath)
+    if (!targetKey) {
+      throw new WorktreeError('WORKTREE_INVALID_PATH', 'Worktree 路径不能为空。')
+    }
+
+    const listed = await this.deps.worktrees.list(project.rootPath, {
+      vcsType: project.vcsType,
+      includeStatus: false
+    })
+    const target = listed.find((w) => normalizeWorktreePathKey(w.path) === targetKey)
+    if (!target) {
+      throw new WorktreeError('WORKTREE_NOT_FOUND', `未找到已注册的 Worktree：${rawPath}`)
+    }
+    if (target.isMain || normalizeWorktreePathKey(target.path) === normalizeWorktreePathKey(project.rootPath)) {
+      throw new WorktreeError('WORKTREE_CANNOT_REMOVE_MAIN', '严禁删除主仓库 Worktree。')
+    }
+
+    const canonicalKey = normalizeWorktreePathKey(target.path)
+    if (this.removingWorktrees.has(canonicalKey)) {
+      throw new Error('该 Worktree 正在删除中，请勿重复操作')
+    }
+
+    // Scan sessions across ALL projects (e.g. monorepo sibling subdirectory projects sharing this Git repo)
+    const boundSessions = this.deps.repo.listAllSessionsByWorktreePath(target.path)
+    const busySessions = this.findBusySessions(boundSessions)
+    if (busySessions.length > 0) {
+      const previewTitles = busySessions
+        .slice(0, 2)
+        .map((s) => `「${s.title}」`)
+        .join('、')
+      const suffix = busySessions.length > 2 ? ` 等 ${busySessions.length} 个会话` : ''
+      throw new Error(
+        `该 Worktree 存在正在运行或等待审批/输入的会话（${previewTitles}${suffix}），请先停止后再删除 Worktree`
+      )
+    }
+
+    this.removingWorktrees.add(canonicalKey)
+    try {
+      // 1. Close idle adapter sessions bound to this worktree across all projects and revoke their Host MCP endpoints
+      await Promise.allSettled(
+        boundSessions.map(async (session) => {
+          try {
+            await this.deps.adapters[session.engine].closeSession(session.id)
+          } catch {
+            // Ignore cleanup errors for idle/unstarted adapter sessions
+          }
+          this.deps.hostMcp.revokeSessionEndpoint(session.id)
+          this.deps.clearSessionModelCache(session.id)
+          this.deps.clearSessionRateLimitCache(session.id)
+          this.deps.diffCoordinator.clearSessionUndoAndTurnState(session.id)
+        })
+      )
+      this.deps.assertNotClosing()
+
+      // Re-verify no session across any project became busy while awaiting adapter shutdown
+      const postCloseBound = this.deps.repo.listAllSessionsByWorktreePath(target.path)
+      const postCloseBusy = this.findBusySessions(postCloseBound)
+      if (postCloseBusy.length > 0) {
+        const previewTitles = postCloseBusy
+          .slice(0, 2)
+          .map((s) => `「${s.title}」`)
+          .join('、')
+        const suffix = postCloseBusy.length > 2 ? ` 等 ${postCloseBusy.length} 个会话` : ''
+        throw new Error(
+          `该 Worktree 在清理期间出现运行中会话（${previewTitles}${suffix}），已中止删除`
+        )
+      }
+
+      // 2. Close Patchbay PTY terminals across all projects whose cwd is equal to or inside this worktree
+      for (const term of this.deps.terminals.listAll()) {
+        if (isPathInsideOrEqual(target.path, term.cwd)) {
+          this.deps.terminals.close(term.terminalId)
+        }
+      }
+
+      // 3. Clear diffCoordinator cache and evict WorkspaceFileLock root keys (including all affected subdir effectiveRoots)
+      this.deps.diffCoordinator.clearProject(target.path)
+      this.deps.fileLock.evictRootKey(target.path)
+      const affectedProjectIds = new Set<string>([
+        projectId,
+        ...boundSessions.map((s) => s.projectId),
+        ...postCloseBound.map((s) => s.projectId)
+      ])
+      for (const affectedProjectId of affectedProjectIds) {
+        const affectedProject =
+          affectedProjectId === projectId ? project : this.deps.repo.getProject(affectedProjectId)
+        if (!affectedProject) continue
+        const effectiveRoot = await this.deps
+          .resolveValidatedProjectWorkRoot(affectedProject, target.path)
+          .catch(() => target.path)
+        if (normalizeWorktreePathKey(effectiveRoot) !== canonicalKey) {
+          this.deps.diffCoordinator.clearProject(effectiveRoot)
+          this.deps.fileLock.evictRootKey(effectiveRoot)
+        }
+      }
+
+      // 4. Execute git worktree remove (with retry on Windows EBUSY inside GitWorktreeService)
+      const result = await this.deps.worktrees.remove(project.rootPath, {
+        ...input,
+        worktreePath: target.path,
+        vcsType: project.vcsType
+      })
+
+      // 5. Clear SQLite worktree bindings across all projects while preserving sessions, messages, and usage_records
+      this.deps.repo.clearWorktreeBindingAcrossProjects(target.path)
+      return result
+    } finally {
+      this.removingWorktrees.delete(canonicalKey)
+    }
+  }
+
+  async pruneWorktrees(projectId: string): Promise<PruneWorktreesResult> {
+    this.deps.assertNotClosing()
+    const project = this.requireProject(projectId)
+    const result = await this.deps.worktrees.prune(project.rootPath, {
+      vcsType: project.vcsType
+    })
+    for (const prunedPath of result.prunedPaths) {
+      this.deps.diffCoordinator.clearProject(prunedPath)
+      this.deps.fileLock.evictRootKey(prunedPath)
+      this.deps.repo.clearWorktreeBindingAcrossProjects(prunedPath)
+    }
+    return result
+  }
+
   // ---------------- Session Groups & Session CRUD / Cascade Delete ----------------
 
   updateSessionGroup(
@@ -930,7 +1282,7 @@ export class SessionLifecycleService {
     }
   }
 
-  createSession(input: CreateSessionInput): Session {
+  createSession<T extends CreateSessionInput>(input: T): CreateSessionReturn<T> {
     if (this.deletingProjects.has(input.projectId)) throw new Error('项目正在删除')
     if (this.relocatingProjects.has(input.projectId)) throw new Error('项目路径正在修改，请稍候')
     const project = this.deps.repo.getProject(input.projectId)
@@ -942,14 +1294,62 @@ export class SessionLifecycleService {
     if (engine !== 'agy' && engine !== 'codex') {
       throw new Error(`不支持的目标引擎: ${String(engine)}`)
     }
+    const model = input.model !== undefined ? normalizeModelId(input.model) : resolved.model
+    const mode = input.mode ?? resolved.mode
+    if (input.worktree) {
+      return this.createSessionWithWorktree(project, input, input.worktree, engine, model, mode) as CreateSessionReturn<T>
+    }
+    const { worktree: _ignoredWorktree, ...repoInput } = input
     const session = this.deps.repo.createSession({
-      ...input,
+      ...repoInput,
       engine,
-      model: input.model !== undefined ? normalizeModelId(input.model) : resolved.model,
-      mode: input.mode ?? resolved.mode
+      model,
+      mode
     })
     this.deps.messageStore.writeMeta(session)
-    return session
+    return session as CreateSessionReturn<T>
+  }
+
+  private async createSessionWithWorktree(
+    project: Project,
+    input: CreateSessionInput,
+    worktreeInput: SessionWorktreeBindingInput,
+    engine: EngineId,
+    model: string | null,
+    mode: UnifiedMode
+  ): Promise<Session> {
+    this.deps.assertNotClosing()
+    const binding = await this.resolveWorktreeBinding(project, worktreeInput, input.title)
+    let createdSessionId: string | null = null
+    try {
+      this.deps.assertNotClosing()
+      if (this.deletingProjects.has(project.id)) throw new Error('项目正在删除')
+      const { worktree: _ignoredWorktree, ...repoInput } = input
+      const session = this.deps.repo.createSession({
+        ...repoInput,
+        engine,
+        model,
+        mode,
+        worktreePath: binding.worktreePath,
+        worktreeBranch: binding.worktreeBranch,
+        worktreeBaseRef: binding.worktreeBaseRef
+      })
+      createdSessionId = session.id
+      this.deps.messageStore.writeMeta(session)
+      return session
+    } catch (err) {
+      if (createdSessionId) {
+        try {
+          this.deps.repo.deleteSession(createdSessionId)
+        } catch {
+          // ignore rollback cleanup failure
+        }
+      }
+      if (binding.createdWorktree) {
+        await this.rollbackCreatedWorktree(project, binding.createdWorktree)
+      }
+      throw err
+    }
   }
 
   async switchEmptySessionEngine(sessionId: string, targetEngine: EngineId): Promise<Session> {
@@ -1239,58 +1639,108 @@ export class SessionLifecycleService {
     if (targetEngine !== 'agy' && targetEngine !== 'codex') {
       throw new Error(`不支持的目标引擎: ${String(targetEngine)}`)
     }
-    const adapter = this.deps.adapters[sourceSession.engine]
-    const canTryNative =
-      targetEngine === sourceSession.engine &&
-      Boolean(sourceSession.externalSessionId) &&
-      typeof adapter.forkExternalSession === 'function'
 
-    if (canTryNative) {
-      const newSessionId = crypto.randomUUID()
-      const isLatestMessage = targetIdx === sourceMessages.length - 1
-      const targetMessage = sourceMessages[targetIdx]!
-      const targetTurnId =
-        targetMessage.role === 'assistant' &&
-        typeof targetMessage.turnId === 'string' &&
-        targetMessage.turnId.trim()
-          ? targetMessage.turnId.trim()
-          : null
-      const sourceMeta = this.deps.messageStore.readMeta(sourceSession.id)
-      try {
-        const nativeFork = await adapter.forkExternalSession!(
-          {
-            sourceSessionId: sourceSession.id,
-            targetSessionId: newSessionId,
-            cwd: project.rootPath,
-            mode: input.mode ?? sourceSession.mode,
-            model: sourceSession.model,
-            thoughtLevel: sourceMeta?.thoughtLevel ?? null,
-            serviceTier: normalizeSessionServiceTier(sourceMeta?.serviceTier),
-            reasoningSummary: normalizeSessionReasoningSummary(sourceMeta?.reasoningSummary),
-            sourceExternalSessionId: sourceSession.externalSessionId!,
-            isLatestMessage,
-            lastTurnId: targetTurnId
-          },
-          this.deps.turnExecution.createAdapterCallbacks(project)
-        )
-        this.deps.assertNotClosing()
-        if (nativeFork?.externalSessionId) {
-          return this.deps.handoffPack.createNativeForkedSession({
-            input,
-            newSessionId,
-            externalSessionId: nativeFork.externalSessionId
-          })
-        }
-        this.deps.hostMcp.revokeSessionEndpoint(newSessionId)
-      } catch (err) {
-        this.deps.hostMcp.revokeSessionEndpoint(newSessionId)
-        if (this.deps.isDbClosed()) throw err
-        // Fall through to HandoffPackService Markdown handoff fork
+    let binding: ResolvedWorktreeBinding
+    if (input.worktree) {
+      binding = await this.resolveWorktreeBinding(
+        project,
+        input.worktree,
+        input.title ?? sourceSession.title
+      )
+    } else if (sourceSession.worktreePath?.trim()) {
+      const effectiveRoot = await this.deps.resolveSessionWorkRoot(sourceSession, project)
+      binding = {
+        worktreePath: sourceSession.worktreePath,
+        worktreeBranch: sourceSession.worktreeBranch ?? null,
+        worktreeBaseRef: sourceSession.worktreeBaseRef ?? null,
+        effectiveRoot
+      }
+    } else {
+      binding = {
+        worktreePath: null,
+        worktreeBranch: null,
+        worktreeBaseRef: null,
+        effectiveRoot: path.resolve(project.rootPath)
       }
     }
 
-    this.deps.assertNotClosing()
-    return this.deps.handoffPack.forkSessionFromMessage(input)
+    const effectiveProject =
+      binding.effectiveRoot === project.rootPath
+        ? project
+        : { ...project, rootPath: binding.effectiveRoot }
+    const worktreeMeta: SessionWorktreeMetadata = {
+      worktreePath: binding.worktreePath,
+      worktreeBranch: binding.worktreeBranch,
+      worktreeBaseRef: binding.worktreeBaseRef,
+      effectiveRoot: binding.effectiveRoot
+    }
+
+    try {
+      const adapter = this.deps.adapters[sourceSession.engine]
+      const canTryNative =
+        targetEngine === sourceSession.engine &&
+        Boolean(sourceSession.externalSessionId) &&
+        typeof adapter.forkExternalSession === 'function'
+
+      if (canTryNative) {
+        const newSessionId = crypto.randomUUID()
+        const isLatestMessage = targetIdx === sourceMessages.length - 1
+        const targetMessage = sourceMessages[targetIdx]!
+        const targetTurnId =
+          targetMessage.role === 'assistant' &&
+          typeof targetMessage.turnId === 'string' &&
+          targetMessage.turnId.trim()
+            ? targetMessage.turnId.trim()
+            : null
+        const sourceMeta = this.deps.messageStore.readMeta(sourceSession.id)
+        let nativeFork: AgentForkSessionResult | null = null
+        try {
+          nativeFork = await adapter.forkExternalSession!(
+            {
+              sourceSessionId: sourceSession.id,
+              targetSessionId: newSessionId,
+              cwd: binding.effectiveRoot,
+              mode: input.mode ?? sourceSession.mode,
+              model: sourceSession.model,
+              thoughtLevel: sourceMeta?.thoughtLevel ?? null,
+              serviceTier: normalizeSessionServiceTier(sourceMeta?.serviceTier),
+              reasoningSummary: normalizeSessionReasoningSummary(sourceMeta?.reasoningSummary),
+              sourceExternalSessionId: sourceSession.externalSessionId!,
+              isLatestMessage,
+              lastTurnId: targetTurnId
+            },
+            this.deps.turnExecution.createAdapterCallbacks(effectiveProject)
+          )
+        } catch (err) {
+          this.deps.hostMcp.revokeSessionEndpoint(newSessionId)
+          if (this.deps.isDbClosed()) throw err
+          // Fall through to HandoffPackService Markdown handoff fork
+        }
+        this.deps.assertNotClosing()
+        if (nativeFork?.externalSessionId) {
+          try {
+            return this.deps.handoffPack.createNativeForkedSession({
+              input,
+              newSessionId,
+              externalSessionId: nativeFork.externalSessionId,
+              worktreeBinding: worktreeMeta
+            })
+          } catch (err) {
+            this.deps.hostMcp.revokeSessionEndpoint(newSessionId)
+            throw err
+          }
+        }
+        this.deps.hostMcp.revokeSessionEndpoint(newSessionId)
+      }
+
+      this.deps.assertNotClosing()
+      return this.deps.handoffPack.forkSessionFromMessage(input, worktreeMeta)
+    } catch (err) {
+      if (binding.createdWorktree) {
+        await this.rollbackCreatedWorktree(project, binding.createdWorktree)
+      }
+      throw err
+    }
   }
 
   getSessionLineage(sessionId: string): SessionLineage {
@@ -1330,11 +1780,35 @@ export class SessionLifecycleService {
 
     this.deps.hostMcp.revokeAllSessionEndpoints()
 
-    // Close terminals belonging to projects that no longer exist or changed rootPath after restore
+    // Close terminals belonging to projects that no longer exist or changed rootPath after restore;
+    // keep terminals pointing at still-valid registered Git worktrees of the restored project.
     const restoredProjectsById = new Map(this.deps.repo.listProjects().map((p) => [p.id, p]))
+    const validWorktreesByProject = new Map<string, WorktreeInfo[]>()
     for (const term of this.deps.terminals.listAll()) {
       const restoredProject = restoredProjectsById.get(term.projectId)
-      if (!restoredProject || path.resolve(restoredProject.rootPath) !== path.resolve(term.cwd)) {
+      if (!restoredProject) {
+        this.deps.terminals.close(term.terminalId)
+        continue
+      }
+      if (
+        normalizeWorktreePathKey(restoredProject.rootPath) === normalizeWorktreePathKey(term.cwd)
+      ) {
+        continue
+      }
+      let isValidWorktreeTerminal = false
+      if (restoredProject.vcsType === 'git' && fs.existsSync(term.cwd)) {
+        let worktrees = validWorktreesByProject.get(restoredProject.id)
+        if (!worktrees) {
+          worktrees = await this.deps.worktrees
+            .list(restoredProject.rootPath, { vcsType: 'git', includeStatus: false })
+            .catch(() => [] as WorktreeInfo[])
+          validWorktreesByProject.set(restoredProject.id, worktrees)
+        }
+        isValidWorktreeTerminal = worktrees.some(
+          (wt) => !wt.bare && !wt.missing && isPathInsideOrEqual(wt.path, term.cwd)
+        )
+      }
+      if (!isValidWorktreeTerminal) {
         this.deps.terminals.close(term.terminalId)
       }
     }

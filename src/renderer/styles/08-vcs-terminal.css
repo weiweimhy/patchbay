@@ -126,6 +126,21 @@
   max-width: 110px;
 }
 
+.terminal-tab-wt-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 78px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 10px;
+  background: var(--tone-info-bg);
+  color: var(--tone-info-text);
+  border: 1px solid var(--tone-info-border);
+  flex-shrink: 0;
+}
+
 .terminal-tab-rename-wrap {
   display: inline-flex;
   align-items: center;

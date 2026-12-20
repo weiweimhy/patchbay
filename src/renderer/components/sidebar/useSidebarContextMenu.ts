@@ -14,6 +14,8 @@ import {
   FolderInput,
   FolderPlus,
   FolderSync,
+  GitBranch,
+  GitBranchPlus,
   Palette,
   Pencil,
   Pin,
@@ -33,7 +35,8 @@ import type {
   ProjectGroup,
   Session,
   SessionBatchAction,
-  SessionGroup
+  SessionGroup,
+  WorktreeInfo
 } from '@shared/types'
 import { canShowDetachedWindowAction } from '@shared/windowParams'
 import { useContextMenuStore, type ContextMenuItem } from '../../stores/contextMenuStore'
@@ -54,6 +57,12 @@ import {
   toggleSelectAllVisibleSessions,
   type SessionSnoozePreset
 } from '../../utils/leftSidebarHelpers'
+import {
+  countLinkedWorktrees,
+  getWorktreeActionDisabledReason,
+  shouldShowWorktreeEntriesForProject,
+  type WorktreeDialogRequest
+} from '../../utils/worktreeHelpers'
 import type { InlineEditTarget } from './InlineRenameInput'
 import type { useSidebarBatchActions } from './useSidebarBatchActions'
 import type { useSidebarDragDrop } from './useSidebarDragDrop'
@@ -75,6 +84,7 @@ export interface UseSidebarContextMenuParams {
   projects: Project[]
   sessionGroups: SessionGroup[]
   sessions: Session[]
+  worktreesByProject: Record<string, WorktreeInfo[]>
   activeSessionId: string | null
   settings: PatchbaySettings | null
   caps: RemoteCapabilityFlags
@@ -117,6 +127,8 @@ export interface UseSidebarContextMenuParams {
   openNewSessionGroupForm: (projectId: string) => void
   openProjectDefaultsSettings: (projectId: string) => void
   openRelocateProjectModal: (project: Project) => void
+  openWorktreeManager: (projectId: string) => void
+  openWorktreeDialog: (request: WorktreeDialogRequest) => void
   startInlineEdit: (target: InlineEditTarget, initialValue: string) => void
   setSelectedSessionIds: (ids: string[]) => void
   runBatchAction: (
@@ -613,6 +625,11 @@ export function useSidebarContextMenu(params: UseSidebarContextMenuParams) {
         isLocalElectron: hasLocalIpcBridge(),
         isRemote: caps.isRemote
       })
+      const showWorktreeEntries = shouldShowWorktreeEntriesForProject(project)
+      const worktreeCreateDisabledReason = getWorktreeActionDisabledReason(project, caps.isRemote)
+      const linkedWorktreeCount = showWorktreeEntries
+        ? countLinkedWorktrees(cur.worktreesByProject[project.id])
+        : 0
 
       const items: ContextMenuItem[] = [
         {
@@ -621,6 +638,30 @@ export function useSidebarContextMenu(params: UseSidebarContextMenuParams) {
           icon: menuIcon(Plus),
           onSelect: () => void cur.handleQuickCreateSession(project, null)
         },
+        ...(showWorktreeEntries
+          ? [
+              {
+                id: 'proj-new-session-worktree',
+                label: '在新 Worktree 中新建会话…',
+                icon: menuIcon(GitBranchPlus),
+                disabled: Boolean(worktreeCreateDisabledReason),
+                disabledReason: worktreeCreateDisabledReason ?? undefined,
+                onSelect: () =>
+                  cur.openWorktreeDialog({
+                    mode: 'create-session',
+                    projectId: project.id,
+                    groupId: null
+                  })
+              } satisfies ContextMenuItem,
+              {
+                id: 'proj-manage-worktrees',
+                label: '管理 Worktree…',
+                icon: menuIcon(GitBranch),
+                hint: linkedWorktreeCount > 0 ? `${linkedWorktreeCount} 个` : undefined,
+                onSelect: () => cur.openWorktreeManager(project.id)
+              } satisfies ContextMenuItem
+            ]
+          : []),
         {
           id: 'proj-new-session-group',
           label: '新建对话分组（单层）',
@@ -1045,6 +1086,12 @@ export function useSidebarContextMenu(params: UseSidebarContextMenuParams) {
         }))
       ]
 
+      const parentProject = cur.projectById.get(session.projectId) ?? null
+      const showForkWorktree = shouldShowWorktreeEntriesForProject(parentProject)
+      const forkWorktreeDisabledReason = parentProject
+        ? getWorktreeActionDisabledReason(parentProject, caps.isRemote)
+        : '未找到所属项目'
+
       const items: ContextMenuItem[] = [
         {
           id: 'sess-rename',
@@ -1054,6 +1101,24 @@ export function useSidebarContextMenu(params: UseSidebarContextMenuParams) {
           onSelect: () =>
             cur.startInlineEdit({ kind: 'session', id: session.id, source }, session.title)
         },
+        ...(showForkWorktree
+          ? [
+              {
+                id: 'sess-fork-worktree',
+                label: 'Fork 到新 Worktree…',
+                icon: menuIcon(GitBranchPlus),
+                disabled: Boolean(forkWorktreeDisabledReason),
+                disabledReason: forkWorktreeDisabledReason ?? undefined,
+                onSelect: () =>
+                  cur.openWorktreeDialog({
+                    mode: 'fork-session',
+                    projectId: session.projectId,
+                    sourceSessionId: session.id,
+                    upToMessageId: null
+                  })
+              } satisfies ContextMenuItem
+            ]
+          : []),
         {
           id: 'sess-pin',
           label: session.pinned ? '取消置顶' : '置顶到看板',

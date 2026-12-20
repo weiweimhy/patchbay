@@ -51,6 +51,10 @@ export interface ApprovalPolicyServiceDeps {
     isRemoteTriggered: boolean
     forceApproval: boolean
   }
+  resolveSessionWorkRootSync?: (
+    session: { worktreePath?: string | null },
+    project: Project
+  ) => string
 }
 
 function asReadonlyArray<T>(raw: readonly T[] | undefined): readonly T[] | null {
@@ -358,6 +362,13 @@ export class ApprovalPolicyService {
     }
 
     if (session) {
+      const storedProject = this.deps.repo.getProject(project.id)
+      const effectiveProjectRoot =
+        storedProject && project.rootPath !== storedProject.rootPath
+          ? project.rootPath
+          : session.worktreePath && this.deps.resolveSessionWorkRootSync
+            ? this.deps.resolveSessionWorkRootSync(session, project)
+            : project.rootPath
       const evalRes = evaluateApproval(
         {
           kind: event.kind,
@@ -370,7 +381,7 @@ export class ApprovalPolicyService {
         {
           isRemoteTriggered: security.isRemoteTriggered,
           forceApproval: security.forceApproval,
-          projectRootPath: project.rootPath
+          projectRootPath: effectiveProjectRoot
         }
       )
       if (evalRes.autoAllow && evalRes.matchedRule) {
@@ -528,17 +539,35 @@ export class ApprovalPolicyService {
       if (!session) throw new Error(`Session not found: ${sid}`)
       resolvedSessionId = session.id
       resolvedProjectId = session.projectId
-      projectRootPath = this.deps.repo.getProject(session.projectId)?.rootPath ?? null
+      const proj = this.deps.repo.getProject(session.projectId)
+      projectRootPath = proj
+        ? this.deps.resolveSessionWorkRootSync
+          ? this.deps.resolveSessionWorkRootSync(session, proj)
+          : session.worktreePath?.trim() || proj.rootPath
+        : null
     } else {
       let pid = input.projectId?.trim()
-      if (!pid && input.sessionId?.trim()) {
-        pid = this.deps.repo.getSession(input.sessionId.trim())?.projectId
+      const refSession = input.sessionId?.trim()
+        ? this.deps.repo.getSession(input.sessionId.trim())
+        : null
+      if (!pid && refSession) {
+        pid = refSession.projectId
       }
       if (!pid) throw new Error('添加项目级审批规则必须提供 projectId')
       const project = this.deps.repo.getProject(pid)
       if (!project) throw new Error(`Project not found: ${pid}`)
       resolvedProjectId = project.id
-      projectRootPath = project.rootPath
+      if (refSession && refSession.projectId === project.id && refSession.worktreePath?.trim()) {
+        projectRootPath = this.deps.resolveSessionWorkRootSync
+          ? this.deps.resolveSessionWorkRootSync(refSession, project)
+          : refSession.worktreePath.trim()
+      } else if (input.worktreePath?.trim()) {
+        projectRootPath = this.deps.resolveSessionWorkRootSync
+          ? this.deps.resolveSessionWorkRootSync({ worktreePath: input.worktreePath }, project)
+          : input.worktreePath.trim()
+      } else {
+        projectRootPath = project.rootPath
+      }
     }
 
     const normalizedPattern = normalizeRulePattern(input.kind, input.pattern ?? '', projectRootPath)

@@ -45,6 +45,7 @@ import {
 
 export interface WorkbenchHubViewProps {
   project: Project
+  worktreePath?: string | null
   scopedSession: Session | null
   sessionDiffs: readonly FileDiffSummary[]
   vcsKind: VcsKind
@@ -109,6 +110,7 @@ interface BackgroundTaskItem {
 
 export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
   project,
+  worktreePath,
   scopedSession,
   sessionDiffs,
   vcsKind,
@@ -179,8 +181,10 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
     let cancelled = false
     setSearching(true)
     const timer = window.setTimeout(() => {
-      void transport
-        .searchProjectFiles(project.id, trimmed, HUB_SEARCH_LIMIT)
+      void (worktreePath
+        ? transport.searchProjectFiles(project.id, trimmed, HUB_SEARCH_LIMIT, { worktreePath })
+        : transport.searchProjectFiles(project.id, trimmed, HUB_SEARCH_LIMIT)
+      )
         .then((matches) => {
           if (!cancelled) {
             setSearchMatches(matches)
@@ -199,7 +203,7 @@ export const WorkbenchHubView: React.FC<WorkbenchHubViewProps> = ({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [project.id, query])
+  }, [project.id, worktreePath, query])
 
   const diffStats = useMemo(() => {
     let added = 0

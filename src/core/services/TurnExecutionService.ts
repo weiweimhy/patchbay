@@ -62,6 +62,29 @@ const MODE_PRIVILEGE_RANK: Record<UnifiedMode, number> = {
   turbo: 3
 }
 
+export const MAX_COMPACT_REASON_LENGTH = 120
+const COMPACT_REASON_CONTROL_RE = /[\x00-\x1f\x7f\u2028\u2029]+/g
+
+export function normalizeCompactReason(raw: unknown): string {
+  if (typeof raw !== 'string') return '手动触发上下文压缩'
+  const cleaned = raw.replace(COMPACT_REASON_CONTROL_RE, ' ').replace(/\s+/g, ' ').trim()
+  if (!cleaned) return '手动触发上下文压缩'
+  return cleaned.slice(0, MAX_COMPACT_REASON_LENGTH)
+}
+
+export function clampRemoteTurnMode(
+  mode: UnifiedMode,
+  opts?: SendPromptOptions
+): UnifiedMode {
+  if (!opts?.isRemoteTriggered && !opts?.forceApproval) {
+    return mode
+  }
+  if (opts.forceApproval) {
+    return mode === 'read-only' ? 'read-only' : 'approve-edits'
+  }
+  return mode === 'turbo' ? 'auto' : mode
+}
+
 export type SendPromptInput = {
   sessionId: string
   text: string
@@ -134,6 +157,7 @@ export interface TurnExecutionServiceDeps {
   isDeletingSession: (sessionId: string) => boolean
   isDeletingProject: (projectId: string) => boolean
   isSwitchingEngine: (sessionId: string) => boolean
+  isWorktreeRemoving?: (worktreePath: string | null | undefined) => boolean
   getClosingBaseline: (
     sessionId: string
   ) => { turnToken?: string; promise: Promise<void> } | undefined
@@ -156,6 +180,7 @@ export interface TurnExecutionServiceDeps {
     session: Session | null,
     rateLimit: RateLimitInfo
   ) => void
+  resolveSessionWorkRoot?: (session: Session, project: Project) => Promise<string>
 }
 
 export function normalizeSessionServiceTier(raw: unknown): string | null {
@@ -271,9 +296,11 @@ export class TurnExecutionService {
     forceApproval: boolean
   } {
     const turn = this.activeTurns.get(sessionId)
+    const compacting =
+      this.compactingSessions.has(sessionId) || this.compactingTokens.has(sessionId)
     return {
       isRemoteTriggered: turn?.isRemoteTriggered === true,
-      forceApproval: turn?.forceApproval === true
+      forceApproval: turn?.forceApproval === true || compacting
     }
   }
 
@@ -492,6 +519,14 @@ export class TurnExecutionService {
     })
   }
 
+  private async resolveEffectiveProject(session: Session, project: Project): Promise<Project> {
+    if (!session.worktreePath?.trim() || !this.deps.resolveSessionWorkRoot) {
+      return project
+    }
+    const effectiveRoot = await this.deps.resolveSessionWorkRoot(session, project)
+    return effectiveRoot === project.rootPath ? project : { ...project, rootPath: effectiveRoot }
+  }
+
   private async restartAdapter(session: Session, project: Project): Promise<SessionRuntimeInfo> {
     const sessionId = session.id
     const adapter = this.deps.adapters[session.engine]
@@ -508,10 +543,11 @@ export class TurnExecutionService {
       const savedThoughtLevel = savedMeta?.thoughtLevel ?? null
       const savedServiceTier = normalizeSessionServiceTier(savedMeta?.serviceTier)
       const savedReasoningSummary = normalizeSessionReasoningSummary(savedMeta?.reasoningSummary)
+      const effectiveProject = await this.resolveEffectiveProject(session, project)
       const start = {
         requireResume: true,
         sessionId,
-        cwd: project.rootPath,
+        cwd: effectiveProject.rootPath,
         mode: session.mode,
         model: session.model,
         thoughtLevel: savedThoughtLevel,
@@ -521,7 +557,7 @@ export class TurnExecutionService {
       }
       const externalSessionId = await adapter.ensureSession(
         start,
-        this.createAdapterCallbacks(project)
+        this.createAdapterCallbacks(effectiveProject)
       )
       this.deps.assertNotClosing()
       const latestError = this.recoverableErrorsBySession.get(sessionId)
@@ -870,6 +906,9 @@ export class TurnExecutionService {
     }
     const session = this.deps.repo.getSession(input.sessionId)
     if (!session) throw new Error(`Session not found: ${input.sessionId}`)
+    if (session.worktreePath && this.deps.isWorktreeRemoving?.(session.worktreePath)) {
+      throw new Error('当前会话绑定的 Worktree 正在删除中，无法发起新回合。')
+    }
     const project = this.deps.repo.getProject(session.projectId)
     if (!project) throw new Error(`Project not found: ${session.projectId}`)
 
@@ -921,7 +960,7 @@ export class TurnExecutionService {
       aborted: false,
       isRemoteTriggered: opts?.isRemoteTriggered === true,
       forceApproval: opts?.forceApproval === true,
-      mode: input.mode ?? session.mode,
+      mode: clampRemoteTurnMode(input.mode ?? session.mode, opts),
       requestedModel: effectiveModel,
       assistantMessageId,
       startedAt: Date.now(),
@@ -941,7 +980,15 @@ export class TurnExecutionService {
       this.deps.isDbClosed()
 
     try {
-      let effectiveMode = input.mode ?? session.mode
+      const effectiveProject = await this.resolveEffectiveProject(session, project)
+      if (cancelled()) return
+      if (
+        this.deps.isWorktreeRemoving?.(session.worktreePath) ||
+        this.deps.isWorktreeRemoving?.(effectiveProject.rootPath)
+      ) {
+        throw new Error('当前会话绑定的 Worktree 正在删除中，无法发起新回合。')
+      }
+      let effectiveMode = clampRemoteTurnMode(input.mode ?? session.mode, opts)
       const initialModeVersion = this.modeVersionBySession.get(session.id) ?? 0
       const effectiveReferencedSessionIds =
         input.referencedSessionIds !== undefined
@@ -1007,7 +1054,7 @@ export class TurnExecutionService {
           resolvedPrompt = {
             promptText: this.deps.handoffPack.buildRewindPromptForPrefix({
               projectName: project.name,
-              projectRootPath: project.rootPath,
+              projectRootPath: effectiveProject.rootPath,
               session: resetSession,
               prefixMessages: rewindPrefixMessages,
               userPrompt: resolvedSessionRefs.promptText
@@ -1094,7 +1141,11 @@ export class TurnExecutionService {
       if ((this.modeVersionBySession.get(session.id) ?? 0) !== initialModeVersion) {
         const refreshedBeforeMode = this.deps.repo.getSession(session.id)
         if (!refreshedBeforeMode) return
-        effectiveMode = refreshedBeforeMode.mode
+        effectiveMode = clampRemoteTurnMode(refreshedBeforeMode.mode, opts)
+        if (effectiveMode !== refreshedBeforeMode.mode) {
+          await this.deps.adapters[session.engine].setMode(session.id, effectiveMode)
+          if (cancelled()) return
+        }
       } else if (effectiveMode !== session.mode) {
         await this.deps.adapters[session.engine].setMode(session.id, effectiveMode)
         if (cancelled()) return
@@ -1105,7 +1156,7 @@ export class TurnExecutionService {
       const turnAdapter = this.deps.adapters[session.engine]
       const requireToolEvidence =
         turnAdapter instanceof AgyAcpAdapter || turnAdapter instanceof CodexAppServerAdapter
-      await this.deps.turnBaselines.begin(session.id, project, cancelled, {
+      await this.deps.turnBaselines.begin(session.id, effectiveProject, cancelled, {
         requireToolEvidence,
         turnToken: turnBuffer.baselineToken
       })
@@ -1124,7 +1175,16 @@ export class TurnExecutionService {
       if (!latestSession) return
       const currentModeVersion = this.modeVersionBySession.get(session.id) ?? 0
       if (currentModeVersion !== initialModeVersion) {
-        effectiveMode = latestSession.mode
+        effectiveMode = clampRemoteTurnMode(latestSession.mode, opts)
+      } else {
+        effectiveMode = clampRemoteTurnMode(effectiveMode, opts)
+      }
+      if (
+        (opts?.isRemoteTriggered || opts?.forceApproval) &&
+        effectiveMode !== latestSession.mode
+      ) {
+        await this.deps.adapters[session.engine].setMode(session.id, effectiveMode)
+        if (cancelled()) return
       }
       turnBuffer.mode = effectiveMode
 
@@ -1172,7 +1232,27 @@ export class TurnExecutionService {
       if (cancelled()) return
 
       const adapter = this.deps.adapters[session.engine]
-      const callbacks = this.createAdapterCallbacks(project, turnBuffer)
+      const callbacks = this.createAdapterCallbacks(effectiveProject, turnBuffer)
+
+      if (opts?.isRemoteTriggered || opts?.forceApproval) {
+        while (this.pendingModeUpdates.has(session.id)) {
+          await this.pendingModeUpdates.get(session.id)?.catch(() => {})
+          if (cancelled()) return
+        }
+        const preSendSession = this.deps.repo.getSession(session.id)
+        if (!preSendSession) return
+        const candidateMode =
+          (this.modeVersionBySession.get(session.id) ?? 0) !== initialModeVersion
+            ? preSendSession.mode
+            : effectiveMode
+        effectiveMode = clampRemoteTurnMode(candidateMode, opts)
+        turnBuffer.mode = effectiveMode
+        if (preSendSession.mode !== effectiveMode) {
+          await adapter.setMode(session.id, effectiveMode)
+          if (cancelled()) return
+          this.deps.repo.updateSession(session.id, { mode: effectiveMode })
+        }
+      }
 
       // Apply session Always-on Skill uniformly and idempotently across all entry points (remote, switch-engine, host MCP, desktop)
       const pinnedSkill = this.deps.getSessionPinnedSkill(session.id)
@@ -1188,7 +1268,7 @@ export class TurnExecutionService {
       await adapter.sendPrompt(
         {
           sessionId: session.id,
-          cwd: project.rootPath,
+          cwd: effectiveProject.rootPath,
           text: outboundPromptText,
           mode: effectiveMode,
           model: effectiveModel,
@@ -1733,9 +1813,10 @@ export class TurnExecutionService {
     }
     const existingCompact = this.compactingSessions.get(sessionId)
     if (existingCompact) return existingCompact
+    const safeReason = normalizeCompactReason(reason)
     const compactToken = Symbol('compact')
     this.compactingTokens.set(sessionId, compactToken)
-    const task = this.runCompact(sessionId, reason, compactToken)
+    const task = this.runCompact(sessionId, safeReason, compactToken)
     this.compactingSessions.set(sessionId, task)
     try {
       await task
@@ -1764,14 +1845,15 @@ export class TurnExecutionService {
     const project = this.deps.repo.getProject(session.projectId)
     if (!project) throw new Error(`Project not found: ${session.projectId}`)
 
+    const effectiveProject = await this.resolveEffectiveProject(session, project)
     const messages = await this.deps.messageStore.readMessagesAsync(sessionId)
     const changedFiles = (
-      await this.deps.diff.listSessionDiffsAsync(sessionId, project.rootPath)
+      await this.deps.diff.listSessionDiffsAsync(sessionId, effectiveProject.rootPath)
     ).map((b) => b.relPath)
     const checkpoint = this.deps.autoCompact.writeCheckpoint({
       session,
       messages,
-      triggerReason: reason,
+      triggerReason: normalizeCompactReason(reason),
       changedFiles
     })
 
@@ -1794,7 +1876,7 @@ export class TurnExecutionService {
       createdAt: checkpoint.createdAt
     })
 
-    const callbacks = this.createAdapterCallbacks(project)
+    const callbacks = this.createAdapterCallbacks(effectiveProject)
     const compactStartedAt = Date.now()
     this.compactUsageBySession.delete(sessionId)
     try {

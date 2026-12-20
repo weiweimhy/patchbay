@@ -634,6 +634,7 @@ export interface SessionReferenceServiceDeps {
   messageStore: SessionMessageStore
   diff: DiffService
   hasActiveTurn: (sessionId: string) => boolean
+  resolveSessionWorkRoot?: (session: Session, project: Project) => Promise<string>
 }
 
 export interface ResolvedSessionReferencesResult {
@@ -694,11 +695,16 @@ export class SessionReferenceService {
 
     const loaded = await Promise.all(
       resolvedEntries.map(async ({ session, project }) => {
+        const effectiveRoot = project
+          ? session.worktreePath && this.deps.resolveSessionWorkRoot
+            ? await this.deps.resolveSessionWorkRoot(session, project).catch(() => project.rootPath)
+            : project.rootPath
+          : null
         const [messages, diffs] = await Promise.all([
           this.deps.messageStore.readMessagesAsync(session.id).catch(() => [] as ChatMessage[]),
-          project
+          effectiveRoot
             ? this.deps.diff
-                .listSessionDiffsAsync(session.id, project.rootPath)
+                .listSessionDiffsAsync(session.id, effectiveRoot)
                 .catch(() => [] as FileDiffSummary[])
             : Promise.resolve([] as FileDiffSummary[])
         ])

@@ -113,6 +113,7 @@ export function buildFilePathContextMenuItems({
 export interface BuildWorkbenchFileContextMenuParams {
   projectId: string
   projectRootPath: string
+  worktreePath?: string | null
   relPath: string
   line?: number
   isDirectory?: boolean
@@ -129,6 +130,7 @@ export interface BuildWorkbenchFileContextMenuParams {
 export function buildWorkbenchFileContextMenu({
   projectId,
   projectRootPath,
+  worktreePath,
   relPath,
   line = 1,
   isDirectory = false,
@@ -187,7 +189,8 @@ export function buildWorkbenchFileContextMenu({
             projectId,
             relPath,
             line: isDirectory ? undefined : line,
-            column: isDirectory ? undefined : 1
+            column: isDirectory ? undefined : 1,
+            ...(worktreePath ? { worktreePath } : {})
           })
         }
       },

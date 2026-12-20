@@ -20,6 +20,7 @@ import {
   Copy,
   CornerUpLeft,
   FileText,
+  GitBranchPlus,
   Loader2,
   MessageSquare,
   Minimize2,
@@ -191,6 +192,9 @@ export interface ChatMessageCardProps {
   retryDisabled?: boolean
   isRetrying?: boolean
   onForkFromMessage?: (messageId: string) => void
+  onForkToWorktreeFromMessage?: (messageId: string) => void
+  forkToWorktreeDisabled?: boolean
+  forkToWorktreeDisabledReason?: string | null
   onSetFeedback?: (messageId: string, feedback: ChatMessageFeedback | null) => void
   onOpenWorkspacePath?: OpenWorkspacePathHandler
   onInspectSubagent?: (callId: string) => void
@@ -231,6 +235,9 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
     retryDisabled = false,
     isRetrying = false,
     onForkFromMessage,
+    onForkToWorktreeFromMessage,
+    forkToWorktreeDisabled = false,
+    forkToWorktreeDisabledReason = null,
     onSetFeedback,
     onOpenWorkspacePath,
     onInspectSubagent,
@@ -773,6 +780,18 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
                 onClick={() => onForkFromMessage(msg.id)}
               >
                 {isForking ? <Loader2 size={14} className="spin" /> : <ForkArrowIcon size={14} />}
+              </button>
+            )}
+            {onForkToWorktreeFromMessage && (
+              <button
+                type="button"
+                className="msg-footer-icon-btn"
+                title={forkToWorktreeDisabledReason ?? 'Fork 到新 Worktree…'}
+                aria-label="Fork 到新 Worktree"
+                disabled={forkDisabled || isForking || forkToWorktreeDisabled}
+                onClick={() => onForkToWorktreeFromMessage(msg.id)}
+              >
+                <GitBranchPlus size={14} />
               </button>
             )}
             {onSetFeedback && (

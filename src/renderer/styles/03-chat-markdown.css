@@ -79,6 +79,79 @@
   white-space: nowrap;
 }
 
+/* P10.4: Worktree Branch Capsule in ChatHeaderBar */
+.chat-worktree-capsule {
+  display: inline-flex;
+  align-items: center;
+  max-width: 184px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid var(--tone-info-border);
+  background: var(--tone-info-bg);
+  color: var(--tone-info-text);
+  overflow: hidden;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.chat-worktree-capsule.is-missing {
+  border-color: var(--tone-warn-border);
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-text);
+}
+
+.chat-worktree-capsule-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 6px 0 7px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: var(--mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.chat-worktree-capsule-main:hover {
+  background: rgba(var(--ink-rgb), 0.08);
+}
+
+.chat-worktree-capsule-glyph {
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.chat-worktree-capsule-label {
+  min-width: 0;
+  max-width: 120px;
+}
+
+.chat-worktree-capsule-warn {
+  flex-shrink: 0;
+}
+
+.chat-worktree-capsule-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 100%;
+  padding: 0;
+  border: none;
+  border-left: 1px solid rgba(var(--ink-rgb), 0.12);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.chat-worktree-capsule-copy:hover {
+  background: rgba(var(--ink-rgb), 0.1);
+}
+
 .chat-header-right {
   display: flex;
   align-items: center;
@@ -1365,6 +1438,8 @@
 
 .md-mermaid-stage {
   display: block;
+  position: relative;
+  contain: layout paint;
   padding: 16px 14px;
   overflow-x: auto;
   overflow-y: hidden;

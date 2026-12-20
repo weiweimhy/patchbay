@@ -25,6 +25,7 @@ import {
 } from './lifecycle/WindowsAppIdentity'
 import { installPluginSecurityGuard } from './plugins/PluginSecurityGuard'
 import {
+  installDefaultSessionPermissionGuards,
   installMainProcessErrorGuards,
   installProductionRendererCsp,
   isSafeWindowOpenUrl
@@ -600,6 +601,14 @@ if (!hasSingleInstanceLock) {
         session.defaultSession,
         Boolean(process.env['ELECTRON_RENDERER_URL'])
       )
+      installDefaultSessionPermissionGuards(session.defaultSession, {
+        onDenied: (permission, kind) => {
+          diagnosticLogger?.logWithSnapshot('WARN', 'security.permission.denied', {
+            permission,
+            kind
+          })
+        }
+      })
 
       const defaultPaths = createPatchbayPaths()
       diagnosticLogger = new DiagnosticLogger({
@@ -803,6 +812,9 @@ if (!hasSingleInstanceLock) {
     }
 
     createMainWindow()
+
+    // Idle-time background FTS5 full-text search index reconciliation (2s initial delay, yields when busy)
+    core.sessionSearch.scheduleBackgroundReconcile()
 
     // Auto-start loopback-only gateway if explicitly enabled in settings (never blocks startup)
     if (core.getSettings().remoteGateway?.enabled) {

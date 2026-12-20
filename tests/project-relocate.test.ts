@@ -504,7 +504,7 @@ describe('Project relocation & legacy workspace link remapping', () => {
     core.repo.updateSession(session.id, { externalSessionId: 'ext-old-123' })
 
     // Create a session baseline & accept diff hunk in dirA so DiffService.undoStacks holds a snapshot
-    core.captureBaseline(session.id, 'app.txt')
+    await core.captureBaseline(session.id, 'app.txt')
     fs.writeFileSync(path.join(dirA, 'app.txt'), 'v2\n', 'utf8')
     await core.acceptAllDiff(session.id, 'app.txt')
     const viewBefore = await core.getFileDiff(proj.id, 'app.txt', {

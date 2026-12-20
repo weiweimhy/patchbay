@@ -7,6 +7,7 @@ import type {
   FileDiffSummary,
   ForkSessionInput,
   ForkSessionResult,
+  Project,
   Session,
   SessionLineage,
   SwitchSessionEngineInput,
@@ -149,12 +150,20 @@ function formatVcsSummary(vcsType: string, files: VcsFileStatus[]): string {
   return `${vcsType.toUpperCase()} 共 ${files.length} 个改动文件（${parts.join(', ')}）`
 }
 
+export interface SessionWorktreeMetadata {
+  worktreePath: string | null
+  worktreeBranch: string | null
+  worktreeBaseRef: string | null
+  effectiveRoot?: string
+}
+
 export interface HandoffPackServiceDeps {
   repo: PatchbayRepository
   handoffs: HandoffStore
   messageStore: SessionMessageStore
   diff: DiffService
   vcs: VcsService
+  resolveSessionWorkRoot?: (session: Session, project: Project) => Promise<string>
 }
 
 /**
@@ -190,8 +199,12 @@ export class HandoffPackService {
     this.assertValidSwitchTarget(session.engine, targetEngine)
 
     const now = Date.now()
+    const effectiveRoot =
+      session.worktreePath?.trim() && this.deps.resolveSessionWorkRoot
+        ? await this.deps.resolveSessionWorkRoot(session, project)
+        : project.rootPath
     const messages = await this.deps.messageStore.readMessagesAsync(session.id)
-    const sessionDiffs = await this.deps.diff.listSessionDiffsAsync(session.id, project.rootPath)
+    const sessionDiffs = await this.deps.diff.listSessionDiffsAsync(session.id, effectiveRoot)
     const pendingDiffs = sessionDiffs.filter(
       (d) => d.status === 'modified' || d.status === 'added' || d.status === 'deleted'
     )
@@ -203,7 +216,7 @@ export class HandoffPackService {
       vcsSummary = formatVcsSummary('none', [])
     } else {
       try {
-        vcsFiles = await this.deps.vcs.getStatus(project.rootPath, project.vcsType)
+        vcsFiles = await this.deps.vcs.getStatus(effectiveRoot, project.vcsType)
         vcsSummary = formatVcsSummary(project.vcsType, vcsFiles)
       } catch (err) {
         vcsSummary = `${project.vcsType.toUpperCase()} 状态读取失败：${
@@ -214,7 +227,7 @@ export class HandoffPackService {
 
     const handoffMarkdown = this.buildHandoffMarkdown({
       projectName: project.name,
-      projectRootPath: project.rootPath,
+      projectRootPath: effectiveRoot,
       vcsType: project.vcsType,
       session,
       targetEngine,
@@ -266,7 +279,10 @@ export class HandoffPackService {
         model: input.model !== undefined ? input.model : null,
         mode: input.mode ?? sourceSession.mode,
         parentSessionId: sourceSession.id,
-        handoffPath: handoff.filePath
+        handoffPath: handoff.filePath,
+        worktreePath: sourceSession.worktreePath ?? null,
+        worktreeBranch: sourceSession.worktreeBranch ?? null,
+        worktreeBaseRef: sourceSession.worktreeBaseRef ?? null
       })
     } catch (err) {
       this.deps.handoffs.delete(newSessionId, fileName)
@@ -299,7 +315,10 @@ export class HandoffPackService {
     }
   }
 
-  forkSessionFromMessage(input: ForkSessionInput): ForkSessionResult {
+  forkSessionFromMessage(
+    input: ForkSessionInput,
+    worktreeBinding?: SessionWorktreeMetadata
+  ): ForkSessionResult {
     const sourceSession = this.deps.repo.getSession(input.sourceSessionId)
     if (!sourceSession) throw new Error(`Session not found: ${input.sourceSessionId}`)
     const project = this.deps.repo.getProject(sourceSession.projectId)
@@ -316,6 +335,20 @@ export class HandoffPackService {
       throw new Error(`Message not found in source session: ${input.upToMessageId}`)
     }
 
+    const resolvedWorktreePath =
+      worktreeBinding !== undefined
+        ? worktreeBinding.worktreePath
+        : (sourceSession.worktreePath ?? null)
+    const resolvedWorktreeBranch =
+      worktreeBinding !== undefined
+        ? worktreeBinding.worktreeBranch
+        : (sourceSession.worktreeBranch ?? null)
+    const resolvedWorktreeBaseRef =
+      worktreeBinding !== undefined
+        ? worktreeBinding.worktreeBaseRef
+        : (sourceSession.worktreeBaseRef ?? null)
+    const effectiveRoot = worktreeBinding?.effectiveRoot || resolvedWorktreePath || project.rootPath
+
     const prefixMessages = sourceMessages.slice(0, targetIdx + 1)
     const sourceMeta = this.deps.messageStore.readMeta(sourceSession.id)
     const now = Date.now()
@@ -323,11 +356,14 @@ export class HandoffPackService {
     const fileName = buildForkFileName(targetEngine, now)
     const forkMarkdown = this.buildForkContextMarkdown({
       projectName: project.name,
-      projectRootPath: project.rootPath,
+      projectRootPath: effectiveRoot,
       session: sourceSession,
       upToMessageId: input.upToMessageId,
       prefixMessages,
-      generatedAt: now
+      generatedAt: now,
+      worktreePath: resolvedWorktreePath,
+      worktreeBranch: resolvedWorktreeBranch,
+      worktreeBaseRef: resolvedWorktreeBaseRef
     })
     const handoff = this.deps.handoffs.write(newSessionId, fileName, `${forkMarkdown}\n`)
 
@@ -342,7 +378,10 @@ export class HandoffPackService {
         model: sameEngine ? sourceSession.model : null,
         mode: input.mode ?? sourceSession.mode,
         parentSessionId: sourceSession.id,
-        handoffPath: handoff.filePath
+        handoffPath: handoff.filePath,
+        worktreePath: resolvedWorktreePath,
+        worktreeBranch: resolvedWorktreeBranch,
+        worktreeBaseRef: resolvedWorktreeBaseRef
       })
     } catch (err) {
       this.deps.handoffs.delete(newSessionId, fileName)
@@ -398,8 +437,9 @@ export class HandoffPackService {
     input: ForkSessionInput
     newSessionId: string
     externalSessionId: string
+    worktreeBinding?: SessionWorktreeMetadata
   }): ForkSessionResult {
-    const { input, newSessionId, externalSessionId } = params
+    const { input, newSessionId, externalSessionId, worktreeBinding } = params
     const sourceSession = this.deps.repo.getSession(input.sourceSessionId)
     if (!sourceSession) throw new Error(`Session not found: ${input.sourceSessionId}`)
     const project = this.deps.repo.getProject(sourceSession.projectId)
@@ -410,6 +450,19 @@ export class HandoffPackService {
     if (targetIdx < 0) {
       throw new Error(`Message not found in source session: ${input.upToMessageId}`)
     }
+
+    const resolvedWorktreePath =
+      worktreeBinding !== undefined
+        ? worktreeBinding.worktreePath
+        : (sourceSession.worktreePath ?? null)
+    const resolvedWorktreeBranch =
+      worktreeBinding !== undefined
+        ? worktreeBinding.worktreeBranch
+        : (sourceSession.worktreeBranch ?? null)
+    const resolvedWorktreeBaseRef =
+      worktreeBinding !== undefined
+        ? worktreeBinding.worktreeBaseRef
+        : (sourceSession.worktreeBaseRef ?? null)
 
     const prefixMessages = sourceMessages.slice(0, targetIdx + 1)
     const sourceMeta = this.deps.messageStore.readMeta(sourceSession.id)
@@ -422,7 +475,10 @@ export class HandoffPackService {
       model: sourceSession.model,
       mode: input.mode ?? sourceSession.mode,
       parentSessionId: sourceSession.id,
-      handoffPath: null
+      handoffPath: null,
+      worktreePath: resolvedWorktreePath,
+      worktreeBranch: resolvedWorktreeBranch,
+      worktreeBaseRef: resolvedWorktreeBaseRef
     })
 
     try {
@@ -631,6 +687,15 @@ export class HandoffPackService {
       '## 1. 会话与工作区元信息',
       '',
       `- **所属项目**：${projectName} (\`${projectRootPath}\`)`,
+      ...(session.worktreePath
+        ? [
+            `- **当前 Worktree**：\`${projectRootPath}\`${
+              session.worktreeBranch
+                ? `（分支 \`${session.worktreeBranch}\`${session.worktreeBaseRef ? `，基线 \`${session.worktreeBaseRef}\`` : ''}）`
+                : ''
+            }`
+          ]
+        : []),
       `- **VCS 类型**：\`${vcsType}\``,
       `- **原会话标题**：${session.title}`,
       `- **原会话 ID**：\`${session.id}\``,
@@ -718,15 +783,36 @@ export class HandoffPackService {
     upToMessageId: string
     prefixMessages: ChatMessage[]
     generatedAt: number
+    worktreePath?: string | null
+    worktreeBranch?: string | null
+    worktreeBaseRef?: string | null
   }): string {
-    const { projectName, projectRootPath, session, upToMessageId, prefixMessages, generatedAt } =
-      params
+    const {
+      projectName,
+      projectRootPath,
+      session,
+      upToMessageId,
+      prefixMessages,
+      generatedAt,
+      worktreePath,
+      worktreeBranch,
+      worktreeBaseRef
+    } = params
     const lines: string[] = [
       `# 会话分支上下文：${session.title}`,
       '',
       '## 1. 分支元信息',
       '',
       `- **所属项目**：${projectName} (\`${projectRootPath}\`)`,
+      ...(worktreePath
+        ? [
+            `- **目标 Worktree**：\`${projectRootPath}\`${
+              worktreeBranch
+                ? `（分支 \`${worktreeBranch}\`${worktreeBaseRef ? `，基线 \`${worktreeBaseRef}\`` : ''}）`
+                : ''
+            }`
+          ]
+        : []),
       `- **源会话标题**：${session.title}`,
       `- **源会话 ID**：\`${session.id}\``,
       `- **分支节点消息 ID**：\`${upToMessageId}\``,

@@ -14,6 +14,7 @@ import {
   type IpcInvokePayload,
   type IpcInvokeResponse
 } from '@shared/ipc'
+import { formatDiagnosticZipFileName } from '@core/diagnostics/DiagnosticBundleService'
 import { parseExternalLocalFileHref, parseLiteralLocalFilePath } from '@core/files/FileTreeService'
 import {
   getSessionMessagesAsync,
@@ -27,6 +28,8 @@ import {
   resolveLocalOpenTargetDecision
 } from '../security/mainSecurityHelpers'
 import type {
+  DiagnosticZipExportOptions,
+  DiagnosticZipExportResult,
   DiffReviewDispatchInput,
   DiffReviewDispatchResult,
   MarkdownExportOptions,
@@ -54,6 +57,10 @@ const ALLOWED_CORE_METHOD_LIST = [
   'relocateProject',
   'deleteProject',
   'reorderProjects',
+  'listWorktrees',
+  'createWorktree',
+  'removeWorktree',
+  'pruneWorktrees',
   'createSessionGroup',
   'updateSessionGroup',
   'deleteSessionGroup',
@@ -66,6 +73,8 @@ const ALLOWED_CORE_METHOD_LIST = [
   'deleteSession',
   'getSessionMessages',
   'searchSessionMessages',
+  'getSearchIndexStatus',
+  'rebuildSearchIndex',
   'setMessageFeedback',
   'getSessionRuntime',
   'getSessionUsageSummary',
@@ -668,6 +677,82 @@ export function registerIpcBridge(
             ? res.filePath
             : `${res.filePath.replace(/\.gz$/i, '')}${suffix}`
           const exported = await core.exportBackupArchive(targetPath)
+          return { ok: true, data: exported }
+        }
+
+        if (method === 'exportDiagnosticsZip') {
+          const rawOptions = args[0]
+          if (args.length > 1 || typeof rawOptions === 'string') {
+            return {
+              ok: false,
+              error: '安全策略禁止通过 IPC 直接传入任意诊断包导出路径，请使用系统文件保存对话框'
+            }
+          }
+          if (rawOptions !== undefined) {
+            if (typeof rawOptions !== 'object' || rawOptions === null || Array.isArray(rawOptions)) {
+              return { ok: false, error: '无效的诊断包导出参数' }
+            }
+            const optionKeys = Object.keys(rawOptions)
+            if (
+              optionKeys.some((key) =>
+                ['destPath', 'filePath', 'targetPath', 'outputPath', 'path'].includes(key)
+              )
+            ) {
+              return {
+                ok: false,
+                error: '安全策略禁止通过 IPC 直接传入任意诊断包导出路径，请使用系统文件保存对话框'
+              }
+            }
+            if (optionKeys.some((key) => key !== 'includeMainLog' && key !== 'includeRemoteAudit')) {
+              return { ok: false, error: '无效的诊断包导出参数' }
+            }
+          }
+          const optsRecord = rawOptions as Record<string, unknown> | undefined
+          if (
+            (optsRecord?.includeMainLog !== undefined &&
+              typeof optsRecord.includeMainLog !== 'boolean') ||
+            (optsRecord?.includeRemoteAudit !== undefined &&
+              typeof optsRecord.includeRemoteAudit !== 'boolean')
+          ) {
+            return { ok: false, error: '无效的诊断包导出参数' }
+          }
+          const safeOptions: DiagnosticZipExportOptions = {
+            ...(typeof optsRecord?.includeMainLog === 'boolean'
+              ? { includeMainLog: optsRecord.includeMainLog }
+              : {}),
+            ...(typeof optsRecord?.includeRemoteAudit === 'boolean'
+              ? { includeRemoteAudit: optsRecord.includeRemoteAudit }
+              : {})
+          }
+          const defaultName = formatDiagnosticZipFileName()
+          const saveOpts = {
+            title: '导出 Patchbay 脱敏诊断包 (.zip)',
+            defaultPath: defaultName,
+            filters: [{ name: 'Patchbay Diagnostics (*.zip)', extensions: ['zip'] }]
+          }
+          const res = dialogHost
+            ? await dialog.showSaveDialog(dialogHost, saveOpts)
+            : await dialog.showSaveDialog(saveOpts)
+          if (res.canceled || !res.filePath) {
+            const canceledResult: DiagnosticZipExportResult = {
+              canceled: true,
+              fileName: null,
+              savedPath: null,
+              sizeBytes: 0,
+              entryCount: 0,
+              entries: [],
+              redactionCount: 0,
+              postAuditRedactions: 0,
+              includedMainLog: safeOptions.includeMainLog !== false,
+              includedRemoteAudit: safeOptions.includeRemoteAudit === true,
+              createdAt: Date.now()
+            }
+            return { ok: true, data: canceledResult }
+          }
+          const targetPath = res.filePath.toLowerCase().endsWith('.zip')
+            ? res.filePath
+            : `${res.filePath}.zip`
+          const exported = await core.exportDiagnosticsZip(targetPath, safeOptions)
           return { ok: true, data: exported }
         }
 

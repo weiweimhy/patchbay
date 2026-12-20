@@ -1,6 +1,13 @@
 import fs from 'node:fs'
 import { isSafeExternalUrl } from '@core/plugins/PluginService'
 import { isCredentialBlacklistedPath } from '@core/security/credentialPaths'
+import {
+  buildProductionMetaCsp,
+  PRODUCTION_RENDERER_CSP,
+  PRODUCTION_RENDERER_META_CSP
+} from '@shared/rendererCsp'
+
+export { buildProductionMetaCsp, PRODUCTION_RENDERER_CSP, PRODUCTION_RENDERER_META_CSP }
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
 
@@ -25,25 +32,6 @@ const FATAL_ERROR_REDACT_PATTERNS: ReadonlyArray<{ pattern: RegExp; replacement:
   }
 ]
 
-/**
- * Production Content-Security-Policy for Patchbay's own renderer BrowserWindows.
- * Allows local bundle scripts/styles, data:/blob:/https: image previews, and
- * loopback or HTTPS/WSS gateway connections while blocking eval, plugins, and remote scripts.
- */
-export const PRODUCTION_RENDERER_CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https:",
-  "font-src 'self' data:",
-  "media-src 'self' data: blob:",
-  "connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-  "frame-ancestors 'none'"
-].join('; ')
-
 export interface HeadersReceivedDetailsLike {
   url?: string
   responseHeaders?: Record<string, string[]>
@@ -62,6 +50,155 @@ export interface WebRequestLike {
 
 export interface DefaultSessionLike {
   webRequest: WebRequestLike
+}
+
+export interface DefaultSessionPermissionLike {
+  setPermissionRequestHandler?: (
+    handler:
+      | ((
+          webContents: unknown,
+          permission: string,
+          callback: (granted: boolean) => void,
+          details?: unknown
+        ) => void)
+      | null
+  ) => void
+  setPermissionCheckHandler?: (
+    handler:
+      | ((
+          webContents: unknown,
+          permission: string,
+          requestingOrigin: string,
+          details?: unknown
+        ) => boolean)
+      | null
+  ) => void
+}
+
+export const DEFAULT_SESSION_ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set([
+  'clipboard-read',
+  'clipboard-sanitized-write',
+  'notifications'
+])
+
+export interface PermissionWebContentsLike {
+  getURL?: () => string
+}
+
+export interface PermissionDetailsLike {
+  requestingUrl?: string
+  isMainFrame?: boolean
+  embeddingOrigin?: string
+  securityOrigin?: string
+}
+
+/**
+ * Limits `webRequest.onHeadersReceived` CSP injection and defaultSession permission
+ * grants strictly to local renderer documents (`file://`, `http://127.0.0.1`,
+ * `http://localhost`) so external HTTPS origins are never trusted or mutated.
+ */
+export function isLocalRendererCspUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol === 'file:') {
+      return parsed.hostname === '' || parsed.hostname === 'localhost'
+    }
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+    ) {
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+function readNonEmptyOriginSignal(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
+}
+
+function isLocalFileProtocolUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl) return false
+  try {
+    const parsed = new URL(rawUrl)
+    return parsed.protocol === 'file:' && (parsed.hostname === '' || parsed.hostname === 'localhost')
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Validates that a permission request/check originates strictly from a local
+ * main-frame renderer document (`file://`, `http://127.0.0.1`, `http://localhost`).
+ * Subframes (`isMainFrame === false`), external origins, and missing origins fail closed.
+ */
+export function isLocalMainFramePermissionOrigin(params: {
+  webContents?: unknown
+  requestingOrigin?: string
+  details?: unknown
+}): { allowed: boolean; resolvedOrigin?: string } {
+  const details =
+    params.details && typeof params.details === 'object'
+      ? (params.details as PermissionDetailsLike)
+      : undefined
+  const wc =
+    params.webContents && typeof params.webContents === 'object'
+      ? (params.webContents as PermissionWebContentsLike)
+      : undefined
+
+  let wcUrl: string | undefined
+  if (typeof wc?.getURL === 'function') {
+    try {
+      wcUrl = readNonEmptyOriginSignal(wc.getURL())
+    } catch {
+      wcUrl = undefined
+    }
+  }
+
+  const reqUrl = readNonEmptyOriginSignal(details?.requestingUrl)
+  const reqOrigin = readNonEmptyOriginSignal(params.requestingOrigin)
+  const embedOrigin = readNonEmptyOriginSignal(details?.embeddingOrigin)
+  const secOrigin = readNonEmptyOriginSignal(details?.securityOrigin)
+  const resolvedOrigin = reqOrigin ?? reqUrl ?? wcUrl ?? embedOrigin ?? secOrigin
+
+  if (details?.isMainFrame === false) {
+    return { allowed: false, resolvedOrigin }
+  }
+
+  const verifiedLocalSignals: string[] = []
+  for (const urlCandidate of [wcUrl, reqUrl]) {
+    if (!urlCandidate) continue
+    if (!isLocalRendererCspUrl(urlCandidate)) {
+      return { allowed: false, resolvedOrigin: urlCandidate }
+    }
+    verifiedLocalSignals.push(urlCandidate)
+  }
+
+  // Chromium/Electron may pass opaque `'null'` origin for local `file://` documents
+  // while `details.requestingUrl` / `webContents.getURL()` confirms the `file://` main frame.
+  const isLocalFileContext = isLocalFileProtocolUrl(reqUrl) || isLocalFileProtocolUrl(wcUrl)
+  for (const originCandidate of [reqOrigin, embedOrigin, secOrigin]) {
+    if (!originCandidate) continue
+    if (originCandidate === 'null') {
+      if (!isLocalFileContext) {
+        return { allowed: false, resolvedOrigin: originCandidate }
+      }
+      continue
+    }
+    if (!isLocalRendererCspUrl(originCandidate)) {
+      return { allowed: false, resolvedOrigin: originCandidate }
+    }
+    verifiedLocalSignals.push(originCandidate)
+  }
+
+  if (verifiedLocalSignals.length === 0) {
+    return { allowed: false, resolvedOrigin }
+  }
+
+  return { allowed: true, resolvedOrigin: verifiedLocalSignals[0] }
 }
 
 export function applyProductionCspHeaders(
@@ -86,11 +223,74 @@ export function installProductionRendererCsp(
 ): boolean {
   if (isDevMode) return false
   targetSession.webRequest.onHeadersReceived((details, callback) => {
+    if (!isLocalRendererCspUrl(details.url)) {
+      callback({ responseHeaders: details.responseHeaders })
+      return
+    }
     callback({
       responseHeaders: applyProductionCspHeaders(details.responseHeaders, csp)
     })
   })
   return true
+}
+
+export function isAllowedDefaultSessionPermission(
+  permission: string,
+  allowedPermissions: ReadonlySet<string> = DEFAULT_SESSION_ALLOWED_PERMISSIONS
+): boolean {
+  return typeof permission === 'string' && allowedPermissions.has(permission)
+}
+
+/**
+ * Installs default-deny permission request and check handlers on Electron's
+ * `session.defaultSession`, allowing only explicitly whitelisted desktop capabilities
+ * (`clipboard-read`, `clipboard-sanitized-write`, `notifications`) strictly for
+ * verified local main-frame origins (`file://`, `http://127.0.0.1`, `http://localhost`).
+ */
+export function installDefaultSessionPermissionGuards(
+  targetSession: DefaultSessionPermissionLike,
+  options?: {
+    allowedPermissions?: ReadonlySet<string>
+    onDenied?: (permission: string, kind: 'request' | 'check', requestingOrigin?: string) => void
+  }
+): { requestHandlerInstalled: boolean; checkHandlerInstalled: boolean } {
+  const allowed = options?.allowedPermissions ?? DEFAULT_SESSION_ALLOWED_PERMISSIONS
+  let requestHandlerInstalled = false
+  let checkHandlerInstalled = false
+
+  if (typeof targetSession.setPermissionRequestHandler === 'function') {
+    targetSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+      const originCheck = isLocalMainFramePermissionOrigin({ webContents, details })
+      const granted =
+        originCheck.allowed && isAllowedDefaultSessionPermission(permission, allowed)
+      if (!granted) {
+        options?.onDenied?.(permission, 'request', originCheck.resolvedOrigin)
+      }
+      callback(granted)
+    })
+    requestHandlerInstalled = true
+  }
+
+  if (typeof targetSession.setPermissionCheckHandler === 'function') {
+    targetSession.setPermissionCheckHandler(
+      (webContents, permission, requestingOrigin, details) => {
+        const originCheck = isLocalMainFramePermissionOrigin({
+          webContents,
+          requestingOrigin,
+          details
+        })
+        const granted =
+          originCheck.allowed && isAllowedDefaultSessionPermission(permission, allowed)
+        if (!granted) {
+          options?.onDenied?.(permission, 'check', originCheck.resolvedOrigin)
+        }
+        return granted
+      }
+    )
+    checkHandlerInstalled = true
+  }
+
+  return { requestHandlerInstalled, checkHandlerInstalled }
 }
 
 const BLOCKED_LOCAL_OPEN_EXECUTABLE_EXTS = new Set([

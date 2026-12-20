@@ -20,6 +20,7 @@ const VCS_STATUS_ROW_HEIGHT = 30
 interface VirtualizedStatusListProps {
   projectId: string
   projectRootPath: string
+  worktreePath?: string | null
   rows: VcsStatusDisplayRow[]
   selectedFiles: string[]
   onToggleSelect: (relPath: string) => void
@@ -42,6 +43,7 @@ interface VirtualizedStatusListProps {
 const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
   projectId,
   projectRootPath,
+  worktreePath,
   rows,
   selectedFiles,
   onToggleSelect,
@@ -167,7 +169,8 @@ const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
                         projectId,
                         relPath: item.relPath,
                         line: 1,
-                        column: 1
+                        column: 1,
+                        ...(worktreePath ? { worktreePath } : {})
                       })
                     }
                   },
@@ -294,6 +297,7 @@ const VirtualizedStatusList: React.FC<VirtualizedStatusListProps> = ({
 export interface VcsChangesSectionProps {
   projectId: string
   projectRootPath: string
+  worktreePath?: string | null
   vcsKind: VcsKind
   vcsError: string | null
   statusItems: VcsFileStatus[]
@@ -340,6 +344,7 @@ export interface VcsChangesSectionProps {
 export const VcsChangesSection: React.FC<VcsChangesSectionProps> = ({
   projectId,
   projectRootPath,
+  worktreePath,
   vcsKind,
   vcsError,
   statusItems,
@@ -496,6 +501,7 @@ export const VcsChangesSection: React.FC<VcsChangesSectionProps> = ({
         <VirtualizedStatusList
           projectId={projectId}
           projectRootPath={projectRootPath}
+          worktreePath={worktreePath}
           rows={displayStatusRows}
           selectedFiles={selectedFiles}
           onToggleSelect={onToggleSelect}

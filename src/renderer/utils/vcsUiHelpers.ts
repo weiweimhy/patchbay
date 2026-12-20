@@ -5,6 +5,7 @@ import type {
   VcsFileStatus,
   VcsKind
 } from '@shared/types'
+import { normalizeWorktreePathForCompare } from './worktreeHelpers'
 
 export type VcsStatusGroupKey = 'staged' | 'unstaged' | 'untracked'
 
@@ -505,13 +506,58 @@ export function buildDiscardConfirmCopy(
   }
 }
 
-export function hasRestorableDiscardBackups(backups: VcsDiscardResult[]): boolean {
+export interface ScopedVcsDiscardBackup extends VcsDiscardResult {
+  /** Normalized worktree root where this discard backup was created (`null` = main repo). */
+  worktreePath?: string | null
+}
+
+export function isSameVcsWorktreeScope(
+  a: string | null | undefined,
+  b: string | null | undefined
+): boolean {
+  return normalizeWorktreePathForCompare(a) === normalizeWorktreePathForCompare(b)
+}
+
+export function attachWorktreeScopeToBackups(
+  backups: readonly VcsDiscardResult[],
+  worktreePath: string | null | undefined
+): ScopedVcsDiscardBackup[] {
+  const scope = worktreePath?.trim() || null
+  return backups.map((item) => ({ ...item, worktreePath: scope }))
+}
+
+export function buildBatchDiscardTitle(params: {
+  canDiscardOrRevert: boolean
+  discardReason: string | null
+  selectedCount: number
+  discardableCount: number
+  blocked: ReadonlyArray<{ item: VcsFileStatus; reason: string }>
+}): string {
+  if (!params.canDiscardOrRevert) {
+    return params.discardReason ?? '远端策略已禁用 Discard'
+  }
+  if (params.selectedCount === 0) {
+    return '请先勾选需要安全 Discard 的文件'
+  }
+  if (params.discardableCount === 0 && params.blocked.length > 0) {
+    const first = params.blocked[0]
+    return `所选全部为受保护项（如 ${first.item.relPath}）：${first.reason}`
+  }
+  if (params.blocked.length > 0) {
+    return `安全 Discard ${params.discardableCount} 个可回撤文件（将自动跳过 ${params.blocked.length} 个受保护项，先备份至私有 trash/）`
+  }
+  return `安全 Discard 所选 ${params.discardableCount} 个文件（先备份至私有 trash/）`
+}
+
+export function hasRestorableDiscardBackups<T extends VcsDiscardResult>(
+  backups: readonly T[]
+): boolean {
   return backups.some((b) => Boolean(b.trashPath))
 }
 
-export interface RunUndoDiscardBackupsResult {
+export interface RunUndoDiscardBackupsResult<T extends VcsDiscardResult = VcsDiscardResult> {
   restoredCount: number
-  remaining: VcsDiscardResult[]
+  remaining: T[]
   missingPaths: string[]
   errors: string[]
 }
@@ -521,12 +567,12 @@ export interface RunUndoDiscardBackupsResult {
  * single missing-trash entry can never deadlock restoration of remaining valid backups.
  * Only genuinely unrestored valid backups remain in `remaining` for retry.
  */
-export async function runUndoDiscardBackups(
-  backups: readonly VcsDiscardResult[],
-  restoreOne: (relPath: string, trashPath: string) => Promise<void>,
-  onUpdateRemaining?: (nextRemaining: VcsDiscardResult[]) => void
-): Promise<RunUndoDiscardBackupsResult> {
-  const restorable: VcsDiscardResult[] = []
+export async function runUndoDiscardBackups<T extends VcsDiscardResult>(
+  backups: readonly T[],
+  restoreOne: (relPath: string, trashPath: string, item: T) => Promise<void>,
+  onUpdateRemaining?: (nextRemaining: T[]) => void
+): Promise<RunUndoDiscardBackupsResult<T>> {
+  const restorable: T[] = []
   const missingPaths: string[] = []
   for (const item of backups) {
     if (item.trashPath) {
@@ -545,7 +591,7 @@ export async function runUndoDiscardBackups(
   const errors: string[] = []
   for (const item of restorable) {
     try {
-      await restoreOne(item.relPath, item.trashPath!)
+      await restoreOne(item.relPath, item.trashPath!, item)
       restoredCount += 1
       remaining = remaining.filter((entry) => entry !== item)
       onUpdateRemaining?.([...remaining])
@@ -564,6 +610,83 @@ export async function runUndoDiscardBackups(
     missingPaths,
     errors
   }
+}
+
+export async function runScopedVcsDiscard(params: {
+  projectId: string
+  relPaths: string[]
+  sessionId: string | null
+  requestWorktreePath: string | null
+  getCurrentWorktreePath: () => string | null
+  revertFiles: (
+    projectId: string,
+    relPaths: string[],
+    sessionId: string | null,
+    worktreePath?: string
+  ) => Promise<VcsDiscardResult[]>
+  setLastDiscardBackups: (
+    projectId: string,
+    backups: ScopedVcsDiscardBackup[],
+    expectedWorktreePath?: string | null
+  ) => void
+}): Promise<{ stale: boolean; backups: ScopedVcsDiscardBackup[] }> {
+  const backups = params.requestWorktreePath
+    ? await params.revertFiles(
+        params.projectId,
+        params.relPaths,
+        params.sessionId,
+        params.requestWorktreePath
+      )
+    : await params.revertFiles(params.projectId, params.relPaths, params.sessionId)
+  const scoped = attachWorktreeScopeToBackups(backups, params.requestWorktreePath)
+  if (!isSameVcsWorktreeScope(params.getCurrentWorktreePath(), params.requestWorktreePath)) {
+    return { stale: true, backups: scoped }
+  }
+  params.setLastDiscardBackups(params.projectId, scoped, params.requestWorktreePath)
+  return { stale: false, backups: scoped }
+}
+
+export async function loadScopedVcsCommitDiff(params: {
+  projectId: string
+  rev: string
+  requestWorktreePath: string | null
+  force?: boolean
+  getCached: () => VcsFileDiff[] | undefined
+  getCurrentWorktreePath: () => string | null
+  isSeqCurrent: () => boolean
+  fetchCommitDiff: (
+    projectId: string,
+    rev: string,
+    worktreePath?: string
+  ) => Promise<VcsFileDiff[]>
+  cacheCommitDiff: (
+    projectId: string,
+    rev: string,
+    diffs: VcsFileDiff[],
+    expectedWorktreePath?: string | null
+  ) => void
+  touchCommitDiff: (
+    projectId: string,
+    rev: string,
+    expectedWorktreePath?: string | null
+  ) => void
+}): Promise<{ stale: boolean; diffs: VcsFileDiff[] | null; fromCache: boolean }> {
+  const cached = !params.force ? params.getCached() : undefined
+  if (cached) {
+    params.touchCommitDiff(params.projectId, params.rev, params.requestWorktreePath)
+    return { stale: false, diffs: cached, fromCache: true }
+  }
+  const diffs = params.requestWorktreePath
+    ? await params.fetchCommitDiff(params.projectId, params.rev, params.requestWorktreePath)
+    : await params.fetchCommitDiff(params.projectId, params.rev)
+  if (
+    !params.isSeqCurrent() ||
+    !isSameVcsWorktreeScope(params.getCurrentWorktreePath(), params.requestWorktreePath)
+  ) {
+    return { stale: true, diffs: null, fromCache: false }
+  }
+  params.cacheCommitDiff(params.projectId, params.rev, diffs, params.requestWorktreePath)
+  return { stale: false, diffs, fromCache: false }
 }
 
 export function filterVcsCommits(commits: VcsCommit[], query: string): VcsCommit[] {

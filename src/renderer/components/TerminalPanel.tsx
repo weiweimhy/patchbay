@@ -67,6 +67,11 @@ import {
   resolveNativeTerminalKeyAction,
   resolveWorkbenchSubTabAction
 } from '../utils/workbenchShortcuts'
+import {
+  countLinkedWorktrees,
+  findWorktreeByPath,
+  resolveTerminalWorktreeInfo
+} from '../utils/worktreeHelpers'
 
 interface TerminalPanelProps {
   projectId: string
@@ -633,6 +638,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
     activeTerminalId,
     terminalExitCodes,
     terminalTitleOverrides,
+    selectedWorktreePath,
     ensureTerminal,
     createTerminal,
     restartTerminal,
@@ -647,6 +653,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
         activeTerminalId: state?.activeTerminalId ?? null,
         terminalExitCodes: state?.terminalExitCodes ?? EMPTY_EXIT_CODES,
         terminalTitleOverrides: state?.terminalTitleOverrides ?? EMPTY_TITLE_OVERRIDES,
+        selectedWorktreePath: s.selectedWorktreeByProject[projectId] ?? null,
         ensureTerminal: s.ensureTerminal,
         createTerminal: s.createTerminal,
         restartTerminal: s.restartTerminal,
@@ -657,6 +664,19 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
     })
   )
   const activeTerminal = terminals.find((t) => t.terminalId === activeTerminalId) ?? null
+  const projectRootPath = useWorkspaceStore(
+    (s) => s.projects.find((p) => p.id === projectId)?.rootPath ?? ''
+  )
+  const projectWorktrees = useWorkspaceStore((s) => s.worktreesByProject[projectId])
+  const hasLinkedWorktrees = useMemo(
+    () => countLinkedWorktrees(projectWorktrees) > 0,
+    [projectWorktrees]
+  )
+  const selectedWorktreeInfo = useMemo(
+    () =>
+      selectedWorktreePath ? findWorktreeByPath(projectWorktrees, selectedWorktreePath) : null,
+    [projectWorktrees, selectedWorktreePath]
+  )
 
   const settingsTerminalFontSize = useWorkspaceStore((s) => s.settings?.workbench?.terminalFontSize)
   const settingsWorkbench = useWorkspaceStore((s) => s.settings?.workbench)
@@ -1244,7 +1264,20 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
     restartingRef.current = true
     setRestartingId(target.terminalId)
     try {
-      const created = await restartTerminal(projectId, target.terminalId)
+      const targetWtInfo = resolveTerminalWorktreeInfo(
+        target.cwd,
+        projectRootPath,
+        projectWorktrees
+      )
+      const restartWorktreePath =
+        targetWtInfo?.worktree && !targetWtInfo.worktree.isMain && !targetWtInfo.worktree.missing
+          ? targetWtInfo.worktree.path
+          : targetWtInfo?.isMain
+            ? null
+            : selectedWorktreePath
+      const created = await restartTerminal(projectId, target.terminalId, {
+        worktreePath: restartWorktreePath
+      })
       terminalBuffers.delete(target.terminalId)
       liveTerminalListeners.delete(target.terminalId)
       if (mountedRef.current) {
@@ -1324,6 +1357,13 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
               titleInfo.source === 'manual' && oscFull && oscFull !== titleInfo.fullTitle
                 ? `\n实时标题: ${oscFull}`
                 : ''
+            const wtInfo = resolveTerminalWorktreeInfo(t.cwd, projectRootPath, projectWorktrees)
+            const wtTooltipLine =
+              wtInfo && !wtInfo.isMain
+                ? `\nWorktree: ⎇ ${wtInfo.label}`
+                : wtInfo && wtInfo.isMain && hasLinkedWorktrees
+                  ? `\nWorktree: 主仓库 (${wtInfo.label})`
+                  : ''
             return (
               <div
                 key={t.terminalId}
@@ -1434,7 +1474,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
                   <button
                     type="button"
                     className="terminal-tab-main"
-                    title={`${titleInfo.fullTitle}${oscHintLine}\nShell: ${t.shell}\n目录: ${t.cwd}\n状态: ${statusText}（双击重命名 · 中键关闭 · 右键更多）`}
+                    title={`${titleInfo.fullTitle}${oscHintLine}${wtTooltipLine}\nShell: ${t.shell}\n目录: ${t.cwd}\n状态: ${statusText}（双击重命名 · 中键关闭 · 右键更多）`}
                     onClick={() => {
                       setActiveTerminal(projectId, t.terminalId)
                       focusTerminalSoon(t.terminalId)
@@ -1449,6 +1489,14 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
                       aria-label={statusText}
                     />
                     <span className="ellipsis terminal-tab-title">{displayTitle}</span>
+                    {wtInfo && !wtInfo.isMain && (
+                      <span
+                        className="terminal-tab-wt-badge ellipsis"
+                        aria-label={`Worktree ${wtInfo.label}`}
+                      >
+                        ⎇ {wtInfo.label}
+                      </span>
+                    )}
                   </button>
                 )}
                 <button
@@ -1467,7 +1515,11 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
             type="button"
             className="primary terminal-new-btn"
             disabled={creating}
-            title={`新建项目持久化终端${shortcuts.terminalNewTab ? ` (${formatShortcutDisplay(shortcuts.terminalNewTab)})` : ''}${shortcuts.tabIndexModifier !== 'off' ? ` · ${formatTabIndexModifierLabel(shortcuts.tabIndexModifier)} 直达标签` : ''}`}
+            title={`${
+              selectedWorktreePath
+                ? `在 Worktree「${selectedWorktreeInfo?.branch ?? selectedWorktreePath}」中新建持久化终端`
+                : '新建项目持久化终端'
+            }${shortcuts.terminalNewTab ? ` (${formatShortcutDisplay(shortcuts.terminalNewTab)})` : ''}${shortcuts.tabIndexModifier !== 'off' ? ` · ${formatTabIndexModifierLabel(shortcuts.tabIndexModifier)} 直达标签` : ''}`}
             onClick={() => void handleCreateTerminal()}
           >
             <Plus size={12} />
