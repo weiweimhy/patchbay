@@ -95,8 +95,8 @@ Get-Content .\SHA256SUMS.txt
 
 | 工具 | 必须性 | 说明 |
 |---|---|---|
-| **Antigravity CLI (`agy`)** | 推荐（与 `codex` 至少安装其一） | 需完成登录并加入 `PATH`；已实测 `agy 1.5.21`–`1.5.26+`（`agy acp`） |
-| **OpenAI Codex CLI (`codex`)** | 推荐（与 `agy` 至少安装其一） | 需完成认证并加入 `PATH`；已实测 `codex-cli 0.172.0`–`0.175.0+`（`codex app-server` / `exec --json`） |
+| **Antigravity CLI (`agy`)** | 推荐（与 `codex` 至少安装其一） | 需完成登录并加入 `PATH`；已实测 `agy 1.5.21`–`1.6.1+`（`agy acp`） |
+| **OpenAI Codex CLI (`codex`)** | 推荐（与 `agy` 至少安装其一） | 需完成认证并加入 `PATH`；已实测 `codex-cli 0.172.0`–`0.179.0+`（`codex app-server` / `exec --json`） |
 | **Git (`git`)** | 可选 | 用于 Git 仓库状态、Log、History 与 Blame |
 | **Subversion (`svn.exe`)** | 可选 | Windows 默认不在 `PATH`，可在首启向导或设置页指定路径（如 TortoiseSVN CLI），未安装时自动降级 |
 

@@ -124,7 +124,7 @@ const sampleApprovalRequestEvent = {
   requestId: 'apr-001',
   kind: 'command',
   summary: 'Run unit test suite: npm run test:run',
-  rawPayload: { command: 'npm run test:run', cwd: 'D:\\WorkSapce\\apps\\patchbay' },
+  rawPayload: { command: 'npm run test:run', cwd: 'C:\\workspace\\patchbay' },
   escalationReason: 'Remote client forced approval',
   diffPreviews: [
     {
@@ -298,7 +298,7 @@ const fixtures = {
                 id: SAMPLE_PROJECT_ID,
                 groupId: 'pg-0001',
                 name: 'patchbay',
-                rootPath: 'D:\\WorkSapce\\apps\\patchbay',
+                rootPath: 'C:\\workspace\\patchbay',
                 vcsType: 'git',
                 sortOrder: 0,
                 defaultEngine: 'agy',
@@ -1109,7 +1109,7 @@ const fixtures = {
         type: 'event.project_relocated',
         projectId: SAMPLE_PROJECT_ID,
         previousRootPath: 'D:\\Old\\patchbay',
-        nextRootPath: 'D:\\WorkSapce\\apps\\patchbay'
+        nextRootPath: 'C:\\workspace\\patchbay'
       },
       ping: {
         type: 'ping',

@@ -191,7 +191,7 @@
           "summary": "Run unit test suite: npm run test:run",
           "rawPayload": {
             "command": "npm run test:run",
-            "cwd": "D:\\WorkSapce\\apps\\patchbay"
+            "cwd": "C:\\workspace\\patchbay"
           },
           "escalationReason": "Remote client forced approval",
           "diffPreviews": [
@@ -340,7 +340,7 @@
       "type": "event.project_relocated",
       "projectId": "proj-0001",
       "previousRootPath": "D:\\Old\\patchbay",
-      "nextRootPath": "D:\\WorkSapce\\apps\\patchbay"
+      "nextRootPath": "C:\\workspace\\patchbay"
     },
     "ping": {
       "type": "ping",

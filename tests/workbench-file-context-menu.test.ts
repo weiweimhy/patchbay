@@ -53,12 +53,12 @@ async function loadWorkbenchTabBar() {
 describe('Right workbench file context menu (copy absolute path & reveal in folder)', () => {
   it('resolves platform-consistent absolute paths for workspace and external files', () => {
     expect(
-      resolveWorkbenchAbsolutePath('D:\\WorkSapce\\apps\\patchbay', 'src/renderer/App.tsx')
-    ).toBe('D:\\WorkSapce\\apps\\patchbay\\src\\renderer\\App.tsx')
+      resolveWorkbenchAbsolutePath('D:\\workspace\\sample-app', 'src/renderer/App.tsx')
+    ).toBe('D:\\workspace\\sample-app\\src\\renderer\\App.tsx')
 
     expect(
-      resolveWorkbenchAbsolutePath('D:\\WorkSapce\\apps\\patchbay\\', '/docs/中文 笔记.md')
-    ).toBe('D:\\WorkSapce\\apps\\patchbay\\docs\\中文 笔记.md')
+      resolveWorkbenchAbsolutePath('D:\\workspace\\sample-app\\', '/docs/中文 笔记.md')
+    ).toBe('D:\\workspace\\sample-app\\docs\\中文 笔记.md')
 
     expect(resolveWorkbenchAbsolutePath('C:\\', 'readme.md')).toBe('C:\\readme.md')
 
@@ -76,8 +76,8 @@ describe('Right workbench file context menu (copy absolute path & reveal in fold
 
     // External absolute paths
     expect(
-      resolveWorkbenchAbsolutePath('D:\\repo', 'C:/Users/mhy/notes/guide.md', { isExternal: true })
-    ).toBe('C:\\Users\\mhy\\notes\\guide.md')
+      resolveWorkbenchAbsolutePath('D:\\repo', 'C:/Users/demo/notes/guide.md', { isExternal: true })
+    ).toBe('C:\\Users\\demo\\notes\\guide.md')
     expect(
       resolveWorkbenchAbsolutePath('/Users/dev/repo', '/tmp/external/out.log', { isExternal: true })
     ).toBe('/tmp/external/out.log')
@@ -143,7 +143,7 @@ describe('Right workbench file context menu (copy absolute path & reveal in fold
 
     const fileMenu = buildWorkbenchFileContextMenu({
       projectId: 'proj-1',
-      projectRootPath: 'D:\\WorkSapce\\apps\\patchbay',
+      projectRootPath: 'D:\\workspace\\sample-app',
       relPath: 'src/renderer/App.tsx',
       line: 12,
       isDirectory: false,
@@ -177,17 +177,17 @@ describe('Right workbench file context menu (copy absolute path & reveal in fold
     expect(onCopyPath).toHaveBeenNthCalledWith(1, 'src/renderer/App.tsx', 'relative')
     expect(onCopyPath).toHaveBeenNthCalledWith(
       2,
-      'D:\\WorkSapce\\apps\\patchbay\\src\\renderer\\App.tsx',
+      'D:\\workspace\\sample-app\\src\\renderer\\App.tsx',
       'absolute'
     )
     expect(onRevealInFolder).toHaveBeenCalledWith(
-      'D:\\WorkSapce\\apps\\patchbay\\src\\renderer\\App.tsx'
+      'D:\\workspace\\sample-app\\src\\renderer\\App.tsx'
     )
 
     // Directories must NOT include copy-abs-path or reveal-in-folder
     const dirMenu = buildWorkbenchFileContextMenu({
       projectId: 'proj-1',
-      projectRootPath: 'D:\\WorkSapce\\apps\\patchbay',
+      projectRootPath: 'D:\\workspace\\sample-app',
       relPath: 'src/renderer',
       isDirectory: true,
       canOpenExternalIde: true,
@@ -237,10 +237,10 @@ describe('Right workbench file context menu (copy absolute path & reveal in fold
 
     const extMenu = buildWorkbenchFileContextMenu({
       projectId: 'proj-1',
-      projectRootPath: 'D:\\WorkSapce\\apps\\patchbay',
-      relPath: 'C:/Users/mhy/Desktop/spec.md',
+      projectRootPath: 'D:\\workspace\\sample-app',
+      relPath: 'C:/Users/demo/Desktop/spec.md',
       isExternal: true,
-      absPath: 'C:\\Users\\mhy\\Desktop\\spec.md',
+      absPath: 'C:\\Users\\demo\\Desktop\\spec.md',
       extraItems: [{ id: 'close-tab', label: '关闭标签页', dividerBefore: true }],
       canOpenExternalIde: true,
       canRevealInFolder: true,
@@ -249,7 +249,7 @@ describe('Right workbench file context menu (copy absolute path & reveal in fold
       onCopyPath
     })
 
-    expect(extMenu.title).toBe('C:\\Users\\mhy\\Desktop\\spec.md')
+    expect(extMenu.title).toBe('C:\\Users\\demo\\Desktop\\spec.md')
     expect(extMenu.items.map((i) => i.id)).toEqual([
       'copy-abs-path',
       'reveal-in-folder',
@@ -258,8 +258,8 @@ describe('Right workbench file context menu (copy absolute path & reveal in fold
 
     await extMenu.items[0]?.onSelect?.()
     await extMenu.items[1]?.onSelect?.()
-    expect(onCopyPath).toHaveBeenCalledWith('C:\\Users\\mhy\\Desktop\\spec.md', 'absolute')
-    expect(onRevealInFolder).toHaveBeenCalledWith('C:\\Users\\mhy\\Desktop\\spec.md')
+    expect(onCopyPath).toHaveBeenCalledWith('C:\\Users\\demo\\Desktop\\spec.md', 'absolute')
+    expect(onRevealInFolder).toHaveBeenCalledWith('C:\\Users\\demo\\Desktop\\spec.md')
   })
 
   it('routes external preview tabs through openFileIdeContextMenu with isExternal and omits workspace-only actions', async () => {
@@ -272,10 +272,10 @@ describe('Right workbench file context menu (copy absolute path & reveal in fold
     }
 
     const extTab = {
-      id: 'preview:ext:C:/Users/mhy/notes.md',
+      id: 'preview:ext:C:/Users/demo/notes.md',
       kind: 'preview',
       title: 'notes.md',
-      relPath: 'C:/Users/mhy/notes.md',
+      relPath: 'C:/Users/demo/notes.md',
       isExternal: true,
       startLine: 5
     }
@@ -291,9 +291,9 @@ describe('Right workbench file context menu (copy absolute path & reveal in fold
       closableTabs: [extTab],
       projectState: {
         fileContentByPath: {
-          'C:/Users/mhy/notes.md': {
-            relPath: 'C:/Users/mhy/notes.md',
-            absPath: 'C:\\Users\\mhy\\notes.md',
+          'C:/Users/demo/notes.md': {
+            relPath: 'C:/Users/demo/notes.md',
+            absPath: 'C:\\Users\\demo\\notes.md',
             content: '# hello',
             encoding: 'utf-8',
             lineEnding: 'LF',
@@ -323,7 +323,7 @@ describe('Right workbench file context menu (copy absolute path & reveal in fold
     expect(openFileIdeContextMenu).toHaveBeenCalledTimes(1)
     const opts = openFileIdeContextMenu.mock.calls[0]?.[2]
     expect(opts?.isExternal).toBe(true)
-    expect(opts?.absPath).toBe('C:\\Users\\mhy\\notes.md')
+    expect(opts?.absPath).toBe('C:\\Users\\demo\\notes.md')
     expect((opts?.extraItems ?? []).map((i: { id: string }) => i.id)).toEqual([
       'close-tab',
       'close-other-tabs',

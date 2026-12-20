@@ -12,7 +12,7 @@ Instead of rebuilding a full IDE, LSP, or debugger, Patchbay plugs your existing
 
 You do **not** need both `agy` and `codex`—having **either one** installed and authenticated locally is enough. Git and SVN (`svn.exe`) are optional.
 
-1. **Prepare one CLI & launch**: Ensure either `agy` (`1.5.21`–`1.5.26+`) or `codex` (`0.172.0`–`0.175.0+`) is signed in and available on `PATH`. Launch Patchbay and confirm readiness in the first-run onboarding wizard (or run **Patchbay Doctor** in Settings anytime for a credential-free check).
+1. **Prepare one CLI & launch**: Ensure either `agy` (`1.5.21`–`1.6.1+`) or `codex` (`0.172.0`–`0.179.0+`) is signed in and available on `PATH`. Launch Patchbay and confirm readiness in the first-run onboarding wizard (or run **Patchbay Doctor** in Settings anytime for a credential-free check).
 2. **Select Read-Only before sending**: Add a project and start a session. The factory default is `approve-edits`; explicitly select `read-only` for your first prompt. Session permissions do not restrict commands you run in the independent terminal.
 3. **Run your first prompt & inspect**: Ask a read-only question and inspect the decoupled right workbench (file tree, read-only preview, Git/SVN status, or built-in PowerShell terminal). Switch to **Approval** mode only when you are ready for controlled edits and hunk-level Diff accept/revert.
 
