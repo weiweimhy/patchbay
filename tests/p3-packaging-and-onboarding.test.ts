@@ -153,7 +153,7 @@ describe('P3.3.1 Windows Packaging, Native ASAR Unpack & Icon Contracts', () => 
     ).toBe('C:\\workspace\\patchbay\\node_modules\\@lydell\\node-pty\\index.js')
   })
 
-  it('enforces v0.1.0 private package.json & electron-builder.yml native unpack / NSIS safety rules', () => {
+  it('enforces SemVer private package.json & electron-builder.yml native unpack / NSIS safety rules', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
       version: string
       private: boolean
@@ -161,7 +161,7 @@ describe('P3.3.1 Windows Packaging, Native ASAR Unpack & Icon Contracts', () => 
       scripts: Record<string, string>
       devDependencies: Record<string, string>
     }
-    expect(pkg.version).toBe('0.1.0')
+    expect(pkg.version).toMatch(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/)
     expect(pkg.private).toBe(true)
     expect(pkg.license).toBe('MIT')
     expect(pkg.devDependencies['electron-builder']).toBeTruthy()
@@ -276,12 +276,15 @@ describe('P3.3.3 & P3.3.4 CI Workflows & Open-Source Governance Docs', () => {
     expect(uploadIdx).toBeLessThan(draftIdx)
   })
 
-  it('ships complete MIT open-source governance documents aligned with v0.1.0', () => {
+  it('ships complete MIT open-source governance documents aligned with current package version', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+      version: string
+    }
     const license = fs.readFileSync(path.join(repoRoot, 'LICENSE'), 'utf8')
     expect(license).toContain('MIT License')
 
     const readme = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8')
-    expect(readme).toContain('v0.1.0')
+    expect(readme).toContain(`v${pkg.version}`)
     expect(readme).toContain('MIT License')
     expect(readme).toContain('SHA256SUMS.txt')
     expect(readme).toContain('SmartScreen')
@@ -297,7 +300,7 @@ describe('P3.3.3 & P3.3.4 CI Workflows & Open-Source Governance Docs', () => {
     expect(security).toContain('%APPDATA%\\patchbay\\')
 
     const changelog = fs.readFileSync(path.join(repoRoot, 'CHANGELOG.md'), 'utf8')
-    expect(changelog).toContain('## [0.1.0]')
+    expect(changelog).toContain(`## [${pkg.version}]`)
 
     const coc = fs.readFileSync(path.join(repoRoot, 'CODE_OF_CONDUCT.md'), 'utf8')
     expect(coc).toContain('Contributor Covenant')
@@ -334,7 +337,14 @@ function runPsScript(
   )
 }
 
-function createFakeReleaseFixture(version = '0.1.0') {
+function readCurrentPackageVersion(): string {
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+    version: string
+  }
+  return pkg.version
+}
+
+function createFakeReleaseFixture(version = readCurrentPackageVersion()) {
   const dir = makeTempDir('patchbay-release-gate-')
   const portableName = `Patchbay-${version}-win-x64-portable.exe`
   const setupName = `Patchbay-${version}-win-x64-setup.exe`
@@ -365,7 +375,7 @@ describe('Release Gate: SHA256SUMS Generation, Independent Verification & Tag Va
   const psExe = resolvePowerShellExe()
 
   it('generates and independently verifies SHA256SUMS.txt for exact two current-version non-empty EXEs', () => {
-    const fixture = createFakeReleaseFixture('0.1.0')
+    const fixture = createFakeReleaseFixture()
 
     const gen = runPsScript(psExe, 'scripts/generate-sha256sums.ps1', [
       '-ReleaseDir',
@@ -391,7 +401,7 @@ describe('Release Gate: SHA256SUMS Generation, Independent Verification & Tag Va
 
   it('rejects missing EXEs, empty (0-byte) EXEs, and mixed/unexpected release binaries', () => {
     // 1. Missing portable EXE
-    const missingFixture = createFakeReleaseFixture('0.1.0')
+    const missingFixture = createFakeReleaseFixture()
     fs.unlinkSync(path.join(missingFixture.dir, missingFixture.portableName))
     const genMissing = runPsScript(psExe, 'scripts/generate-sha256sums.ps1', [
       '-ReleaseDir',
@@ -401,7 +411,7 @@ describe('Release Gate: SHA256SUMS Generation, Independent Verification & Tag Va
     expect(fs.existsSync(missingFixture.manifestPath)).toBe(false)
 
     // 2. Empty (0-byte) EXE rejected by both generator and verifier (even with matching empty-file SHA256)
-    const emptyFixture = createFakeReleaseFixture('0.1.0')
+    const emptyFixture = createFakeReleaseFixture()
     fs.writeFileSync(path.join(emptyFixture.dir, emptyFixture.setupName), Buffer.alloc(0))
     const genEmpty = runPsScript(psExe, 'scripts/generate-sha256sums.ps1', [
       '-ReleaseDir',
@@ -422,7 +432,7 @@ describe('Release Gate: SHA256SUMS Generation, Independent Verification & Tag Va
     expect(verifyEmpty.status).not.toBe(0)
 
     // 3. Mixed old-version EXE rejected by both generator and verifier
-    const mixedExeFixture = createFakeReleaseFixture('0.1.0')
+    const mixedExeFixture = createFakeReleaseFixture()
     const genValid = runPsScript(psExe, 'scripts/generate-sha256sums.ps1', [
       '-ReleaseDir',
       mixedExeFixture.dir
@@ -445,11 +455,14 @@ describe('Release Gate: SHA256SUMS Generation, Independent Verification & Tag Va
     expect(verifyMixedExe.status).not.toBe(0)
 
     // 4. Mixed .zip / .msi binary rejected by both generator and verifier
-    const mixedZipFixture = createFakeReleaseFixture('0.1.0')
+    const mixedZipFixture = createFakeReleaseFixture()
     expect(
       runPsScript(psExe, 'scripts/generate-sha256sums.ps1', ['-ReleaseDir', mixedZipFixture.dir]).status
     ).toBe(0)
-    fs.writeFileSync(path.join(mixedZipFixture.dir, 'Patchbay-0.1.0-win-x64.zip'), 'unexpected-zip')
+    fs.writeFileSync(
+      path.join(mixedZipFixture.dir, `Patchbay-${mixedZipFixture.version}-win-x64.zip`),
+      'unexpected-zip'
+    )
     expect(
       runPsScript(psExe, 'scripts/generate-sha256sums.ps1', ['-ReleaseDir', mixedZipFixture.dir]).status
     ).not.toBe(0)
@@ -459,7 +472,7 @@ describe('Release Gate: SHA256SUMS Generation, Independent Verification & Tag Va
   })
 
   it('rejects duplicate entries, missing manifest lines, unexpected manifest entries, tampering, and malformed manifests', () => {
-    const fixture = createFakeReleaseFixture('0.1.0')
+    const fixture = createFakeReleaseFixture()
     expect(
       runPsScript(psExe, 'scripts/generate-sha256sums.ps1', ['-ReleaseDir', fixture.dir]).status
     ).toBe(0)
@@ -572,29 +585,36 @@ describe('Release Gate: SHA256SUMS Generation, Independent Verification & Tag Va
       return { result, output }
     }
 
-    // Push matching tag v0.1.0 -> pass
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+      version: string
+    }
+    const ver = pkg.version
+    const matchingTag = `v${ver}`
+    const wrongCaseTag = `V${ver}`
+
+    // Push matching tag v<pkg.version> -> pass
     const pushOk = runTagGate({
       GITHUB_EVENT_NAME: 'push',
-      GITHUB_REF: 'refs/tags/v0.1.0',
-      GITHUB_REF_NAME: 'v0.1.0'
+      GITHUB_REF: `refs/tags/${matchingTag}`,
+      GITHUB_REF_NAME: matchingTag
     })
     expect(pushOk.result.status, pushOk.result.stderr || pushOk.result.stdout).toBe(0)
-    expect(pushOk.output).toContain('version=0.1.0')
-    expect(pushOk.output).toContain('expected_tag=v0.1.0')
+    expect(pushOk.output).toContain(`version=${ver}`)
+    expect(pushOk.output).toContain(`expected_tag=${matchingTag}`)
 
-    // Push mismatched tag v0.2.0 -> fail
+    // Push mismatched tag v99.99.99 -> fail
     const pushMismatch = runTagGate({
       GITHUB_EVENT_NAME: 'push',
-      GITHUB_REF: 'refs/tags/v0.2.0',
-      GITHUB_REF_NAME: 'v0.2.0'
+      GITHUB_REF: 'refs/tags/v99.99.99',
+      GITHUB_REF_NAME: 'v99.99.99'
     })
     expect(pushMismatch.result.status).not.toBe(0)
 
-    // Push wrong-case tag V0.1.0 -> fail
+    // Push wrong-case tag V<pkg.version> -> fail
     const pushWrongCase = runTagGate({
       GITHUB_EVENT_NAME: 'push',
-      GITHUB_REF: 'refs/tags/V0.1.0',
-      GITHUB_REF_NAME: 'V0.1.0'
+      GITHUB_REF: `refs/tags/${wrongCaseTag}`,
+      GITHUB_REF_NAME: wrongCaseTag
     })
     expect(pushWrongCase.result.status).not.toBe(0)
 
@@ -603,7 +623,7 @@ describe('Release Gate: SHA256SUMS Generation, Independent Verification & Tag Va
       GITHUB_EVENT_NAME: 'workflow_dispatch',
       GITHUB_REF: 'refs/heads/main',
       GITHUB_REF_NAME: 'main',
-      INPUT_RELEASE_TAG: 'v0.1.0'
+      INPUT_RELEASE_TAG: matchingTag
     })
     expect(
       manualExplicitOk.result.status,
@@ -615,7 +635,7 @@ describe('Release Gate: SHA256SUMS Generation, Independent Verification & Tag Va
       GITHUB_EVENT_NAME: 'workflow_dispatch',
       GITHUB_REF: 'refs/heads/main',
       GITHUB_REF_NAME: 'main',
-      INPUT_RELEASE_TAG: 'v0.1.0-rc1'
+      INPUT_RELEASE_TAG: `${matchingTag}-rc1`
     })
     expect(manualExplicitMismatch.result.status).not.toBe(0)
 
@@ -627,6 +647,6 @@ describe('Release Gate: SHA256SUMS Generation, Independent Verification & Tag Va
       INPUT_RELEASE_TAG: ''
     })
     expect(manualNoTag.result.status, manualNoTag.result.stderr || manualNoTag.result.stdout).toBe(0)
-    expect(manualNoTag.output).toContain('version=0.1.0')
+    expect(manualNoTag.output).toContain(`version=${ver}`)
   })
 })

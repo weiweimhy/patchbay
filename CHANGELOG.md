@@ -2,7 +2,9 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [0.2.0] - 2026-12-20
+
+Patchbay 首个主推功能大版本（Windows x64），新增 Git Worktree 托管、SQLite FTS5 全文搜索与脱敏诊断 ZIP、待发截图 Canvas 轻标注弹窗、GitHub Releases 应用检查更新与 CLI 兼容基线治理，并补齐多层前端/远端安全加固。
 
 ### Added
 
@@ -14,10 +16,14 @@
   - 新增零依赖 `ZeroDepZipWriter`、`DiagnosticRedactor` 四重脱敏引擎与 `DiagnosticBundleService`，在 Patchbay Doctor 支持一键导出不含用户名路径、密钥凭据或对话正文的诊断 ZIP。
 - **P12 待发截图应用内 Canvas 轻标注弹窗**：
   - 新增纯前端零依赖 Canvas 2D 矢量标注引擎（高 DPI 映射、防 OOM 校验、Undo/Redo、箭头/矩形/画笔/编号圆点/IME 安全文字/确定性马赛克）与懒加载 `ImageAnnotatorModal`，支持 Composer 附件原地无损替换与一键「还原原图」。
+- **P13 GitHub Releases 应用检查更新与 CLI 兼容基线治理**：
+  - 新增零依赖 `VersionUtils` 与 `AppUpdateService`（GitHub Releases API、`ETag`/304 缓存、24h 冷却、严格下载域名白名单与预发布通道切换），桌面端启动延迟 15s 静默检查并在状态栏展示更新徽标；
+  - 设置页新增「版本与更新」面板（Release Notes 预览、NSIS/Portable/SHA256SUMS 资产清单、外链下载与跳过版本）以及 `agy`/`codex` CLI 最低兼容基线校验、手动只读新版探测与活跃会话防呆升级引导。
 
 ### Security & Hardening
 
 - 加固 Mermaid 渲染器 DOM 树级清洗（防御 CSS 换行断串绕过与 `<style>` mXSS 逃逸）、远端上下文压缩与并发模式 TOCTOU 钳制、以及 Electron 默认会话剪贴板 Origin 鉴权与生产态 CSP 防线。
+- 远端安全门禁将 `getAppUpdateStatus` 设为 `L1` 只读、`checkAppUpdates` / `checkCliUpdates` 严控为 `L3` 主机独占。
 
 ## [0.1.0] - 2026-12-20
 

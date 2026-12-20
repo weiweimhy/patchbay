@@ -1,13 +1,13 @@
 # 安全策略（Security Policy）
 
-> **English Summary**: Patchbay `0.1.x` receives security fixes. Key boundaries include defense-in-depth `read-only` locks (Adapter + Core), hardened `<webview>` isolation (`PluginSecurityGuard` with `sandbox: true`, `contextIsolation: true`, no `preload`), strict IPC sender/frame validation, zero temporary files written to user repositories (all state stays in `%APPDATA%\patchbay\`), and zero built-in telemetry. **Never disclose unpatched vulnerabilities in public issues**—please report privately via [GitHub Security Advisories](https://github.com/weiweimhy/patchbay/security/advisories/new).
+> **English Summary**: Patchbay `0.2.x` receives security fixes. Key boundaries include defense-in-depth `read-only` locks (Adapter + Core), hardened `<webview>` isolation (`PluginSecurityGuard` with `sandbox: true`, `contextIsolation: true`, no `preload`), strict IPC sender/frame validation, zero temporary files written to user repositories (all state stays in `%APPDATA%\patchbay\`), and zero built-in telemetry. **Never disclose unpatched vulnerabilities in public issues**—please report privately via [GitHub Security Advisories](https://github.com/weiweimhy/patchbay/security/advisories/new).
 
 ## 1. 支持版本
 
 | 版本 | 安全修复支持 |
 |---|---|
-| `0.1.x` | 支持 |
-| `< 0.1.0` | 不再支持 |
+| `0.2.x` | 支持 |
+| `< 0.2.0` | 不再支持（建议升级至 `0.2.x`） |
 
 ## 2. 安全边界与纵深防御设计
 
@@ -26,7 +26,7 @@ Patchbay 作为本地运行并调度外部 CLI Agent 的桌面工作台，内置
 6. **私有数据隔离与零遥测**：
    - Patchbay 不向业务仓库写入任何临时文件，不收集用户源码、对话或 Token 数据，无内置云端遥测上传；所有历史记录与快照仅保留在本机 `%APPDATA%\patchbay\` 目录。
 7. **二进制完整性说明**：
-   - `v0.1.0` 暂未配备商业代码签名证书，请始终从官方 GitHub Releases 下载并核对 `SHA256SUMS.txt`。
+   - 当前开源版本暂未配备商业代码签名证书，请始终从官方 GitHub Releases 下载并核对 `SHA256SUMS.txt`。
 
 ## 3. 报告安全漏洞
 

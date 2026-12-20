@@ -7,16 +7,16 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`v0.1.0`（Windows x64）已于 `2026-12-20` 正式开源发布；立项至 G、`P10`–`P12` 已归档/合入 `main`，`v0.2.0` / `P13`（**GitHub Releases 应用检查更新与 CLI 兼容基线治理**）全部 4 项自动阶段（`P13.PLAN` + `P13.1`–`P13.3`）均已完成并通过全仓验收。
+- **当前阶段**：`v0.2.0`（Windows x64，涵盖 `P10` Git Worktree、`P11` FTS5 与脱敏诊断 ZIP、`P12` 截图轻标注、`P13` 应用检查更新与 CLI 兼容治理及多项安全加固）已于 `2026-12-20` 正式发布。
 - **最新交接与治理基线**：[P13.3 收口交接](handoff/P13.3-app-updates-and-cli-compat-closure.md) · [18-P13 施工图](specs/18-P13-应用更新检查与CLI兼容治理施工图.md) · [P12.3 收口交接](handoff/P12.3-canvas-annotation-closure.md) · [P12.2 标注弹窗与接线交接](handoff/P12.2-annotator-modal-and-composer-wiring.md) · [P12.1 标注引擎交接](handoff/P12.1-canvas-annotation-engine.md) · [17-P12 施工图](specs/17-P12-待发截图Canvas轻标注施工图.md) · [P11.4 收口交接](handoff/P11.4-fts5-and-diagnostic-zip-closure.md) · [16-P11 施工图](specs/16-P11-FTS5全文索引与脱敏诊断ZIP施工图.md) · [P10.5 收口交接](handoff/P10.5-git-worktree-closure.md) · [Windows RC 验收](handoff/V0.1-RC.md) · [handoff/G.FINAL-architecture-governance-closure.md](handoff/G.FINAL-architecture-governance-closure.md) · [reviews/governance-closure-report.md](reviews/governance-closure-report.md) · [reviews/release-readiness-report.md](reviews/release-readiness-report.md) · [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) · [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md)。
-- **下一步直接执行**：当前自动推进队列已全部完成，按 [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) 完成 `M-P10.1` / `M-P11.1` / `M-P12.1` / `M-P13.1` 桌面抽检（及择机补齐移动端真机），准备下一版本 `v0.2.0` 发布。
+- **下一步直接执行**：当前自动推进队列已全部完成，按 [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) 持续推进 `M-P10.1` / `M-P11.1` / `M-P12.1` / `M-P13.1` 桌面端抽检及移动端 Beta 真机验证，并在 [04-远期扩展Backlog.md](roadmap/04-远期扩展Backlog.md) 中规划后续迭代。
 
 ## 细分专题索引（`docs/roadmap/`）
 
 | 细分文档 | 职责与内容 |
 |---|---|
 | [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) | 立项（`Pre.1`–`Pre.4`）、`P0`–`P11`、`R` 与 `G` 共 127 项已闭环阶段明细及全部 `docs/handoff/` 交接链接 |
-| [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) | 人工 GUI / 移动端真机 / 打包终审核验台账（已核验 16 项桌面端含 `M-RC.1`，待核验 3 项 P10/P11/P12 桌面抽检、3 项移动端 PWA、1 项 Android 真机；独立于自动队列） |
+| [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) | 人工 GUI / 移动端真机 / 打包终审核验台账（已核验 16 项桌面端含 `M-RC.1`，待核验 4 项 P10–P13 桌面抽检、3 项移动端 PWA、1 项 Android 真机；独立于自动队列） |
 | [03-核心痛点与任务对照.md](roadmap/03-核心痛点与任务对照.md) | 立项 15 项核心痛点与各里程碑/施工图模块落点对照矩阵 |
 | [04-远期扩展Backlog.md](roadmap/04-远期扩展Backlog.md) | `v0.2.0` / `P10` 候选方向（Worktree 托管、多目录项目、FTS5 等，不进入当前自动队列） |
 
