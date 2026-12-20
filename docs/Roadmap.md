@@ -7,7 +7,7 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`v0.2.1`（Windows x64，涵盖 `P10` Git Worktree、`P11` FTS5 与脱敏诊断 ZIP、`P12` 截图轻标注、`P13` 应用检查更新与 CLI 兼容治理、安全加固及发布前 P2 收口）已于 `2026-12-20` 正式发布。
+- **当前阶段**：`v0.2.2`（Windows x64，在 `v0.2.1` 基础上修复 Antigravity 失效 `acp-front` `-32002` 自动重载恢复上下文与子 Agent/蜂群异常提前收口检测）已于 `2026-12-20` 正式发布。
 - **最新交接与治理基线**：[P13.3 收口交接](handoff/P13.3-app-updates-and-cli-compat-closure.md) · [18-P13 施工图](specs/18-P13-应用更新检查与CLI兼容治理施工图.md) · [P12.3 收口交接](handoff/P12.3-canvas-annotation-closure.md) · [P12.2 标注弹窗与接线交接](handoff/P12.2-annotator-modal-and-composer-wiring.md) · [P12.1 标注引擎交接](handoff/P12.1-canvas-annotation-engine.md) · [17-P12 施工图](specs/17-P12-待发截图Canvas轻标注施工图.md) · [P11.4 收口交接](handoff/P11.4-fts5-and-diagnostic-zip-closure.md) · [16-P11 施工图](specs/16-P11-FTS5全文索引与脱敏诊断ZIP施工图.md) · [P10.5 收口交接](handoff/P10.5-git-worktree-closure.md) · [Windows RC 验收](handoff/V0.1-RC.md) · [handoff/G.FINAL-architecture-governance-closure.md](handoff/G.FINAL-architecture-governance-closure.md) · [reviews/governance-closure-report.md](reviews/governance-closure-report.md) · [reviews/release-readiness-report.md](reviews/release-readiness-report.md) · [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) · [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md)。
 - **下一步直接执行**：当前自动推进队列已全部完成，按 [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) 持续推进 `M-P10.1` / `M-P11.1` / `M-P12.1` / `M-P13.1` 桌面端抽检及移动端 Beta 真机验证，并在 [04-远期扩展Backlog.md](roadmap/04-远期扩展Backlog.md) 中规划后续迭代。
 

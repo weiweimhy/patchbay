@@ -6,7 +6,7 @@
   "response": {
     "ok": true,
     "service": "patchbay-gateway",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "protocolVersion": 1,
     "hostEpochId": "epoch-2025-12-17T13-40-00Z-0001"
   }

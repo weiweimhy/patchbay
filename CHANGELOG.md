@@ -2,6 +2,15 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.2] - 2026-12-20
+
+针对 Antigravity（`agy acp`）长程子 Agent / 蜂群会话稳定性的热修复版本（Windows x64）：
+
+### Fixed
+
+- 修复复用的旧 `acp-front` 进程在内部 worker 异常退出后返回 `-32002`（`Session not found`）时被直接误判为会话丢失并清空 `externalSessionId` 的问题：当底层支持 `loadSession` 时，自动回收失效壳进程、保留原 `externalSessionId` 重启新进程并执行一次 `session/load` 无缝续接原会话上下文；仅当全新进程再次确认 `-32002` 时才清空外部会话 ID；
+- 修复底层工作进程异常退出或蜂群静默被伪装成正常 `end_turn` 时前端无任何提示的问题：新增 `swarm_wait` / `invoke_subagent` / `send_message` 后的异常提前收口检测，命中时在 `turn.completed` 之前发出持久化告警并在消息卡片醒目展示，同时确保正常返回后输出最终结论的回合零误报。
+
 ## [0.2.1] - 2026-12-20
 
 基于 `v0.2.0` 增量代码审查与云端发布门禁复核的收口版本（Windows x64 正式发布包）：

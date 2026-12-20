@@ -2,12 +2,12 @@
   "protocolVersion": 1,
   "generatorVersion": "1.2.0",
   "packageName": "patchbay",
-  "version": "0.2.1",
-  "gitCommit": "d8c8715bf6acd0936ad3dcf66b0ff6917e89c370",
-  "dirty": false,
+  "version": "0.2.2",
+  "gitCommit": "13a9cd2ebddf46e5b7ccc4423412139a0679ea65",
+  "dirty": true,
   "contractHash": {
     "algorithm": "sha256",
-    "sha256": "3aec415edab8c1cdddd0254b8d65986985f3d59bf7919e1e2a3a258375974203"
+    "sha256": "ec58ed5e06c834c36d0353a19e68be57a0939486cde4a21680cc762b8bbf5073"
   },
   "sourceFiles": {
     "src/shared/gateway.ts": {
