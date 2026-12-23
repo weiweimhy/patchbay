@@ -167,7 +167,7 @@ describe('Right workbench file context menu (copy absolute path & reveal in fold
     const revealItem = fileMenu.items.find((i) => i.id === 'reveal-in-folder')
     expect(copyRelItem?.dividerBefore).toBe(true)
     expect(copyAbsItem?.label).toBe('复制绝对路径')
-    expect(revealItem?.label).toBe('在文件夹中打开')
+    expect(revealItem?.label).toBe('在资源管理器中打开')
     expect(revealItem?.disabled).toBe(false)
 
     await copyRelItem?.onSelect?.()
@@ -348,5 +348,44 @@ describe('Right workbench file context menu (copy absolute path & reveal in fold
     expect(diffFallbackSrc).toContain('onContextMenu={onContextMenu}')
     expect(vcsChangesSrc).toContain('buildFilePathContextMenuItems')
     expect(vcsHistorySrc).toContain('buildFilePathContextMenuItems')
+  })
+
+  it('opens project directories directly in File Explorer and unifies explorer labels across sidebar and workbench', async () => {
+    const dir = makeTempDir('patchbay-open-project-dir-')
+    const parsedDir = parseLiteralLocalFilePath(dir)
+    expect(parsedDir?.absPath).toBe(dir)
+    const dirDecision = await resolveLocalOpenTargetDecision(parsedDir!.absPath, {
+      revealInFolder: false
+    })
+    expect(dirDecision).toMatchObject({ ok: true, mode: 'open', absPath: dir })
+
+    const fileMenuMod = await vi.importActual<{
+      OPEN_IN_EXPLORER_LABEL: string
+    }>('../src/renderer/components/workbench/workbenchFileMenu')
+    expect(fileMenuMod.OPEN_IN_EXPLORER_LABEL).toBe('在资源管理器中打开')
+
+    const sidebarMenuSrc = readRepoFile('src/renderer/components/sidebar/useSidebarContextMenu.ts')
+    expect(sidebarMenuSrc).toContain("id: 'proj-open-explorer'")
+    expect(sidebarMenuSrc).toContain('OPEN_IN_EXPLORER_LABEL')
+    expect(sidebarMenuSrc).toContain('openLocalDirectoryInExplorer(project.rootPath)')
+
+    const uiFiles = [
+      'src/renderer/components/workbench/workbenchFileMenu.ts',
+      'src/renderer/components/RightWorkbench.tsx',
+      'src/renderer/components/workbench/ImageFilePreview.tsx',
+      'src/renderer/components/workbench/ReadOnlyCodePreview.tsx',
+      'src/renderer/components/chat/useChatStreamingRender.ts'
+    ]
+    for (const relPath of uiFiles) {
+      const src = readRepoFile(relPath)
+      expect(src).toContain('OPEN_IN_EXPLORER_LABEL')
+      expect(src).not.toContain('在文件夹中打开')
+      expect(src).not.toContain('在文件夹中显示')
+      expect(src).not.toContain('在系统文件夹中显示')
+    }
+
+    const rwSrc = readRepoFile('src/renderer/components/RightWorkbench.tsx')
+    expect(rwSrc).toContain("id: 'open-root-explorer'")
+    expect(rwSrc).toContain('openLocalDirectoryInExplorer(effectiveProjectRootPath)')
   })
 })

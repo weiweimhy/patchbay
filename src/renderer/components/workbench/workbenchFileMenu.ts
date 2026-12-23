@@ -5,6 +5,8 @@ import { copyToClipboard } from '../../utils/clipboard'
 import { formatExternalIdeMenuLabel } from '../../utils/externalIdeHelpers'
 import { resolveWorkbenchAbsolutePath } from '../../utils/workbenchHelpers'
 
+export const OPEN_IN_EXPLORER_LABEL = '在资源管理器中打开'
+
 export function copyFilePathWithToast(targetPath: string, kind: 'relative' | 'absolute'): void {
   const label = kind === 'absolute' ? '绝对路径' : '相对路径'
   void copyToClipboard(targetPath).then((ok) => {
@@ -16,10 +18,40 @@ export function copyFilePathWithToast(targetPath: string, kind: 'relative' | 'ab
   })
 }
 
+export function openLocalDirectoryInExplorer(absPath: string): void {
+  if (typeof transport.openLocalPath !== 'function') {
+    pushToast({
+      message: '当前环境不支持直接打开宿主机资源管理器',
+      tone: 'warn',
+      durationMs: 3000
+    })
+    return
+  }
+  void transport
+    .openLocalPath(absPath, { revealInFolder: false, literalPath: true })
+    .then((res) => {
+      pushToast({
+        message:
+          res.mode === 'reveal'
+            ? `已在资源管理器中定位：${res.absPath}`
+            : `已在资源管理器中打开：${res.absPath}`,
+        tone: 'info',
+        durationMs: 2400
+      })
+    })
+    .catch((err) => {
+      pushToast({
+        message: `在资源管理器中打开失败：${err instanceof Error ? err.message : String(err)}`,
+        tone: 'error',
+        durationMs: 3400
+      })
+    })
+}
+
 export function revealLocalFileInFolder(absPath: string): void {
   if (typeof transport.openLocalPath !== 'function') {
     pushToast({
-      message: '当前环境不支持直接打开宿主机本地文件夹',
+      message: '当前环境不支持直接打开宿主机资源管理器',
       tone: 'warn',
       durationMs: 3000
     })
@@ -29,14 +61,14 @@ export function revealLocalFileInFolder(absPath: string): void {
     .openLocalPath(absPath, { revealInFolder: true, literalPath: true })
     .then((res) => {
       pushToast({
-        message: `已在文件夹中定位：${res.absPath}`,
+        message: `已在资源管理器中定位：${res.absPath}`,
         tone: 'info',
         durationMs: 2400
       })
     })
     .catch((err) => {
       pushToast({
-        message: `在文件夹中打开失败：${err instanceof Error ? err.message : String(err)}`,
+        message: `在资源管理器中打开失败：${err instanceof Error ? err.message : String(err)}`,
         tone: 'error',
         durationMs: 3400
       })
@@ -57,7 +89,7 @@ export interface BuildFilePathContextMenuItemsParams {
 
 /**
  * Builds the path & OS-folder context menu group for a file or directory item.
- * For files (`!isDirectory`), exposes "复制绝对路径" and "在文件夹中打开" (in addition to
+ * For files (`!isDirectory`), exposes "复制绝对路径" and "在资源管理器中打开" (in addition to
  * "复制相对路径" for workspace-internal files).
  */
 export function buildFilePathContextMenuItems({
@@ -89,7 +121,7 @@ export function buildFilePathContextMenuItems({
     })
     items.push({
       id: `${idPrefix}reveal-in-folder`,
-      label: '在文件夹中打开',
+      label: OPEN_IN_EXPLORER_LABEL,
       hint: canRevealInFolder ? undefined : '仅本地桌面端可用',
       disabled: !canRevealInFolder,
       onSelect: () => {

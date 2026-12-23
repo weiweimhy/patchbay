@@ -12,6 +12,7 @@ import {
   Copy,
   ExternalLink,
   FolderInput,
+  FolderOpen,
   FolderPlus,
   FolderSync,
   GitBranch,
@@ -64,6 +65,10 @@ import {
   type WorktreeDialogRequest
 } from '../../utils/worktreeHelpers'
 import type { InlineEditTarget } from './InlineRenameInput'
+import {
+  OPEN_IN_EXPLORER_LABEL,
+  openLocalDirectoryInExplorer
+} from '../workbench/workbenchFileMenu'
 import type { useSidebarBatchActions } from './useSidebarBatchActions'
 import type { useSidebarDragDrop } from './useSidebarDragDrop'
 import type { useSidebarTreeState } from './useSidebarTreeState'
@@ -625,6 +630,7 @@ export function useSidebarContextMenu(params: UseSidebarContextMenuParams) {
         isLocalElectron: hasLocalIpcBridge(),
         isRemote: caps.isRemote
       })
+      const canOpenInExplorer = !caps.isRemote && typeof transport.openLocalPath === 'function'
       const showWorktreeEntries = shouldShowWorktreeEntriesForProject(project)
       const worktreeCreateDisabledReason = getWorktreeActionDisabledReason(project, caps.isRemote)
       const linkedWorktreeCount = showWorktreeEntries
@@ -762,6 +768,22 @@ export function useSidebarContextMenu(params: UseSidebarContextMenuParams) {
           disabledReason: caps.externalIdeReason ?? undefined,
           onSelect: async () => {
             await launchExternalIde({ projectId: project.id })
+          }
+        },
+        {
+          id: 'proj-open-explorer',
+          label: OPEN_IN_EXPLORER_LABEL,
+          icon: menuIcon(FolderOpen),
+          hint: canOpenInExplorer ? undefined : '仅本地桌面端可用',
+          disabled: !canOpenInExplorer || Boolean(project.rootPathMissing),
+          disabledReason: !canOpenInExplorer
+            ? '远端模式不支持直接打开宿主机资源管理器'
+            : project.rootPathMissing
+              ? '项目路径不存在，请先重新定位项目路径'
+              : undefined,
+          onSelect: () => {
+            if (!canOpenInExplorer || project.rootPathMissing) return
+            openLocalDirectoryInExplorer(project.rootPath)
           }
         },
         {

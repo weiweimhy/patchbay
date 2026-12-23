@@ -60,7 +60,11 @@ import { ImageFilePreview } from './workbench/ImageFilePreview'
 import type { OpenFileMenuFn } from './workbench/types'
 import { useWorkbenchSync } from './workbench/useWorkbenchSync'
 import { VirtualizedFileTree } from './workbench/VirtualizedFileTree'
-import { buildWorkbenchFileContextMenu } from './workbench/workbenchFileMenu'
+import {
+  buildWorkbenchFileContextMenu,
+  OPEN_IN_EXPLORER_LABEL,
+  openLocalDirectoryInExplorer
+} from './workbench/workbenchFileMenu'
 import {
   openWorkbenchTabContextMenu,
   WorkbenchDocTabBar,
@@ -744,6 +748,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           onRevealNotFound={handleRevealNotFound}
           onOpenRootMenu={(e) => {
             e.preventDefault()
+            const canOpenInExplorer = !caps.isRemote && typeof transport.openLocalPath === 'function'
             openMenu({
               x: e.clientX,
               y: e.clientY,
@@ -757,6 +762,16 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                   onSelect: () => {
                     if (!caps.canOpenExternalIde) return
                     void launchExternalIde({ projectId: selectedProject.id, ...worktreeIdeExtra })
+                  }
+                },
+                {
+                  id: 'open-root-explorer',
+                  label: OPEN_IN_EXPLORER_LABEL,
+                  hint: canOpenInExplorer ? undefined : '仅本地桌面端可用',
+                  disabled: !canOpenInExplorer,
+                  onSelect: () => {
+                    if (!canOpenInExplorer) return
+                    openLocalDirectoryInExplorer(effectiveProjectRootPath)
                   }
                 }
               ]
@@ -1031,7 +1046,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                     onClick={() => handleOpenLocalPath(file.absPath, { revealInFolder: true })}
                   >
                     <FolderOpen size={12} />
-                    在文件夹中显示
+                    {OPEN_IN_EXPLORER_LABEL}
                   </button>
                 </div>
               )}

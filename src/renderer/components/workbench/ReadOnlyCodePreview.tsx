@@ -53,6 +53,7 @@ import {
 import { CodeMirrorFindBar, type CodeMirrorFindMode } from '../CodeMirrorFindBar'
 import { ImagePreviewCanvas } from './ImageFilePreview'
 import type { OpenFileMenuFn } from './types'
+import { OPEN_IN_EXPLORER_LABEL } from './workbenchFileMenu'
 
 export interface PreviewHighlightConfig {
   startLine?: number
@@ -898,8 +899,8 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
                 <button
                   type="button"
                   className="icon-btn icon-btn-sm"
-                  title="在系统文件夹中显示"
-                  aria-label="在系统文件夹中显示"
+                  title={OPEN_IN_EXPLORER_LABEL}
+                  aria-label={OPEN_IN_EXPLORER_LABEL}
                   onClick={() => onOpenLocalPath(file.absPath, { revealInFolder: true })}
                 >
                   <FolderOpen size={13} />

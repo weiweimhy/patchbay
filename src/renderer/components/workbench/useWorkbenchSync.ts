@@ -345,7 +345,7 @@ export function useWorkbenchSync({
         .then((res) => {
           if (res.mode === 'reveal') {
             pushToast({
-              message: `已在文件夹中定位：${res.absPath}`,
+              message: `已在资源管理器中定位：${res.absPath}`,
               tone: 'info',
               durationMs: 2400
             })
@@ -375,7 +375,7 @@ export function useWorkbenchSync({
         pushToast({
           message:
             res.mode === 'reveal'
-              ? `已在文件夹中定位：${res.absPath}`
+              ? `已在资源管理器中定位：${res.absPath}`
               : `已使用系统默认应用打开：${res.absPath}`,
           tone: 'info',
           durationMs: 2600

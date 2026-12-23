@@ -19,6 +19,7 @@ import type { WorkbenchTab } from '../../stores/workbenchStore'
 import { copyToClipboard } from '../../utils/clipboard'
 import { formatByteSize } from '../../utils/workbenchHelpers'
 import type { OpenFileMenuFn } from './types'
+import { OPEN_IN_EXPLORER_LABEL } from './workbenchFileMenu'
 
 export type ImagePreviewBackdrop = 'checker' | 'dark' | 'light'
 export type ImagePreviewZoomMode = 'fit' | number
@@ -250,7 +251,7 @@ export const ImagePreviewCanvas: React.FC<ImagePreviewCanvasProps> = ({
                     onClick={() => onOpenLocalPath?.(absPath, { revealInFolder: true })}
                   >
                     <FolderOpen size={13} />
-                    在文件夹中显示
+                    {OPEN_IN_EXPLORER_LABEL}
                   </button>
                 </>
               )}
@@ -289,7 +290,7 @@ export const ImagePreviewCanvas: React.FC<ImagePreviewCanvasProps> = ({
                     onClick={() => onOpenLocalPath?.(absPath, { revealInFolder: true })}
                   >
                     <FolderOpen size={13} />
-                    在文件夹中显示
+                    {OPEN_IN_EXPLORER_LABEL}
                   </button>
                 </>
               )}
@@ -447,8 +448,8 @@ export const ImageFilePreview: React.FC<ImageFilePreviewProps> = ({
               <button
                 type="button"
                 className="icon-btn icon-btn-sm"
-                title="在文件夹中显示"
-                aria-label="在文件夹中显示"
+                title={OPEN_IN_EXPLORER_LABEL}
+                aria-label={OPEN_IN_EXPLORER_LABEL}
                 onClick={() => onOpenLocalPath(file.absPath, { revealInFolder: true })}
               >
                 <FolderOpen size={13} />
