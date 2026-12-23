@@ -2,6 +2,33 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.3] - 2026-12-23
+
+新增右侧文件浏览轻量文本快速编辑（Quick Edit，不做 IDE），并增强侧聊抽屉体验、资源管理器入口与 Antigravity 异常收口/只读告警（Windows x64）：
+
+### Added
+
+- **P14 文件浏览轻量文本快速编辑（Quick Edit）**：
+  - 支持在右侧只读文件预览中点击「编辑」显式原地切换至 CodeMirror 6 可写态（零新增第三方依赖、零 SQLite Schema 变更、零业务仓临时文件），支持 `Ctrl/Cmd+S` 保存、未保存圆点 `●`、草稿态 `Ctrl+F` 查找及 `Ctrl+Z` 与 Diff Undo 隔离；
+  - 支持 Markdown / CSV / SVG 临时源码编辑与退出后自动恢复重渲染（不覆盖 Markdown 长期视图偏好）；
+  - 新增 `QuickEditCodec` 与 `QuickEditService`，严格无损保真 `UTF-8` / `UTF-8 BOM`、`LF` / `CRLF` 与无末尾换行，强制拦截敏感凭证/VCS 目录/符号链接/硬链接/二进制/截断/混合行尾与超 1 MiB 文件，采用共享 `WorkspaceFileLock` + 完整磁盘字节 `expectedSha256` 乐观锁与 `r+` 受控原地覆写，外部冲突一律拒写并保留草稿（支持复制草稿与二次确认重载）；
+  - 实现 Worktree 预览作用域隔离、内存草稿防丢稿生命周期闭环（单关/批量关 Tab/`Ctrl+W`/删项目/删 Worktree 三态确认、系统托盘保活、主进程 `RendererCloseCoordinator` 两阶段关闭守卫）及保存后观察视图自动联动（VCS 轻量刷新、父目录局部刷新、工作区/Session Diff 刷新、Detached 副窗只读跨窗广播刷新，严禁污染活跃 Agent Turn 基线）。
+- **统一「在资源管理器中打开」入口**：左侧项目右键菜单与右侧文件树目录/文件右键菜单统一接入 Windows 资源管理器定位能力。
+
+### Changed
+
+- **侧聊抽屉交互增强**：优化侧聊抽屉问答卡片布局、错误重试动作与流式渲染稳定性。
+
+### Fixed
+
+- **Antigravity（`agy acp`）异常收口与只读拦截提示**：新增空回答与异常提前结束检测，补充只读模式拦截告警展示，避免静默无反馈收口。
+
+### Security & Hardening
+
+- `writeProjectFile` 在 `RemotePolicyGuard` 中固定归入 `hostOnly`（L3 恒拒绝），Detached 独立审阅窗与远端客户端保持只读；跨窗口广播 `project.file-saved` 仅传轻量元数据，严禁传输文件正文或未保存草稿。
+
+完整提交对比：[v0.2.2...v0.2.3](https://github.com/weiweimhy/patchbay/compare/v0.2.2...v0.2.3)
+
 ## [0.2.2] - 2026-12-20
 
 针对 Antigravity（`agy acp`）长程子 Agent / 蜂群会话稳定性的热修复版本（Windows x64）：
