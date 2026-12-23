@@ -1406,3 +1406,65 @@ export function detectAgyPrematureAsyncEnd(input: AgyPrematureAsyncEndInput): st
   const toolLabel = input.lastToolName?.trim() || 'invoke_subagent'
   return `检测到会话在派发/等待子 Agent（${toolLabel}）后未收到最终汇总即异常提前结束（可能因底层工作进程异常退出、子 Agent 被取消或未回报导致），请核查子任务状态或继续追问恢复。`
 }
+
+export interface AgyEmptyOrAbnormalEndInput {
+  stopReason: string
+  hasTextOutput: boolean
+  hasThinkingOutput: boolean
+  hasQuestionsOutput: boolean
+  toolCallCount: number
+  readOnlyBlockedTools?: readonly string[]
+  abortedByUser?: boolean
+}
+
+export function detectAgyEmptyOrAbnormalEnd(input: AgyEmptyOrAbnormalEndInput): string | null {
+  if (input.abortedByUser) return null
+  const stopReason = input.stopReason.trim()
+  const stopLower = stopReason.toLowerCase()
+  const blocked = (input.readOnlyBlockedTools ?? []).map((t) => t.trim()).filter(Boolean)
+  const blockedPreview =
+    blocked.length > 0
+      ? blocked.length <= 2
+        ? blocked.join('、')
+        : `${blocked.slice(0, 2).join('、')} 等 ${blocked.length} 项`
+      : ''
+
+  if (stopLower === 'max_tokens' || stopLower === 'max_output_tokens') {
+    return 'Antigravity 输出达到单轮 Token 上限（max_tokens）而异常截断，请继续追问以补全剩余内容。'
+  }
+  if (stopLower === 'max_turn_requests') {
+    return 'Antigravity 达到单轮最大工具调用次数上限（max_turn_requests）而异常提前结束，请继续追问以汇总结论。'
+  }
+  if (stopLower === 'refusal') {
+    return 'Antigravity 拒绝了本次请求（refusal），未生成正常回答。'
+  }
+  if (stopLower === 'cancelled' || stopLower === 'canceled' || stopLower === 'interrupted') {
+    if (blockedPreview) {
+      return `只读模式锁已拦截权限请求（${blockedPreview}），导致底层回合被中止且未输出完整回答；可切换至「审批」模式后重试。`
+    }
+    if (!input.hasTextOutput && !input.hasQuestionsOutput) {
+      return 'Antigravity 底层回合被异常中止且未输出回答正文，请点击重试或继续追问。'
+    }
+    return null
+  }
+  if (stopLower === 'failed' || stopLower === 'error') {
+    return !input.hasTextOutput && !input.hasQuestionsOutput
+      ? `Antigravity 本轮异常结束（stopReason=${stopReason}）且未输出回答正文，请点击重试或查看诊断日志。`
+      : null
+  }
+
+  if (input.hasTextOutput || input.hasQuestionsOutput) {
+    return null
+  }
+
+  if (blockedPreview) {
+    return `只读模式锁已拦截权限请求（${blockedPreview}），Antigravity 未输出回答正文即异常提前结束；可切换至「审批」模式后重试。`
+  }
+  if (input.toolCallCount > 0) {
+    return `Antigravity 完成 ${input.toolCallCount} 次工具调用后未输出回答正文即异常提前结束（stopReason=${stopReason || 'end_turn'}），可能是底层模型空收口或只读/Plan 模式提前终止，请点击重试或继续追问。`
+  }
+  if (input.hasThinkingOutput) {
+    return `Antigravity 完成思考后未输出回答正文即异常提前结束（stopReason=${stopReason || 'end_turn'}），请点击重试或继续追问。`
+  }
+  return null
+}

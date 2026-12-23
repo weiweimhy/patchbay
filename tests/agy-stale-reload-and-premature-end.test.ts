@@ -8,6 +8,7 @@ import type { UnifiedEvent } from '@shared/events'
 import {
   AgyAcpAdapter,
   classifyAgyAsyncWaitTool,
+  detectAgyEmptyOrAbnormalEnd,
   detectAgyPrematureAsyncEnd,
   extractAgyLoadSessionCapability
 } from '@core/adapters/agy/AgyAcpAdapter'
@@ -550,6 +551,183 @@ describe('Agy ACP stale-front -32002 reload & premature async end detection', ()
       { sessionId: 's-premature', cwd: os.tmpdir(), text: 'normal subagent', mode: 'turbo' },
       callbacks
     )
+    expect(events.filter((e) => e.type === 'warning')).toHaveLength(0)
+
+    await adapter.disposeAll()
+  })
+
+  it('detects AGY empty replies after tool calls, read-only permission blocks, and abnormal stopReasons', async () => {
+    expect(
+      detectAgyEmptyOrAbnormalEnd({
+        stopReason: 'end_turn',
+        hasTextOutput: false,
+        hasThinkingOutput: true,
+        hasQuestionsOutput: false,
+        toolCallCount: 3
+      })
+    ).toContain('3 次工具调用后未输出回答正文')
+
+    expect(
+      detectAgyEmptyOrAbnormalEnd({
+        stopReason: 'cancelled',
+        hasTextOutput: false,
+        hasThinkingOutput: true,
+        hasQuestionsOutput: false,
+        toolCallCount: 2,
+        readOnlyBlockedTools: ['git log']
+      })
+    ).toContain('只读模式锁已拦截权限请求')
+
+    expect(
+      detectAgyEmptyOrAbnormalEnd({
+        stopReason: 'max_tokens',
+        hasTextOutput: true,
+        hasThinkingOutput: true,
+        hasQuestionsOutput: false,
+        toolCallCount: 0
+      })
+    ).toContain('max_tokens')
+
+    // Valid ask_question turn with empty text or user-aborted turn must NOT trigger empty-end warning
+    expect(
+      detectAgyEmptyOrAbnormalEnd({
+        stopReason: 'end_turn',
+        hasTextOutput: false,
+        hasThinkingOutput: true,
+        hasQuestionsOutput: true,
+        toolCallCount: 3
+      })
+    ).toBeNull()
+    expect(
+      detectAgyEmptyOrAbnormalEnd({
+        stopReason: 'cancelled',
+        hasTextOutput: false,
+        hasThinkingOutput: true,
+        hasQuestionsOutput: false,
+        toolCallCount: 3,
+        abortedByUser: true
+      })
+    ).toBeNull()
+
+    // Live adapter regression: read-only lock prefers reject option without `_once` over `cancelled`
+    // AND emits an actionable warning when 3 tool calls finish with empty text
+    let turnNum = 0
+    let childRef: FakeStdioChild | null = null
+    const adapter = new AgyAcpAdapter({
+      clientOptions: {
+        killProcessTree: async (_pid, fallback) => {
+          fallback?.()
+        },
+        spawnFn: () => {
+          childRef = new FakeStdioChild((msg, c) => {
+            if (msg.method === 'initialize') {
+              c.sendStdout({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } })
+            } else if (msg.method === 'session/new') {
+              c.sendStdout({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'ext-side-ro' } })
+            } else if (msg.method === 'session/set_mode') {
+              c.sendStdout({ jsonrpc: '2.0', id: msg.id, result: {} })
+            } else if (msg.method === 'session/prompt') {
+              turnNum += 1
+              if (turnNum === 1) {
+                c.sendStdout({
+                  jsonrpc: '2.0',
+                  method: 'session/update',
+                  params: {
+                    update: {
+                      sessionUpdate: 'agent_thought_chunk',
+                      content: { text: '先检查配置历史' }
+                    }
+                  }
+                })
+                for (let i = 1; i <= 3; i++) {
+                  c.sendStdout({
+                    jsonrpc: '2.0',
+                    method: 'session/update',
+                    params: {
+                      update: {
+                        sessionUpdate: 'tool_call',
+                        toolCallId: `tc-${i}`,
+                        title: `read_file #${i}`,
+                        status: 'completed'
+                      }
+                    }
+                  })
+                }
+                // Permission request whose reject option lacks `_once` suffix must still select it (not `cancelled`)
+                c.sendStdout({
+                  jsonrpc: '2.0',
+                  id: 901,
+                  method: 'session/request_permission',
+                  params: {
+                    toolCall: { title: 'run_command git log', kind: 'command' },
+                    options: [
+                      { optionId: 'allow', kind: 'allow' },
+                      { optionId: 'reject', kind: 'reject' }
+                    ]
+                  }
+                })
+                setTimeout(() => {
+                  c.sendStdout({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
+                }, 15)
+              } else {
+                // Turn 2: ask_question with empty text must NOT trigger empty-reply warning
+                c.sendStdout({
+                  jsonrpc: '2.0',
+                  method: 'session/update',
+                  params: {
+                    update: {
+                      sessionUpdate: 'tool_call',
+                      toolCallId: 'q-1',
+                      name: 'ask_question',
+                      status: 'in_progress',
+                      rawInput: {
+                        questions: [{ question: '需要查哪个分支？', options: ['main', 'v1'] }]
+                      }
+                    }
+                  }
+                })
+                c.sendStdout({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
+              }
+            }
+          })
+          return childRef
+        }
+      }
+    })
+
+    const events: UnifiedEvent[] = []
+    const callbacks: AgentAdapterCallbacks = { onEvent: (_sid, e) => events.push(e) }
+
+    await adapter.sendPrompt(
+      { sessionId: 's-side-ro', cwd: os.tmpdir(), text: '之前配置是什么，v1是否修改过', mode: 'read-only' },
+      callbacks
+    )
+
+    const permReply = childRef!.sentMessages.find((m) => m.id === 901 && !m.method)
+    expect(permReply?.result).toEqual({
+      outcome: { outcome: 'selected', optionId: 'reject' }
+    })
+
+    const warnings = events.filter(
+      (e): e is Extract<UnifiedEvent, { type: 'warning' }> => e.type === 'warning'
+    )
+    expect(warnings.some((w) => w.message.includes('只读模式锁已自动拦截权限请求'))).toBe(true)
+    expect(warnings.some((w) => w.message.includes('未输出回答正文即异常提前结束'))).toBe(true)
+    const analysis = analyzeFailedOrRateLimitedTurn({
+      role: 'assistant',
+      content: '',
+      warnings: warnings.map((w) => w.message)
+    })
+    expect(analysis.isFailedOrRateLimited).toBe(true)
+    expect(analysis.kind).toBe('warning-error')
+
+    // Turn 2: ask_question without text should emit questions.updated and zero warnings
+    events.length = 0
+    await adapter.sendPrompt(
+      { sessionId: 's-side-ro', cwd: os.tmpdir(), text: '继续', mode: 'read-only' },
+      callbacks
+    )
+    expect(events.some((e) => e.type === 'questions.updated')).toBe(true)
     expect(events.filter((e) => e.type === 'warning')).toHaveLength(0)
 
     await adapter.disposeAll()

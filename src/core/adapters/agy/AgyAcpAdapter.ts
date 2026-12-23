@@ -25,6 +25,7 @@ import {
   buildAgyPromptBlocks,
   classifyAgyAsyncWaitTool,
   classifyAgyRpcError,
+  detectAgyEmptyOrAbnormalEnd,
   detectAgyPrematureAsyncEnd,
   extractAgyApprovalDiffPreviews,
   extractAgyAutoReview,
@@ -54,6 +55,7 @@ import {
   parseAgyAvailableModels,
   parseAgyAvailableModes,
   type AgyAsyncWaitToolKind,
+  type AgyEmptyOrAbnormalEndInput,
   type AgyPrematureAsyncEndInput,
   type AgyThoughtLevelConfig,
   type ClassifiedAgyError
@@ -66,6 +68,7 @@ import {
 
 export type {
   AgyAsyncWaitToolKind,
+  AgyEmptyOrAbnormalEndInput,
   AgyPrematureAsyncEndInput,
   AgyThoughtLevelConfig,
   ClassifiedAgyError
@@ -75,6 +78,7 @@ export {
   buildAgyPromptBlocks,
   classifyAgyAsyncWaitTool,
   classifyAgyRpcError,
+  detectAgyEmptyOrAbnormalEnd,
   detectAgyPrematureAsyncEnd,
   extractAgyApprovalDiffPreviews,
   extractAgyAutoReview,
@@ -654,6 +658,11 @@ export class AgyAcpAdapter implements IAgentAdapter {
         runtime.lastQuestionsSignature = undefined
         runtime.activeTurnQuestionToolCallIds?.clear()
         runtime.activeTurnOutputEmitted = false
+        runtime.activeTurnHasTextOutput = false
+        runtime.activeTurnHasThinkingOutput = false
+        runtime.activeTurnHasQuestionsOutput = false
+        runtime.activeTurnToolCallIds?.clear()
+        runtime.activeTurnReadOnlyBlockedTools = []
         runtime.activeTurnLastToolCallId = null
         runtime.activeTurnLastToolKind = null
         runtime.activeTurnLastToolName = null
@@ -725,16 +734,26 @@ export class AgyAcpAdapter implements IAgentAdapter {
         }
 
         const stopReason = typeof res.stopReason === 'string' ? res.stopReason : 'end_turn'
-        const prematureWarning = detectAgyPrematureAsyncEnd({
-          stopReason,
-          lastToolKind: runtime.activeTurnLastToolKind ?? null,
-          lastToolName: runtime.activeTurnLastToolName ?? null,
-          textAfterLastTool: runtime.activeTurnTextAfterLastTool ?? '',
-          silenceAfterLastActivityMs: Math.max(
-            0,
-            this.now() - (runtime.activeTurnLastStreamActivityAt ?? this.now())
-          )
-        })
+        const prematureWarning =
+          detectAgyPrematureAsyncEnd({
+            stopReason,
+            lastToolKind: runtime.activeTurnLastToolKind ?? null,
+            lastToolName: runtime.activeTurnLastToolName ?? null,
+            textAfterLastTool: runtime.activeTurnTextAfterLastTool ?? '',
+            silenceAfterLastActivityMs: Math.max(
+              0,
+              this.now() - (runtime.activeTurnLastStreamActivityAt ?? this.now())
+            )
+          }) ??
+          detectAgyEmptyOrAbnormalEnd({
+            stopReason,
+            hasTextOutput: Boolean(runtime.activeTurnHasTextOutput),
+            hasThinkingOutput: Boolean(runtime.activeTurnHasThinkingOutput),
+            hasQuestionsOutput: Boolean(runtime.activeTurnHasQuestionsOutput),
+            toolCallCount: runtime.activeTurnToolCallIds?.size ?? 0,
+            readOnlyBlockedTools: runtime.activeTurnReadOnlyBlockedTools ?? [],
+            abortedByUser: this.abortRequested.has(params.sessionId)
+          })
         if (prematureWarning) {
           callbacks.onEvent(params.sessionId, {
             type: 'warning',

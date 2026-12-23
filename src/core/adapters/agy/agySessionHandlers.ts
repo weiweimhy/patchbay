@@ -76,6 +76,11 @@ export interface AgySessionRuntime {
   seenQuestionToolCallIds?: Set<string>
   activeTurnQuestionToolCallIds?: Set<string>
   activeTurnOutputEmitted?: boolean
+  activeTurnHasTextOutput?: boolean
+  activeTurnHasThinkingOutput?: boolean
+  activeTurnHasQuestionsOutput?: boolean
+  activeTurnToolCallIds?: Set<string>
+  activeTurnReadOnlyBlockedTools?: string[]
   activeTurnLastToolCallId?: string | null
   activeTurnLastToolKind?: AgyAsyncWaitToolKind | null
   activeTurnLastToolName?: string | null
@@ -140,6 +145,9 @@ export function handleAgySessionUpdate(
       const content = asRecord(update.content)
       if (typeof content.text === 'string' && content.text.length > 0) {
         runtime.activeTurnOutputEmitted = true
+        if (content.text.trim().length > 0) {
+          runtime.activeTurnHasTextOutput = true
+        }
         runtime.activeTurnLastStreamActivityAt = deps.now()
         if (runtime.activeTurnLastToolKind) {
           const current = runtime.activeTurnTextAfterLastTool ?? ''
@@ -160,6 +168,9 @@ export function handleAgySessionUpdate(
       const content = asRecord(update.content)
       if (typeof content.text === 'string' && content.text.length > 0) {
         runtime.activeTurnOutputEmitted = true
+        if (content.text.trim().length > 0) {
+          runtime.activeTurnHasThinkingOutput = true
+        }
         runtime.activeTurnLastStreamActivityAt = deps.now()
         runtime.callbacks.onEvent(runtime.sessionId, {
           type: 'thinking.delta',
@@ -332,6 +343,7 @@ export function handleAgySessionUpdate(
         }
         const questions = extractAgyQuestionsUpdate(update)
         if (questions) {
+          runtime.activeTurnHasQuestionsOutput = true
           emitQuestionsIfChanged(runtime, questions)
         }
         break
@@ -382,6 +394,8 @@ export function handleAgySessionUpdate(
         setBoundedMapEntry(autoReviewCache, callId, extractedAutoReview)
       }
       const asyncToolKind = classifyAgyAsyncWaitTool(update, name)
+      const activeToolIds = (runtime.activeTurnToolCallIds ??= new Set<string>())
+      addBoundedSetEntry(activeToolIds, callId)
       if (callId !== runtime.activeTurnLastToolCallId) {
         runtime.activeTurnLastToolCallId = callId
         runtime.activeTurnLastToolKind = asyncToolKind
@@ -469,15 +483,29 @@ export function handleAgyPermissionRequest(
     }
   }
 
-  // Hard read-only mode lock: auto-deny any write/command permission request immediately
+  // Hard read-only mode lock: auto-deny any write/command permission request immediately.
+  // Prefer a reject/deny option over `cancelled` because ACP treats `cancelled` as aborting the entire turn.
   if (runtime.mode === 'read-only') {
-    const denyOptionId = typeof denyOpt?.optionId === 'string' ? denyOpt.optionId : null
+    const fallbackDenyOpt =
+      denyOpt ??
+      options.find((o) => once(o, /^(deny|reject)(?:[_-]|$)/i)) ??
+      options.find((o) =>
+        [o.kind, o.optionId].some((v) => /^(deny|reject)(?:[_-]|$)/i.test(String(v ?? '')))
+      )
+    const denyOptionId =
+      typeof fallbackDenyOpt?.optionId === 'string' ? fallbackDenyOpt.optionId : null
     if (denyOptionId) {
       runtime.client.respond(rpcId, {
         outcome: { outcome: 'selected', optionId: denyOptionId }
       })
     } else {
       runtime.client.respond(rpcId, { outcome: { outcome: 'cancelled' } })
+    }
+    if (runtime.hasActiveTurn) {
+      const blocked = (runtime.activeTurnReadOnlyBlockedTools ??= [])
+      if (blocked.length < 5 && !blocked.includes(toolTitle)) {
+        blocked.push(toolTitle)
+      }
     }
     runtime.callbacks.onEvent(runtime.sessionId, {
       type: 'warning',

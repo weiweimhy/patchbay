@@ -1519,8 +1519,13 @@ export class TurnExecutionService {
       const isErrorInterrupted = stopLower === 'error-interrupted'
       if (session && ((!isCancelled && !isErrorInterrupted) || hasPartialOutput)) {
         let warnings = turn.warnings
-        if (isCancelled && !warnings.some((w) => w.includes('已中止'))) {
-          warnings = [...warnings, '本回合已被用户中止，已保留已生成的部分内容。']
+        if (isCancelled && !warnings.some((w) => w.includes('已中止') || w.includes('被中止') || w.includes('异常中止'))) {
+          warnings = [
+            ...warnings,
+            turn.aborted
+              ? '本回合已被用户中止，已保留已生成的部分内容。'
+              : '本回合被底层引擎提前中止，已保留已生成的部分内容。'
+          ]
         } else if (
           isErrorInterrupted &&
           !warnings.some((w) => w.includes('异常中断') || w.includes('已保留已生成的部分内容'))
