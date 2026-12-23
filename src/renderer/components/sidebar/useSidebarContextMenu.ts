@@ -43,6 +43,7 @@ import { canShowDetachedWindowAction } from '@shared/windowParams'
 import { useContextMenuStore, type ContextMenuItem } from '../../stores/contextMenuStore'
 import { confirmAction } from '../../stores/dialogStore'
 import { pushToast } from '../../stores/toastStore'
+import { quickEditLifecycle } from '../../stores/quickEditLifecycle'
 import { hasLocalIpcBridge, transport } from '../../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../../utils/clipboard'
 import type { RemoteCapabilityFlags } from '../../utils/remoteHostHelpers'
@@ -430,6 +431,11 @@ export function useSidebarContextMenu(params: UseSidebarContextMenuParams) {
       tone: 'danger'
     })
     if (!confirmed) return
+    const draftGuard = await quickEditLifecycle.requestDeleteProjectGuard(
+      project.id,
+      project.name
+    )
+    if (!draftGuard.proceed) return
     try {
       cur.clearLocalError()
       await cur.deleteProject(project.id)

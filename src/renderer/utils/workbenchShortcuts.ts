@@ -28,6 +28,7 @@ export interface WorkbenchSubTabShortcutInput {
   surface: WorkbenchSubTabSurface
   hasBlockingModal: boolean
   targetInEditable: boolean
+  targetInQuickEditEditor?: boolean
   targetInTerminal: boolean
   targetInWorkbenchOrBody: boolean
 }
@@ -45,8 +46,15 @@ export function resolveEffectiveShortcuts(
 export function resolveWorkbenchSubTabAction(
   input: WorkbenchSubTabShortcutInput
 ): WorkbenchSubTabShortcutAction | null {
-  const { event, surface, hasBlockingModal, targetInEditable, targetInTerminal, targetInWorkbenchOrBody } =
-    input
+  const {
+    event,
+    surface,
+    hasBlockingModal,
+    targetInEditable,
+    targetInQuickEditEditor = false,
+    targetInTerminal,
+    targetInWorkbenchOrBody
+  } = input
   if (
     hasBlockingModal ||
     event.defaultPrevented ||
@@ -86,7 +94,13 @@ export function resolveWorkbenchSubTabAction(
     // tabClose closes Diff / Preview tabs only; Terminal has its own dedicated terminalCloseTab
     // so Ctrl+W remains 100% available to Shell/Readline backward-kill-word inside Terminal.
     if (surface !== 'diff') return null
-    if (targetInTerminal || inNonTerminalEditable) return null
+    if (targetInTerminal) return null
+    if (inNonTerminalEditable) {
+      if (targetInQuickEditEditor && shortcutUsesPrimaryControlModifier(cfg.tabClose)) {
+        return { type: 'tab-close' }
+      }
+      return null
+    }
     return { type: 'tab-close' }
   }
 

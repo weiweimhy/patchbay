@@ -6,6 +6,8 @@ import { create } from 'zustand'
 
 export type ConfirmDialogTone = 'danger' | 'primary'
 
+export type ConfirmChoiceResult = 'primary' | 'secondary' | 'cancel'
+
 export interface ConfirmDialogCheckboxOption {
   label: string
   defaultChecked?: boolean
@@ -23,6 +25,17 @@ export interface ConfirmActionOptions {
   checkbox?: ConfirmDialogCheckboxOption
 }
 
+export interface ConfirmChoiceOptions {
+  title: string
+  message: string
+  details?: string | string[]
+  primaryLabel: string
+  primaryTone?: ConfirmDialogTone
+  secondaryLabel?: string
+  secondaryTone?: ConfirmDialogTone
+  cancelLabel?: string
+}
+
 export interface ConfirmDialogRequest {
   id: number
   title: string
@@ -31,15 +44,20 @@ export interface ConfirmDialogRequest {
   confirmLabel: string
   cancelLabel: string
   tone: ConfirmDialogTone
+  secondaryLabel?: string
+  secondaryTone?: ConfirmDialogTone
   checkbox: ConfirmDialogCheckboxOption | null
   resolve: (confirmed: boolean) => void
+  resolveChoice?: (choice: ConfirmChoiceResult) => void
 }
 
 export interface DialogStoreState {
   active: ConfirmDialogRequest | null
   queue: ConfirmDialogRequest[]
   confirm(options: ConfirmActionOptions): Promise<boolean>
+  confirmChoice(options: ConfirmChoiceOptions): Promise<ConfirmChoiceResult>
   resolveActive(confirmed: boolean, checkboxChecked?: boolean): void
+  resolveActiveChoice(choice: ConfirmChoiceResult, checkboxChecked?: boolean): void
   reset(): void
 }
 
@@ -93,7 +111,46 @@ export function createDialogStore() {
       })
     },
 
+    confirmChoice(options) {
+      const tone: ConfirmDialogTone = options.primaryTone ?? 'primary'
+      const confirmLabel = options.primaryLabel.trim() || '确认'
+      const secondaryLabel = options.secondaryLabel?.trim() || undefined
+      const secondaryTone: ConfirmDialogTone | undefined = secondaryLabel
+        ? options.secondaryTone ?? 'danger'
+        : undefined
+      const cancelLabel = options.cancelLabel?.trim() || '取消'
+      const details = normalizeDetails(options.details)
+
+      return new Promise<ConfirmChoiceResult>((resolveChoice) => {
+        const request: ConfirmDialogRequest = {
+          id: ++dialogSeq,
+          title: options.title,
+          message: options.message,
+          details,
+          confirmLabel,
+          cancelLabel,
+          tone,
+          secondaryLabel,
+          secondaryTone,
+          checkbox: null,
+          resolve: (confirmed) => resolveChoice(confirmed ? 'primary' : 'cancel'),
+          resolveChoice
+        }
+
+        set((state) => {
+          if (!state.active) {
+            return { active: request }
+          }
+          return { queue: [...state.queue, request] }
+        })
+      })
+    },
+
     resolveActive(confirmed, checkboxChecked = false) {
+      get().resolveActiveChoice(confirmed ? 'primary' : 'cancel', checkboxChecked)
+    },
+
+    resolveActiveChoice(choice, checkboxChecked = false) {
       const current = get().active
       if (!current) return
 
@@ -107,20 +164,28 @@ export function createDialogStore() {
       })
 
       try {
-        if (confirmed && current.checkbox?.onConfirmed) {
+        if (choice === 'primary' && current.checkbox?.onConfirmed) {
           current.checkbox.onConfirmed(Boolean(checkboxChecked))
         }
       } finally {
-        current.resolve(confirmed)
+        if (current.resolveChoice) {
+          current.resolveChoice(choice)
+        } else {
+          current.resolve(choice === 'primary')
+        }
       }
     },
 
     reset() {
       const { active, queue } = get()
       set({ active: null, queue: [] })
-      if (active) active.resolve(false)
+      if (active) {
+        if (active.resolveChoice) active.resolveChoice('cancel')
+        else active.resolve(false)
+      }
       for (const item of queue) {
-        item.resolve(false)
+        if (item.resolveChoice) item.resolveChoice('cancel')
+        else item.resolve(false)
       }
     }
   }))

@@ -1,5 +1,9 @@
 import type { EventEnvelope, TerminalEvent } from '@shared/events'
-import type { DesktopHostEvent } from '@shared/ipc'
+import type {
+  AppCloseGuardRequest,
+  AppCloseGuardResponse,
+  DesktopHostEvent
+} from '@shared/ipc'
 
 export interface PatchbayPreloadApi {
   invoke<T = unknown>(method: string, ...args: unknown[]): Promise<T>
@@ -7,6 +11,8 @@ export interface PatchbayPreloadApi {
   onSessionEvent(listener: (envelope: EventEnvelope) => void): () => void
   onTerminalEvent(listener: (event: TerminalEvent) => void): () => void
   onDesktopEvent(listener: (event: DesktopHostEvent) => void): () => void
+  onAppCloseRequest?(listener: (request: AppCloseGuardRequest) => void): () => void
+  respondAppCloseRequest?(response: AppCloseGuardResponse): void
   reportActiveSession?(sessionId: string | null): void
   getPathForFile?(file: File): string
 }

@@ -1,15 +1,22 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, Notification, powerSaveBlocker, safeStorage, session, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerSaveBlocker, safeStorage, session, shell, Tray } from 'electron'
 import { createPatchbayPaths } from '@core/paths'
 import { PatchbayCore } from '@core/services/PatchbayCore'
-import { IPC_DESKTOP_EVENT_CHANNEL, type DesktopHostEvent } from '@shared/ipc'
+import {
+  IPC_APP_CLOSE_REQUEST_CHANNEL,
+  IPC_APP_CLOSE_RESPONSE_CHANNEL,
+  IPC_DESKTOP_EVENT_CHANNEL,
+  type AppCloseGuardResponse,
+  type DesktopHostEvent
+} from '@shared/ipc'
 import type { ColorMode, OpenDetachedWindowInput, OpenDetachedWindowResult } from '@shared/types'
 import { buildWindowLaunchQuery, buildWindowLaunchUrl } from '@shared/windowParams'
 import { registerIpcBridge } from './ipc/registerIpc'
 import { DesktopNotificationService } from './lifecycle/DesktopNotificationService'
 import { DiagnosticLogger, formatDiagnosticError } from './lifecycle/DiagnosticLogger'
 import { PowerAwakeGuard } from './lifecycle/PowerAwakeGuard'
+import { RendererCloseCoordinator } from './lifecycle/RendererCloseCoordinator'
 import { ShutdownCoordinator } from './lifecycle/ShutdownCoordinator'
 import {
   formatTrayStatusSummary,
@@ -51,6 +58,10 @@ let core: PatchbayCore | null = null
 let unregisterIpc: (() => void) | null = null
 let idleTtlTimer: NodeJS.Timeout | null = null
 let trayAndCloseGuard: TrayAndCloseGuard | null = null
+let rendererCloseCoordinator: RendererCloseCoordinator | null = null
+let handleAppCloseResponseIpc:
+  | ((event: Electron.IpcMainEvent, response: AppCloseGuardResponse) => void)
+  | null = null
 let powerAwakeGuard: PowerAwakeGuard | null = null
 let desktopNotificationService: DesktopNotificationService | null = null
 let diagnosticLogger: DiagnosticLogger | null = null
@@ -337,6 +348,9 @@ function attachWindowDiagnostics(win: BrowserWindow, role: string): void {
     })
   })
   win.webContents.on('render-process-gone', (_event, details) => {
+    if (role === 'primary') {
+      rendererCloseCoordinator?.handlePrimaryWindowLost()
+    }
     diagnosticLogger?.logWithSnapshot('ERROR', 'renderer.gone', {
       windowId: win.id,
       role,
@@ -373,6 +387,12 @@ function createMainWindow(): void {
     void mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'))
   }
 
+  mainWindow.webContents.on('will-prevent-unload', (event) => {
+    if (trayAndCloseGuard?.getIsQuitting()) {
+      event.preventDefault()
+    }
+  })
+
   mainWindow.on('close', (event) => {
     void Promise.resolve(trayAndCloseGuard?.handleWindowClose(event)).catch((err) => {
       console.error('[patchbay] window close handler failed:', err)
@@ -381,6 +401,7 @@ function createMainWindow(): void {
 
   mainWindow.on('closed', () => {
     mainWindow = null
+    rendererCloseCoordinator?.handlePrimaryWindowLost()
     windowRegistry.destroyAllSecondaryWindows()
   })
 }
@@ -515,6 +536,22 @@ function teardownDesktopLifecycle(): void {
       // ignore
     }
     desktopNotificationService = null
+  }
+  if (handleAppCloseResponseIpc) {
+    try {
+      ipcMain.removeListener(IPC_APP_CLOSE_RESPONSE_CHANNEL, handleAppCloseResponseIpc)
+    } catch {
+      // ignore
+    }
+    handleAppCloseResponseIpc = null
+  }
+  if (rendererCloseCoordinator) {
+    try {
+      rendererCloseCoordinator.dispose()
+    } catch {
+      // ignore
+    }
+    rendererCloseCoordinator = null
   }
   if (trayAndCloseGuard) {
     try {
@@ -660,6 +697,28 @@ if (!hasSingleInstanceLock) {
     })
     core.setPowerAwakeStateProvider(() => powerAwakeGuard?.isActive() ?? false)
 
+    rendererCloseCoordinator = new RendererCloseCoordinator({
+      sendCloseRequest: (request) => {
+        const primary = windowRegistry.getPrimaryWindow()
+        if (!primary || primary.isDestroyed() || primary.webContents.isDestroyed()) {
+          return false
+        }
+        primary.webContents.send(IPC_APP_CLOSE_REQUEST_CHANNEL, request)
+        return true
+      },
+      revealPrimaryWindow: showMainWindow,
+      ackTimeoutMs: 2000
+    })
+
+    handleAppCloseResponseIpc = (event, response) => {
+      const primary = windowRegistry.getPrimaryWindow()
+      if (!primary || event.sender !== primary.webContents) {
+        return
+      }
+      rendererCloseCoordinator?.handleRendererResponse(response)
+    }
+    ipcMain.on(IPC_APP_CLOSE_RESPONSE_CHANNEL, handleAppCloseResponseIpc)
+
     trayAndCloseGuard = new TrayAndCloseGuard({
       hasActiveTasks: () => (core ? core.getActiveTaskSummary().totalActiveCount > 0 : false),
       getActiveTaskSummary: () =>
@@ -670,6 +729,8 @@ if (!hasSingleInstanceLock) {
       updateSettings: (patch) => core!.updateSettings(patch),
       isGatewayRunning: () => Boolean(core?.getGatewayStatus().running),
       isKeepAwakeActive: () => powerAwakeGuard?.isActive() ?? false,
+      confirmRendererClose: () =>
+        rendererCloseCoordinator ? rendererCloseCoordinator.confirmClose() : Promise.resolve('allow'),
       showClosePrompt: async (summary) => {
         const parentWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
         const statusLine = formatTrayStatusSummary(summary)
@@ -856,6 +917,9 @@ if (!hasSingleInstanceLock) {
 }
 
 app.on('before-quit', (event) => {
+  if (trayAndCloseGuard && !trayAndCloseGuard.handleBeforeQuit(event)) {
+    return
+  }
   trayAndCloseGuard?.markQuitting()
   shutdownCoordinator.handleBeforeQuit(event)
 })

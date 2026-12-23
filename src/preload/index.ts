@@ -2,11 +2,15 @@ import { REMOTE_SOCKET_EVENT, type RemoteSocketEvent } from '@shared/ipc'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { EventEnvelope, TerminalEvent } from '@shared/events'
 import {
+  IPC_APP_CLOSE_REQUEST_CHANNEL,
+  IPC_APP_CLOSE_RESPONSE_CHANNEL,
   IPC_DESKTOP_EVENT_CHANNEL,
   IPC_INVOKE_CHANNEL,
   IPC_SESSION_EVENT_CHANNEL,
   IPC_TERMINAL_EVENT_CHANNEL,
   IPC_WINDOW_ACTIVE_SESSION_CHANNEL,
+  type AppCloseGuardRequest,
+  type AppCloseGuardResponse,
   type DesktopHostEvent,
   type IpcInvokeResponse
 } from '@shared/ipc'
@@ -57,6 +61,20 @@ const api = {
     return () => {
       ipcRenderer.removeListener(IPC_DESKTOP_EVENT_CHANNEL, handler)
     }
+  },
+
+  onAppCloseRequest(listener: (request: AppCloseGuardRequest) => void): () => void {
+    const handler = (_event: Electron.IpcRendererEvent, request: AppCloseGuardRequest): void => {
+      listener(request)
+    }
+    ipcRenderer.on(IPC_APP_CLOSE_REQUEST_CHANNEL, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_APP_CLOSE_REQUEST_CHANNEL, handler)
+    }
+  },
+
+  respondAppCloseRequest(response: AppCloseGuardResponse): void {
+    ipcRenderer.send(IPC_APP_CLOSE_RESPONSE_CHANNEL, response)
   },
 
   reportActiveSession(sessionId: string | null): void {

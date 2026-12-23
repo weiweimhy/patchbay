@@ -26,9 +26,15 @@ export const useWorkspaceStore = createWorkspaceStore({
     void wb.refreshVcs(projectId)
     void wb.refreshTerminals(projectId)
   },
+  onProjectDeleted: (projectId, projectSessionIds) => {
+    useWorkbenchStore.getState().resetProject(projectId, projectSessionIds)
+  },
   onWorktreeRemoved: (projectId, removedWorktreePath) => {
     const wb = useWorkbenchStore.getState()
     wb.handleWorktreeRemoved(projectId, removedWorktreePath)
     void wb.refreshTerminals(projectId).catch(() => {})
+  },
+  onWorktreesRefreshed: (projectId, worktrees) => {
+    useWorkbenchStore.getState().syncAvailableWorktrees(projectId, worktrees)
   }
 })

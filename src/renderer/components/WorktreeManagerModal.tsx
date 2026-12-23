@@ -30,6 +30,7 @@ import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../utils/clipboard'
+import { quickEditLifecycle } from '../stores/quickEditLifecycle'
 import {
   buildWorktreeMergeCommands,
   computeWorktreeRemoveGuard,
@@ -457,6 +458,12 @@ export const WorktreeManagerModal: React.FC<WorktreeManagerModalProps> = ({
 
   const handleConfirmRemove = useCallback(async () => {
     if (!project || !removeTarget || !removeGuard?.canSubmitRemove || removing) return
+    const draftGuard = await quickEditLifecycle.requestRemoveWorktreeGuard(
+      project.id,
+      removeTarget.path,
+      formatWorktreeDisplayTitle(removeTarget)
+    )
+    if (!draftGuard.proceed) return
     setRemoving(true)
     setActionError(null)
     try {

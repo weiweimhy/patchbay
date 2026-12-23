@@ -5,6 +5,7 @@ import { useVisibleBackgroundTasks } from '../../hooks/useSessionActivity'
 import { makeDiffViewKey, useWorkbenchStore } from '../../stores/workbenchStore'
 import { transport } from '../../transport/ElectronIpcTransport'
 import { isBackgroundTaskActive } from '../../utils/backgroundTaskHelpers'
+import { quickEditLifecycle } from '../../stores/quickEditLifecycle'
 import { useSubagentPanelStore } from '../../utils/subagentPanelStore'
 import type { WorkbenchSyncStoreActions } from './useWorkbenchSync'
 
@@ -15,7 +16,7 @@ const EMPTY_SUBAGENTS: readonly SubagentWorkItem[] = []
  * without repeating ~30 Zustand action selectors and `useWorkbenchSync` action memoization.
  */
 export function useRightWorkbenchActions() {
-  const actions = useWorkbenchStore(
+  const storeActions = useWorkbenchStore(
     useShallow((s) => ({
       setSelectedWorktree: s.setSelectedWorktree,
       handleWorktreeRemoved: s.handleWorktreeRemoved,
@@ -24,10 +25,6 @@ export function useRightWorkbenchActions() {
       refreshSessionDiffs: s.refreshSessionDiffs,
       ensureProject: s.ensureProject,
       setActiveTab: s.setActiveTab,
-      closeTab: s.closeTab,
-      closeOtherTabs: s.closeOtherTabs,
-      closeTabsToRight: s.closeTabsToRight,
-      closeAllClosableTabs: s.closeAllClosableTabs,
       setTabScroll: s.setTabScroll,
       markTabJumpConsumed: s.markTabJumpConsumed,
       loadDirectory: s.loadDirectory,
@@ -51,6 +48,21 @@ export function useRightWorkbenchActions() {
       loadFileHistoryAndBlame: s.loadFileHistoryAndBlame,
       setActiveTerminal: s.setActiveTerminal
     }))
+  )
+
+  const actions = useMemo(
+    () => ({
+      ...storeActions,
+      closeTab: (projectId: string, tabId: string) =>
+        quickEditLifecycle.requestCloseTab(projectId, tabId),
+      closeOtherTabs: (projectId: string, keepTabId: string) =>
+        quickEditLifecycle.requestCloseOtherTabs(projectId, keepTabId),
+      closeTabsToRight: (projectId: string, fromTabId: string) =>
+        quickEditLifecycle.requestCloseTabsToRight(projectId, fromTabId),
+      closeAllClosableTabs: (projectId: string) =>
+        quickEditLifecycle.requestCloseAllClosableTabs(projectId)
+    }),
+    [storeActions]
   )
 
   const syncActions = useMemo<WorkbenchSyncStoreActions>(

@@ -12,6 +12,7 @@ import type {
   VcsFileDiff,
   VcsFileStatus,
   VcsKind,
+  WorktreeInfo,
   WriteProjectFileInput,
   WriteProjectFileResult
 } from '@shared/types'
@@ -392,6 +393,7 @@ export interface WorkbenchStoreState {
   ): Promise<FileContentResult | null>
   setSelectedWorktree(projectId: string, worktreePath: string | null): boolean
   handleWorktreeRemoved(projectId: string, removedWorktreePath: string): boolean
+  syncAvailableWorktrees(projectId: string, worktrees: readonly WorktreeInfo[]): string[]
   toggleEditorLineWrap(): void
   toggleDiffCollapseUnchanged(): void
   setEditorPrefs(prefs: { editorLineWrap?: boolean; diffCollapseUnchanged?: boolean }): void
@@ -1272,6 +1274,58 @@ export function createWorkbenchStore(
           scheduleProjectPersist(projectId)
         }
         return true
+      },
+
+      syncAvailableWorktrees(projectId, worktrees) {
+        if (!projectId || !Array.isArray(worktrees) || worktrees.length === 0) {
+          return []
+        }
+        // Only reconcile against a valid git worktree list that includes the main repository entry
+        if (!worktrees.some((wt) => wt.isMain)) {
+          return []
+        }
+
+        const liveWorktreeKeys = new Set<string>()
+        for (const wt of worktrees) {
+          if (wt.missing || wt.prunable) continue
+          const key = normalizeWorktreePathForCompare(wt.path)
+          if (key) liveWorktreeKeys.add(key)
+        }
+
+        const staleByKey = new Map<string, string>()
+        const recordCandidate = (rawPath: string | null | undefined) => {
+          const trimmed = typeof rawPath === 'string' ? rawPath.trim() : ''
+          if (!trimmed) return
+          const key = normalizeWorktreePathForCompare(trimmed)
+          if (!key || liveWorktreeKeys.has(key) || staleByKey.has(key)) return
+          staleByKey.set(key, trimmed)
+        }
+
+        const state = get()
+        recordCandidate(state.selectedWorktreeByProject[projectId])
+
+        const proj = state.byProject[projectId]
+        if (proj) {
+          for (const tab of proj.tabs) {
+            if (!tab.id.startsWith('builtin:') && !tab.isExternal) {
+              recordCandidate(tab.worktreePath)
+            }
+          }
+        }
+
+        for (const draft of Object.values(state.quickEditDrafts)) {
+          if (draft.projectId === projectId && draft.worktreePath) {
+            recordCandidate(draft.worktreePath)
+          }
+        }
+
+        const removedPaths: string[] = []
+        for (const stalePath of staleByKey.values()) {
+          if (get().handleWorktreeRemoved(projectId, stalePath)) {
+            removedPaths.push(stalePath)
+          }
+        }
+        return removedPaths
       },
 
       toggleEditorLineWrap() {

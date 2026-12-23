@@ -6,7 +6,7 @@ import { ModalShell } from './ModalShell'
 export const ConfirmDialogHost: React.FC = () => {
   const active = useDialogStore((s) => s.active)
   const queueCount = useDialogStore((s) => s.queue.length)
-  const resolveActive = useDialogStore((s) => s.resolveActive)
+  const resolveActiveChoice = useDialogStore((s) => s.resolveActiveChoice)
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null)
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null)
   const [checkboxChecked, setCheckboxChecked] = useState(false)
@@ -20,7 +20,7 @@ export const ConfirmDialogHost: React.FC = () => {
   return (
     <ModalShell
       open={Boolean(active)}
-      onClose={() => resolveActive(false)}
+      onClose={() => resolveActiveChoice('cancel')}
       role={isDanger ? 'alertdialog' : 'dialog'}
       zIndexVar="confirm"
       ariaLabelledBy="confirm-dialog-title"
@@ -48,7 +48,7 @@ export const ConfirmDialogHost: React.FC = () => {
               className="icon-btn icon-btn-sm"
               aria-label="关闭确认弹窗"
               title="关闭"
-              onClick={() => resolveActive(false)}
+              onClick={() => resolveActiveChoice('cancel')}
             >
               <X size={14} />
             </button>
@@ -88,15 +88,24 @@ export const ConfirmDialogHost: React.FC = () => {
               <button
                 ref={cancelBtnRef}
                 type="button"
-                onClick={() => resolveActive(false)}
+                onClick={() => resolveActiveChoice('cancel')}
               >
                 {active.cancelLabel}
               </button>
+              {active.secondaryLabel && (
+                <button
+                  type="button"
+                  className={active.secondaryTone === 'danger' ? 'danger' : 'ghost'}
+                  onClick={() => resolveActiveChoice('secondary')}
+                >
+                  {active.secondaryLabel}
+                </button>
+              )}
               <button
                 ref={confirmBtnRef}
                 type="button"
                 className={isDanger ? 'danger' : 'primary'}
-                onClick={() => resolveActive(true, checkboxChecked)}
+                onClick={() => resolveActiveChoice('primary', checkboxChecked)}
               >
                 {active.confirmLabel}
               </button>

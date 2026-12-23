@@ -3,6 +3,19 @@ export const IPC_SESSION_EVENT_CHANNEL = 'patchbay:session-event' as const
 export const IPC_TERMINAL_EVENT_CHANNEL = 'patchbay:terminal-event' as const
 export const IPC_DESKTOP_EVENT_CHANNEL = 'patchbay:desktop-event' as const
 export const IPC_WINDOW_ACTIVE_SESSION_CHANNEL = 'patchbay:window-active-session' as const
+export const IPC_APP_CLOSE_REQUEST_CHANNEL = 'patchbay:app-close-request' as const
+export const IPC_APP_CLOSE_RESPONSE_CHANNEL = 'patchbay:app-close-response' as const
+
+export interface AppCloseGuardRequest {
+  requestId: string
+}
+
+export type AppCloseGuardResponseAction = 'allow' | 'cancel' | 'reveal'
+
+export interface AppCloseGuardResponse {
+  requestId: string
+  action: AppCloseGuardResponseAction
+}
 
 export type DesktopNotificationKind = 'approval' | 'completed' | 'error' | 'security'
 

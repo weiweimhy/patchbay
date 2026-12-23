@@ -40,10 +40,10 @@ export interface OpenWorkbenchTabContextMenuParams {
   openMenu: ReturnType<typeof useContextMenuStore.getState>['openMenu']
   openFileIdeContextMenu: OpenFileMenuFn
   resolveTabDiffCacheKey: (tab: WorkbenchTab) => string | null
-  closeTab: (projectId: string, tabId: string) => void
-  closeOtherTabs: (projectId: string, tabId: string) => void
-  closeTabsToRight: (projectId: string, tabId: string) => void
-  closeAllClosableTabs: (projectId: string) => void
+  closeTab: (projectId: string, tabId: string) => void | Promise<unknown>
+  closeOtherTabs: (projectId: string, tabId: string) => void | Promise<unknown>
+  closeTabsToRight: (projectId: string, tabId: string) => void | Promise<unknown>
+  closeAllClosableTabs: (projectId: string) => void | Promise<unknown>
   openFilePreview: (
     projectId: string,
     relPath: string,
@@ -96,7 +96,9 @@ export function openWorkbenchTabContextMenu({
           id: 'close-all-closable',
           label: '关闭全部 Diff / 预览标签页',
           disabled: !hasAnyClosable,
-          onSelect: () => closeAllClosableTabs(projectId)
+          onSelect: () => {
+            void closeAllClosableTabs(projectId)
+          }
         }
       ]
     })
@@ -109,25 +111,33 @@ export function openWorkbenchTabContextMenu({
       label: '关闭标签页',
       hint: shortcuts.tabClose ? formatShortcutDisplay(shortcuts.tabClose) : undefined,
       dividerBefore: Boolean(tab.relPath),
-      onSelect: () => closeTab(projectId, tab.id)
+      onSelect: () => {
+        void closeTab(projectId, tab.id)
+      }
     },
     {
       id: 'close-other-tabs',
       label: '关闭其他标签页',
       disabled: !hasOtherClosable,
-      onSelect: () => closeOtherTabs(projectId, tab.id)
+      onSelect: () => {
+        void closeOtherTabs(projectId, tab.id)
+      }
     },
     {
       id: 'close-right-tabs',
       label: '关闭右侧标签页',
       disabled: !hasRightClosable,
-      onSelect: () => closeTabsToRight(projectId, tab.id)
+      onSelect: () => {
+        void closeTabsToRight(projectId, tab.id)
+      }
     },
     {
       id: 'close-all-closable',
       label: '关闭全部标签页',
       disabled: !hasAnyClosable,
-      onSelect: () => closeAllClosableTabs(projectId)
+      onSelect: () => {
+        void closeAllClosableTabs(projectId)
+      }
     }
   ]
 
@@ -436,8 +446,8 @@ export interface WorkbenchDocTabBarProps {
   shortcuts: ShortcutSettings
   resolveTabDiffCacheKey: (tab: WorkbenchTab) => string | null
   onActivateTab: (projectId: string, tabId: string) => void
-  onCloseTab: (projectId: string, tabId: string) => void
-  onCloseAllClosableTabs: (projectId: string) => void
+  onCloseTab: (projectId: string, tabId: string) => void | Promise<unknown>
+  onCloseAllClosableTabs: (projectId: string) => void | Promise<unknown>
   onTabContextMenu: (e: React.MouseEvent, tab: WorkbenchTab) => void
 }
 
@@ -585,7 +595,7 @@ export const WorkbenchDocTabBar: React.FC<WorkbenchDocTabBarProps> = ({
         onAuxClick={(e) => {
           if (e.button === 1) {
             e.preventDefault()
-            onCloseTab(projectId, tab.id)
+            void onCloseTab(projectId, tab.id)
           }
         }}
       >
@@ -617,7 +627,9 @@ export const WorkbenchDocTabBar: React.FC<WorkbenchDocTabBarProps> = ({
           className="icon-btn icon-btn-sm doc-tab-close"
           title={`关闭标签页${shortcuts.tabClose ? ` (${formatShortcutDisplay(shortcuts.tabClose)})` : ''}`}
           aria-label={`关闭 ${tab.title}`}
-          onClick={() => onCloseTab(projectId, tab.id)}
+          onClick={() => {
+            void onCloseTab(projectId, tab.id)
+          }}
         >
           <X size={11} />
         </button>
@@ -674,7 +686,7 @@ export const WorkbenchDocTabBar: React.FC<WorkbenchDocTabBarProps> = ({
                 className="ghost"
                 style={{ fontSize: 11, padding: '1px 6px' }}
                 onClick={() => {
-                  onCloseAllClosableTabs(projectId)
+                  void onCloseAllClosableTabs(projectId)
                   setAllTabsMenuOpen(false)
                 }}
               >
@@ -739,7 +751,7 @@ export const WorkbenchDocTabBar: React.FC<WorkbenchDocTabBarProps> = ({
                       aria-label={`关闭 ${tab.title}`}
                       onClick={(e) => {
                         e.stopPropagation()
-                        onCloseTab(projectId, tab.id)
+                        void onCloseTab(projectId, tab.id)
                       }}
                     >
                       <X size={11} />

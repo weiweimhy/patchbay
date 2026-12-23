@@ -116,6 +116,7 @@ import { useRemoteCapabilities, useRemoteHostStore } from './stores/remoteHostSt
 import { useWorkbenchStore } from './stores/workbenchStore'
 import { useHandoffStore } from './stores/handoffStore'
 import { useWorkspaceStore } from './stores/workspaceStore'
+import { quickEditLifecycle } from './stores/quickEditLifecycle'
 import { useSideChatStore } from './utils/sideChatStore'
 import { SessionEventBatcher } from './utils/sessionEventBatcher'
 import { startRendererPerformanceGuards } from './utils/rendererDiagnostics'
@@ -384,6 +385,24 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   const launchParams = useMemo(() => parseWindowLaunchParams(readLocationSearch()), [])
   const isSecondaryWindow = isLocalElectron && isSecondaryWindowParams(launchParams)
   const isDetachedWorkbench = isLocalElectron && launchParams.windowRole === 'workbench'
+
+  // Primary-window Quick Edit unsaved-draft close guard:
+  // 1) Main-process async close/quit preflight (save/discard/cancel + reveal when hidden in tray)
+  // 2) Synchronous `beforeunload` fallback for reloads / browser tabs (bypassed once approved)
+  useEffect(() => {
+    if (isSecondaryWindow || isDetachedWorkbench) return undefined
+    const unbindElectron = isLocalElectron
+      ? quickEditLifecycle.bindElectronAppCloseGuard()
+      : () => {}
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      quickEditLifecycle.handleBeforeUnload(event)
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => {
+      unbindElectron()
+      window.removeEventListener('beforeunload', onBeforeUnload)
+    }
+  }, [isLocalElectron, isSecondaryWindow, isDetachedWorkbench])
   const [stickyMobileLock] = useState<boolean>(() =>
     isSecondaryWindow
       ? false

@@ -55,29 +55,34 @@ import {
   type SessionWorktreeSyncCursor
 } from '../../utils/worktreeHelpers'
 
-export type WorkbenchSyncStoreActions = Pick<
-  WorkbenchStoreState,
-  | 'ensureProject'
-  | 'setActiveTab'
-  | 'closeTab'
-  | 'setVcsSubTab'
-  | 'setSelectedWorktree'
-  | 'handleWorktreeRemoved'
-  | 'loadDirectory'
-  | 'refreshDirectoryTree'
-  | 'refreshVcs'
-  | 'refreshVcsStatusSilently'
-  | 'refreshSessionDiffs'
-  | 'refreshDiffTab'
-  | 'rehydratePreviewTab'
-  | 'rehydrateDiffTab'
-  | 'markTabJumpConsumed'
-  | 'clearRevealRequest'
-  | 'revealFileInTree'
-  | 'openFilePreview'
-  | 'openExternalFilePreview'
-  | 'openDiffTab'
->
+export type WorkbenchSyncStoreActions = Omit<
+  Pick<
+    WorkbenchStoreState,
+    | 'ensureProject'
+    | 'setActiveTab'
+    | 'closeTab'
+    | 'setVcsSubTab'
+    | 'setSelectedWorktree'
+    | 'handleWorktreeRemoved'
+    | 'loadDirectory'
+    | 'refreshDirectoryTree'
+    | 'refreshVcs'
+    | 'refreshVcsStatusSilently'
+    | 'refreshSessionDiffs'
+    | 'refreshDiffTab'
+    | 'rehydratePreviewTab'
+    | 'rehydrateDiffTab'
+    | 'markTabJumpConsumed'
+    | 'clearRevealRequest'
+    | 'revealFileInTree'
+    | 'openFilePreview'
+    | 'openExternalFilePreview'
+    | 'openDiffTab'
+  >,
+  'closeTab'
+> & {
+  closeTab: (projectId: string, tabId: string) => void | Promise<unknown>
+}
 
 export interface UseWorkbenchSyncParams {
   projects: readonly Project[]
@@ -485,6 +490,9 @@ export function useWorkbenchSync({
         | HTMLElement
         | null
       const targetInTerminal = Boolean(targetEl?.closest('.xterm, .terminal-panel'))
+      const targetInQuickEditEditor = Boolean(
+        targetEl?.closest('[data-quick-edit-active="1"] .cm-editor')
+      )
       const targetInEditable =
         !targetInTerminal &&
         Boolean(
@@ -515,6 +523,7 @@ export function useWorkbenchSync({
         surface,
         hasBlockingModal,
         targetInEditable,
+        targetInQuickEditEditor,
         targetInTerminal,
         targetInWorkbenchOrBody
       })
@@ -525,7 +534,7 @@ export function useWorkbenchSync({
           if (!activeTab || activeTab.id.startsWith('builtin:')) return
           e.preventDefault()
           e.stopPropagation()
-          closeTab(selectedProject.id, activeTab.id)
+          void closeTab(selectedProject.id, activeTab.id)
           return
         }
         if (closableTabs.length === 0) return

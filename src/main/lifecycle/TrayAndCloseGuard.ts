@@ -47,6 +47,11 @@ export interface TrayAndCloseGuardDeps {
   getSettings: () => PatchbaySettings
   updateSettings: (patch: Partial<PatchbaySettings>) => PatchbaySettings | Promise<PatchbaySettings>
   showClosePrompt: (summary: ActiveTaskSummary) => Promise<ClosePromptResult>
+  /**
+   * Optional async primary-renderer preflight before destroying the window / quitting the app
+   * (e.g. unsaved Quick Edit draft protection). Returning `'cancel'` aborts quit.
+   */
+  confirmRendererClose?: () => Promise<'allow' | 'cancel'>
   hideMainWindow: () => void
   showMainWindow: () => void
   quitApp: () => void
@@ -207,7 +212,9 @@ export class TrayAndCloseGuard {
       {
         id: 'quit',
         label: '安全退出 Patchbay',
-        click: () => this.requestSafeQuit()
+        click: () => {
+          void this.requestQuitFromTray()
+        }
       }
     ]
 
@@ -276,18 +283,26 @@ export class TrayAndCloseGuard {
     }
 
     if (desktop.closeBehavior === 'quit') {
-      this.isQuitting = true
-      this.destroyTray()
-      return
+      if (!this.deps.confirmRendererClose) {
+        this.isQuitting = true
+        this.destroyTray()
+        return
+      }
+      event.preventDefault()
+      return this.runGuardedQuit()
     }
 
     // closeBehavior === 'ask'
     const summary = this.getActiveSummary()
     const hasActive = summary.totalActiveCount > 0 || this.deps.hasActiveTasks()
     if (!hasActive) {
-      this.isQuitting = true
-      this.destroyTray()
-      return
+      if (!this.deps.confirmRendererClose) {
+        this.isQuitting = true
+        this.destroyTray()
+        return
+      }
+      event.preventDefault()
+      return this.runGuardedQuit()
     }
 
     event.preventDefault()
@@ -299,6 +314,62 @@ export class TrayAndCloseGuard {
     return this.resolveClosePrompt(summary, desktop).finally(() => {
       this.promptInFlight = false
     })
+  }
+
+  /**
+   * Intercepts app 'before-quit' when quit was triggered externally (e.g. OS shortcut / menu)
+   * before passing through `handleWindowClose` or `requestQuitFromTray`.
+   * Returns `true` when quit is approved and may proceed to ShutdownCoordinator;
+   * returns `false` when intercepted for async renderer draft confirmation.
+   */
+  handleBeforeQuit(event: PreventableCloseEvent): boolean {
+    if (this.isQuitting || !this.deps.confirmRendererClose) {
+      this.markQuitting()
+      return true
+    }
+    event.preventDefault()
+    void this.runGuardedQuit()
+    return false
+  }
+
+  /**
+   * Triggered by the tray context menu "安全退出 Patchbay".
+   * Runs renderer unsaved-draft preflight when configured; falls back to sync quit otherwise.
+   */
+  requestQuitFromTray(): Promise<void> | void {
+    if (this.isQuitting) return
+    if (!this.deps.confirmRendererClose) {
+      this.requestSafeQuit()
+      return
+    }
+    return this.runGuardedQuit()
+  }
+
+  private runGuardedQuit(): Promise<void> | undefined {
+    if (this.isQuitting || this.promptInFlight) {
+      return undefined
+    }
+    this.promptInFlight = true
+    return this.confirmAndQuit().finally(() => {
+      this.promptInFlight = false
+    })
+  }
+
+  private async confirmAndQuit(): Promise<void> {
+    const decision = await this.invokeRendererCloseGuard()
+    if (decision !== 'allow') {
+      return
+    }
+    this.requestSafeQuit()
+  }
+
+  private async invokeRendererCloseGuard(): Promise<'allow' | 'cancel'> {
+    if (!this.deps.confirmRendererClose) return 'allow'
+    try {
+      return await this.deps.confirmRendererClose()
+    } catch {
+      return 'allow'
+    }
   }
 
   private async resolveClosePrompt(
@@ -332,6 +403,10 @@ export class TrayAndCloseGuard {
     }
 
     if (result.action === 'quit') {
+      const decision = await this.invokeRendererCloseGuard()
+      if (decision !== 'allow') {
+        return
+      }
       if (result.remember) {
         const updated = await this.deps.updateSettings({
           desktop: {

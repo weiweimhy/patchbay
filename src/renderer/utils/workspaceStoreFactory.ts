@@ -246,7 +246,9 @@ export interface WorkspaceStoreDeps {
   getTransportMode: () => TransportMode
   onProjectRelocated?: (projectId: string, projectSessionIds: string[]) => void
   onProjectRelocatedRefreshed?: (projectId: string) => void
+  onProjectDeleted?: (projectId: string, projectSessionIds: string[]) => void
   onWorktreeRemoved?: (projectId: string, removedWorktreePath: string) => void
+  onWorktreesRefreshed?: (projectId: string, worktrees: WorktreeInfo[]) => void
 }
 
 export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
@@ -602,6 +604,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
           worktreeLoadingByProject: { ...state.worktreeLoadingByProject, [projectId]: false },
           worktreeErrorByProject: { ...state.worktreeErrorByProject, [projectId]: null }
         }))
+        deps.onWorktreesRefreshed?.(projectId, list)
         return list
       } catch (err) {
         if (request !== generation || worktreeFetchSeqByProject.get(projectId) !== seq) {
@@ -860,12 +863,16 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
     },
 
     async deleteProject(id) {
+      const removedSessionIdsList = get()
+        .sessions.filter((s) => s.projectId === id)
+        .map((s) => s.id)
       await deps.transport.deleteProject(id)
       worktreeFetchSeqByProject.delete(id)
       set((state) => {
-        const removedSessionIds = new Set(
-          state.sessions.filter((s) => s.projectId === id).map((s) => s.id)
-        )
+        const removedSessionIds = new Set([
+          ...removedSessionIdsList,
+          ...state.sessions.filter((s) => s.projectId === id).map((s) => s.id)
+        ])
         const nextWorktrees = { ...state.worktreesByProject }
         const nextWtLoading = { ...state.worktreeLoadingByProject }
         const nextWtError = { ...state.worktreeErrorByProject }
@@ -883,6 +890,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
             state.worktreeDialogRequest?.projectId === id ? null : state.worktreeDialogRequest
         }
       })
+      deps.onProjectDeleted?.(id, removedSessionIdsList)
       await get().refreshWorkspace()
     },
 
