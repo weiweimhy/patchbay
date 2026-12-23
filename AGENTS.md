@@ -80,4 +80,4 @@
 | 规划或执行 P13 GitHub Releases 应用检查更新与 CLI 兼容基线治理 | [docs/specs/18-P13-应用更新检查与CLI兼容治理施工图.md](docs/specs/18-P13-应用更新检查与CLI兼容治理施工图.md) |
 | 规划或执行 P14 文件浏览轻量文本快速编辑（Quick Edit，不做 IDE） | [docs/specs/19-P14-文件浏览轻量文本编辑施工图.md](docs/specs/19-P14-文件浏览轻量文本编辑施工图.md) |
 | 查看当前发布审查缺陷台账与收敛进度 | [docs/reviews/release-review-ledger.md](docs/reviews/release-review-ledger.md) |
-| 查看最近一次跨会话交接背景 | [docs/handoff/P14.PLAN-quick-edit-plan-signoff.md](docs/handoff/P14.PLAN-quick-edit-plan-signoff.md) |
+| 查看最近一次跨会话交接背景 | [docs/handoff/P14.6-quick-edit-sync-and-closure.md](docs/handoff/P14.6-quick-edit-sync-and-closure.md) |

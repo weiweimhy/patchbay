@@ -54,6 +54,14 @@ export type DesktopHostEvent =
       previousRootPath: string
       nextRootPath: string
     }
+  | {
+      type: 'project.file-saved'
+      projectId: string
+      worktreePath: string | null
+      relPath: string
+      sha256?: string
+      mtimeMs?: number
+    }
 
 export interface IpcInvokePayload {
   method: string

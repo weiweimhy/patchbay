@@ -1,3 +1,4 @@
+import type { AppCloseGuardRequest, AppCloseGuardResponse } from '@shared/ipc'
 import type { WebSocketLike } from './WebSocketTransport'
 import type { IPatchbayTransport } from '@shared/transport'
 import { registerNativeImageClipboardCopier } from '../utils/clipboard'
@@ -39,6 +40,16 @@ export function getLocalPathForFile(file: File): string | null {
 export function reportLocalActiveSession(sessionId: string | null): void {
   if (typeof window === 'undefined') return
   window.patchbayApi?.reportActiveSession?.(sessionId)
+}
+
+export function getLocalAppCloseBridge():
+  | {
+      onAppCloseRequest?: (listener: (request: AppCloseGuardRequest) => void) => () => void
+      respondAppCloseRequest?: (response: AppCloseGuardResponse) => void
+    }
+  | undefined {
+  if (typeof window === 'undefined') return undefined
+  return window.patchbayApi
 }
 
 type UnwrapPromise<T> = T extends Promise<infer U> ? U : T

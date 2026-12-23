@@ -89,6 +89,7 @@ export interface QuickEditLifecycleDeps {
     durationMs?: number
   }) => void
   resolveProjectName?: (projectId: string) => string | undefined
+  getDefaultElectronBridge?: () => ElectronAppCloseBridge | undefined
   now?: () => number
   closeBypassTtlMs?: number
 }
@@ -303,11 +304,6 @@ export interface QuickEditLifecycleCoordinator {
   hasApprovedAppCloseBypass(): boolean
   handleBeforeUnload(event: BeforeUnloadEventLike): boolean
   bindElectronAppCloseGuard(bridge?: ElectronAppCloseBridge | null): () => void
-}
-
-function readGlobalElectronBridge(): ElectronAppCloseBridge | undefined {
-  const g = globalThis as { window?: { patchbayApi?: ElectronAppCloseBridge } }
-  return g.window?.patchbayApi
 }
 
 export function createQuickEditLifecycleCoordinator(
@@ -635,7 +631,7 @@ export function createQuickEditLifecycleCoordinator(
     },
 
     bindElectronAppCloseGuard(bridge) {
-      const targetBridge = bridge ?? readGlobalElectronBridge()
+      const targetBridge = bridge ?? deps.getDefaultElectronBridge?.()
       if (
         !targetBridge ||
         typeof targetBridge.onAppCloseRequest !== 'function' ||

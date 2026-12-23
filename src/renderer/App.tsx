@@ -955,6 +955,17 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         return
       }
       if (!isLocalElectron) return
+      if (evt.type === 'project.file-saved') {
+        void useWorkbenchStore.getState().onProjectFileSaved({
+          projectId: evt.projectId,
+          worktreePath: evt.worktreePath,
+          relPath: evt.relPath,
+          sha256: evt.sha256,
+          mtimeMs: evt.mtimeMs,
+          source: 'broadcast'
+        })
+        return
+      }
       if (evt.type === 'notification.sound') {
         playDesktopNotificationSound(evt.kind)
         return

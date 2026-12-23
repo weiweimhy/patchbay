@@ -2,6 +2,7 @@ import { confirmChoice } from './dialogStore'
 import { pushToast } from './toastStore'
 import { useWorkbenchStore } from './workbenchStore'
 import { useWorkspaceStore } from './workspaceStore'
+import { getLocalAppCloseBridge } from '../transport/ElectronIpcTransport'
 import {
   createQuickEditLifecycleCoordinator,
   type QuickEditLifecycleCoordinator
@@ -24,5 +25,6 @@ export const quickEditLifecycle: QuickEditLifecycleCoordinator =
     promptChoice: confirmChoice,
     notifyToast: pushToast,
     resolveProjectName: (projectId) =>
-      useWorkspaceStore.getState().projects.find((p) => p.id === projectId)?.name
+      useWorkspaceStore.getState().projects.find((p) => p.id === projectId)?.name,
+    getDefaultElectronBridge: getLocalAppCloseBridge
   })

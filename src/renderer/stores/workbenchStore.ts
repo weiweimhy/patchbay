@@ -95,6 +95,27 @@ export type WorkbenchTabKind =
   | 'diff'
 export type VcsSubTabKind = 'status' | 'log' | 'history'
 
+export interface ProjectFileSavedEvent {
+  projectId: string
+  worktreePath: string | null
+  relPath: string
+  /** Fresh FileContentResult when saved locally; omitted for lightweight cross-window broadcasts. */
+  file?: FileContentResult
+  /** True when bytes on disk changed (defaults to true). No-op saves skip observer refreshes. */
+  changed?: boolean
+  /** Optional metadata from lightweight cross-window broadcast. */
+  sha256?: string
+  mtimeMs?: number
+  /** 'local' = saved by this window; 'broadcast' = saved by another window (e.g. primary -> detached). */
+  source?: 'local' | 'broadcast'
+}
+
+export function getParentRelDir(relPath: string): string {
+  const normalized = normalizePreviewRelPath(relPath)
+  const slash = normalized.lastIndexOf('/')
+  return slash >= 0 ? normalized.slice(0, slash) : ''
+}
+
 export const MAX_VCS_COMMIT_DIFF_CACHE = 15
 const DEFAULT_MAX_PREVIEW_CACHE_ESTIMATED_BYTES = 32 * 1024 * 1024
 
@@ -391,6 +412,7 @@ export interface WorkbenchStoreState {
     scopeKey: string,
     opts?: { keepEditing?: boolean }
   ): Promise<FileContentResult | null>
+  onProjectFileSaved(event: ProjectFileSavedEvent): Promise<void>
   setSelectedWorktree(projectId: string, worktreePath: string | null): boolean
   handleWorktreeRemoved(projectId: string, removedWorktreePath: string): boolean
   syncAvailableWorktrees(projectId: string, worktrees: readonly WorktreeInfo[]): string[]
@@ -524,6 +546,7 @@ export function createWorkbenchStore(
   const pendingPersistTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const fileHistorySeqByProject = new Map<string, number>()
   const vcsRefreshSeqByProject = new Map<string, number>()
+  const vcsLogSeqByProject = new Map<string, number>()
   const docOpenSeqByProject = new Map<string, number>()
   const dirLoadSeqByKey = new Map<string, number>()
   const treeRefreshSeqByProject = new Map<string, number>()
@@ -865,12 +888,19 @@ export function createWorkbenchStore(
       shouldClose: (tab: WorkbenchTab, index: number) => boolean
     ): void => {
       let shouldPersist = false
+      const closedDiffTabIds: string[] = []
       set((state) => {
         const prev = state.byProject[projectId]
         if (!prev) return state
         const nextProj = closeTabsMatching(prev, shouldClose)
         if (nextProj === prev) return state
         shouldPersist = true
+        const remainingIds = new Set(nextProj.tabs.map((t) => t.id))
+        for (const tab of prev.tabs) {
+          if (tab.kind === 'diff' && !remainingIds.has(tab.id)) {
+            closedDiffTabIds.push(tab.id)
+          }
+        }
         const nextDrafts = pruneDraftsForClosedPreviewTabs(
           state.quickEditDrafts,
           projectId,
@@ -885,6 +915,9 @@ export function createWorkbenchStore(
           ...(nextDrafts !== state.quickEditDrafts ? { quickEditDrafts: nextDrafts } : {})
         }
       })
+      for (const tabId of closedDiffTabIds) {
+        bumpDiffTabSeq(projectId, tabId)
+      }
       if (shouldPersist) {
         scheduleProjectPersist(projectId)
       }
@@ -1027,6 +1060,20 @@ export function createWorkbenchStore(
               }
             }
           })
+          if (result.changed) {
+            void get()
+              .onProjectFileSaved({
+                projectId: ticket.projectId,
+                worktreePath: ticket.worktreePath,
+                relPath: result.file.relPath,
+                file: result.file,
+                changed: true,
+                sha256: result.file.sha256,
+                mtimeMs: result.file.mtimeMs,
+                source: 'local'
+              })
+              .catch(() => {})
+          }
           return result
         }
 
@@ -1097,6 +1144,274 @@ export function createWorkbenchStore(
           }
         })
         return content
+      },
+
+      async onProjectFileSaved(event) {
+        if (!event.projectId || !event.relPath) return
+        if (event.changed === false) return
+
+        const normalizedRel = normalizePreviewRelPath(event.relPath)
+        if (!normalizedRel) return
+
+        const savedWorktreePath = event.worktreePath?.trim() || null
+        const savedWtKey = canonicalizeWorktreeScope(savedWorktreePath)
+        const cacheKey = makePreviewCacheKey(normalizedRel, savedWorktreePath, false)
+        const scopeKey = makeQuickEditScopeKey(event.projectId, savedWorktreePath, normalizedRel)
+
+        const initialState = get()
+        const initialProj = initialState.byProject[event.projectId]
+        const hasDraft = scopeKey in initialState.quickEditDrafts
+        if (!initialProj && !hasDraft) return
+
+        // 1. Invalidate any in-flight older preview reads for this exact scoped file
+        bumpPreviewSeq(event.projectId, normalizedRel, savedWorktreePath, false)
+
+        const selectedWorktreePath = getSelectedWorktree(event.projectId)
+        const matchesSelectedScope =
+          canonicalizeWorktreeScope(selectedWorktreePath) === savedWtKey
+
+        const tasks: Promise<unknown>[] = []
+
+        if (event.file) {
+          // Local save or explicit snapshot: ensure preview cache & draft baseline are synchronized
+          const savedFile = event.file
+          if (initialProj && initialProj.fileContentByPath[cacheKey] !== savedFile) {
+            updateProjectState(event.projectId, (prev) => {
+              const pinned = activePinnedPreviewPaths(prev)
+              pinned.add(cacheKey)
+              const lru = putPreviewCacheWithBudget(
+                prev.fileContentByPath,
+                prev.previewCacheOrder,
+                cacheKey,
+                savedFile,
+                maxPreviewCache,
+                pinned
+              )
+              return {
+                ...prev,
+                fileContentByPath: lru.cache,
+                previewCacheOrder: lru.order
+              }
+            })
+          }
+          const curDraft = get().quickEditDrafts[scopeKey]
+          if (
+            curDraft &&
+            (curDraft.baseSha256 !== savedFile.sha256 || curDraft.mtimeMs !== savedFile.mtimeMs)
+          ) {
+            set((state) => {
+              if (!(scopeKey in state.quickEditDrafts)) return state
+              const nextDrafts = notifyQuickEditExternalDiskSnapshot(
+                state.quickEditDrafts,
+                scopeKey,
+                savedFile
+              )
+              return nextDrafts === state.quickEditDrafts ? state : { quickEditDrafts: nextDrafts }
+            })
+          }
+        } else {
+          // Lightweight cross-window broadcast (e.g. Primary -> Detached secondary window):
+          // refresh active matching preview tab in-place to avoid blank flash; evict inactive cache entries.
+          const activeTab = initialProj?.tabs.find((t) => t.id === initialProj.activeTabId)
+          const isMatchingActivePreviewTab = Boolean(
+            activeTab &&
+              activeTab.kind === 'preview' &&
+              !activeTab.isExternal &&
+              activeTab.relPath &&
+              normalizePreviewRelPath(activeTab.relPath) === normalizedRel &&
+              canonicalizeWorktreeScope(
+                activeTab.worktreePath !== undefined
+                  ? activeTab.worktreePath
+                  : selectedWorktreePath
+              ) === savedWtKey
+          )
+
+          if (isMatchingActivePreviewTab || hasDraft) {
+            const gen = storeGeneration
+            const projGen = getProjectGen(event.projectId)
+            const seqKey = makePreviewSeqKey(
+              event.projectId,
+              normalizedRel,
+              savedWorktreePath,
+              false
+            )
+            const refreshPromise = get().refreshFilePreview(event.projectId, normalizedRel, {
+              isExternal: false,
+              worktreePath: savedWorktreePath
+            })
+            const expectedPreviewSeq = previewSeqByKey.get(seqKey)
+            tasks.push(
+              refreshPromise.catch(() => {
+                // On broadcast refresh failure, evict stale read-only preview cache (when no newer
+                // read/save superseded it and no local Quick Edit draft owns the tab) so the UI
+                // never silently displays stale pre-save content.
+                if (
+                  !isProjectCurrent(event.projectId, gen, projGen) ||
+                  previewSeqByKey.get(seqKey) !== expectedPreviewSeq ||
+                  scopeKey in get().quickEditDrafts
+                ) {
+                  return
+                }
+                updateProjectState(event.projectId, (prev) => {
+                  if (!(cacheKey in prev.fileContentByPath)) return prev
+                  const removed = lruRemove(prev.fileContentByPath, prev.previewCacheOrder, cacheKey)
+                  return {
+                    ...prev,
+                    fileContentByPath: removed.cache,
+                    previewCacheOrder: removed.order
+                  }
+                })
+              })
+            )
+          } else if (initialProj && cacheKey in initialProj.fileContentByPath) {
+            updateProjectState(event.projectId, (prev) => {
+              if (!(cacheKey in prev.fileContentByPath)) return prev
+              const removed = lruRemove(prev.fileContentByPath, prev.previewCacheOrder, cacheKey)
+              return {
+                ...prev,
+                fileContentByPath: removed.cache,
+                previewCacheOrder: removed.order
+              }
+            })
+          }
+        }
+
+        if (initialProj && matchesSelectedScope) {
+          // 2. Lightweight VCS Status refresh (never triggers full Commit Log / Blame)
+          tasks.push(get().refreshVcsStatusSilently(event.projectId).catch(() => {}))
+
+          // 3. Local parent directory refresh (only if already loaded; preserves expandedDirs & scroll)
+          const parentDir = getParentRelDir(normalizedRel)
+          if (Object.prototype.hasOwnProperty.call(initialProj.treeByDir, parentDir)) {
+            const gen = storeGeneration
+            const projGen = getProjectGen(event.projectId)
+            const scopeGen = getScopeGen(event.projectId)
+            const dirKey = `${event.projectId}\0${parentDir}`
+            const dirSeq = (dirLoadSeqByKey.get(dirKey) ?? 0) + 1
+            dirLoadSeqByKey.set(dirKey, dirSeq)
+            const listPromise = savedWorktreePath
+              ? deps.listDirectory(event.projectId, parentDir, savedWorktreePath)
+              : deps.listDirectory(event.projectId, parentDir)
+            tasks.push(
+              listPromise
+                .then((entries) => {
+                  if (
+                    !isScopeCurrent(event.projectId, gen, projGen, scopeGen) ||
+                    dirLoadSeqByKey.get(dirKey) !== dirSeq
+                  ) {
+                    return
+                  }
+                  updateProjectState(event.projectId, (prev) => {
+                    const clearLoading = parentDir in prev.loadingDirs
+                    const hasDir = Object.prototype.hasOwnProperty.call(prev.treeByDir, parentDir)
+                    if (!hasDir && !clearLoading) {
+                      return prev
+                    }
+                    const nextLoading = clearLoading ? { ...prev.loadingDirs } : prev.loadingDirs
+                    if (clearLoading) {
+                      delete nextLoading[parentDir]
+                    }
+                    if (!hasDir) {
+                      return {
+                        ...prev,
+                        loadingDirs: nextLoading
+                      }
+                    }
+                    const nextErrors =
+                      parentDir in prev.dirErrors ? { ...prev.dirErrors } : prev.dirErrors
+                    if (parentDir in prev.dirErrors) {
+                      delete nextErrors[parentDir]
+                    }
+                    return {
+                      ...prev,
+                      treeByDir: { ...prev.treeByDir, [parentDir]: entries },
+                      loadingDirs: nextLoading,
+                      dirErrors: nextErrors
+                    }
+                  })
+                })
+                .catch(() => {
+                  // Silent local parent directory refresh must not disrupt editing,
+                  // but still clear any superseded in-flight loadingDirs flag for this dirSeq.
+                  if (
+                    !isScopeCurrent(event.projectId, gen, projGen, scopeGen) ||
+                    dirLoadSeqByKey.get(dirKey) !== dirSeq
+                  ) {
+                    return
+                  }
+                  updateProjectState(event.projectId, (prev) => {
+                    if (!(parentDir in prev.loadingDirs)) return prev
+                    const nextLoading = { ...prev.loadingDirs }
+                    delete nextLoading[parentDir]
+                    return {
+                      ...prev,
+                      loadingDirs: nextLoading
+                    }
+                  })
+                })
+            )
+          }
+
+          // 4. Refresh open matching Workspace / Session Diff tabs (Commit Diff untouched)
+          //    and evict stale inactive/alternate-mode non-commit Diff cache entries for this file
+          const matchingDiffTabs = initialProj.tabs.filter((tab) => {
+            if (tab.kind !== 'diff' || tab.commitRev || !tab.relPath) return false
+            if (normalizePreviewRelPath(tab.relPath) !== normalizedRel) return false
+            const tabWtKey = canonicalizeWorktreeScope(
+              tab.worktreePath !== undefined ? tab.worktreePath : selectedWorktreePath
+            )
+            return tabWtKey === savedWtKey
+          })
+
+          const refreshingDiffKeys = new Set<string>()
+          for (const diffTab of matchingDiffTabs) {
+            const meta = initialProj.diffMetaByTabId[diffTab.id]
+            const sessionId = diffTab.baselineSessionId ?? meta?.baselineSessionId ?? null
+            const source: DiffBaselineSource =
+              diffTab.baselineSource ?? meta?.baselineSource ?? (sessionId ? 'session' : 'vcs')
+            const effectiveSessionId = source === 'session' ? sessionId : null
+            refreshingDiffKeys.add(makeDiffViewKey(diffTab.relPath!, source, effectiveSessionId))
+            tasks.push(
+              get()
+                .refreshDiffTab(event.projectId, diffTab.relPath!, {
+                  source,
+                  sessionId: effectiveSessionId,
+                  worktreePath: savedWorktreePath
+                })
+                .catch(() => {})
+            )
+          }
+
+          const staleDiffKeys = Object.keys(initialProj.diffViewByKey).filter((key) => {
+            if (key.startsWith('commit::')) return false
+            if (refreshingDiffKeys.has(key)) return false
+            if (!key.startsWith('vcs::') && !key.startsWith('session::')) return false
+            const parts = key.split('::')
+            if (parts.length < 3) return false
+            const cachedRel = normalizePreviewRelPath(parts.slice(2).join('::'))
+            return cachedRel === normalizedRel
+          })
+          if (staleDiffKeys.length > 0) {
+            updateProjectState(event.projectId, (prev) => {
+              let diffViewByKey = prev.diffViewByKey
+              let diffCacheOrder = prev.diffCacheOrder
+              let changed = false
+              for (const key of staleDiffKeys) {
+                if (key in diffViewByKey) {
+                  const removed = lruRemove(diffViewByKey, diffCacheOrder, key)
+                  diffViewByKey = removed.cache
+                  diffCacheOrder = removed.order
+                  changed = true
+                }
+              }
+              return changed ? { ...prev, diffViewByKey, diffCacheOrder } : prev
+            })
+          }
+        }
+
+        if (tasks.length > 0) {
+          await Promise.allSettled(tasks)
+        }
       },
 
       setSelectedWorktree(projectId, worktreePath) {
@@ -1387,6 +1702,7 @@ export function createWorkbenchStore(
         for (const map of [
           fileHistorySeqByProject,
           vcsRefreshSeqByProject,
+          vcsLogSeqByProject,
           docOpenSeqByProject,
           treeRefreshSeqByProject,
           ensureTerminalInFlightByProject,
@@ -1487,6 +1803,7 @@ export function createWorkbenchStore(
         for (const map of [
           fileHistorySeqByProject,
           vcsRefreshSeqByProject,
+          vcsLogSeqByProject,
           docOpenSeqByProject,
           treeRefreshSeqByProject,
           ensureTerminalInFlightByProject,
@@ -1562,6 +1879,7 @@ export function createWorkbenchStore(
         pendingPersistTimers.clear()
         fileHistorySeqByProject.clear()
         vcsRefreshSeqByProject.clear()
+        vcsLogSeqByProject.clear()
         docOpenSeqByProject.clear()
         dirLoadSeqByKey.clear()
         treeRefreshSeqByProject.clear()
@@ -2483,6 +2801,7 @@ export function createWorkbenchStore(
           return
         const key = makeDiffViewKey(relPath, opts.source, opts.sessionId)
         updateProjectState(projectId, (prev) => {
+          if (!prev.tabs.some((t) => t.id === tabId)) return prev
           const pinned = activePinnedDiffKeys(prev)
           pinned.add(key)
           const lru = lruPut(
@@ -2714,27 +3033,38 @@ export function createWorkbenchStore(
         const projGen = getProjectGen(projectId)
         const scopeGen = getScopeGen(projectId)
         const worktreePath = getSelectedWorktree(projectId)
-        const seq = (vcsRefreshSeqByProject.get(projectId) ?? 0) + 1
-        vcsRefreshSeqByProject.set(projectId, seq)
+        const statusSeq = (vcsRefreshSeqByProject.get(projectId) ?? 0) + 1
+        const logSeq = (vcsLogSeqByProject.get(projectId) ?? 0) + 1
+        vcsRefreshSeqByProject.set(projectId, statusSeq)
+        vcsLogSeqByProject.set(projectId, logSeq)
         const initialLogLimit = 200
         try {
           const vcsKind = await deps.getVcsKind(projectId)
-          if (
-            !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
-            vcsRefreshSeqByProject.get(projectId) !== seq
-          )
-            return
-          updateProjectState(projectId, (prev) => ({ ...prev, vcsKind }))
+          if (!isScopeCurrent(projectId, gen, projGen, scopeGen)) return
+          const kindStatusCurrent = vcsRefreshSeqByProject.get(projectId) === statusSeq
+          const kindLogCurrent = vcsLogSeqByProject.get(projectId) === logSeq
+          if (!kindStatusCurrent && !kindLogCurrent) return
+          if (kindStatusCurrent) {
+            updateProjectState(projectId, (prev) => ({ ...prev, vcsKind }))
+          }
           if (vcsKind === 'none') {
             updateProjectState(projectId, (prev) => ({
               ...prev,
               vcsKind,
-              vcsBranch: null,
-              vcsStatus: [],
-              vcsSelectedFiles: [],
-              vcsLog: [],
-              vcsLogHasMore: false,
-              vcsError: null
+              ...(kindStatusCurrent
+                ? {
+                    vcsBranch: null,
+                    vcsStatus: [],
+                    vcsSelectedFiles: [],
+                    vcsError: null
+                  }
+                : {}),
+              ...(kindLogCurrent
+                ? {
+                    vcsLog: [],
+                    vcsLogHasMore: false
+                  }
+                : {})
             }))
             return
           }
@@ -2750,32 +3080,42 @@ export function createWorkbenchStore(
                 ).catch(() => null)
               : Promise.resolve(null)
           ])
-          if (
-            !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
-            vcsRefreshSeqByProject.get(projectId) !== seq
-          )
-            return
-          const validPaths = new Set(vcsStatus.map((item) => item.relPath))
+          if (!isScopeCurrent(projectId, gen, projGen, scopeGen)) return
+          const statusCurrent = vcsRefreshSeqByProject.get(projectId) === statusSeq
+          const logCurrent = vcsLogSeqByProject.get(projectId) === logSeq
+          if (!statusCurrent && !logCurrent) return
+          const validPaths = statusCurrent ? new Set(vcsStatus.map((item) => item.relPath)) : null
           updateProjectState(projectId, (prev) => {
-            const prunedSelected = prev.vcsSelectedFiles.filter((p) => validPaths.has(p))
+            const prunedSelected = validPaths
+              ? prev.vcsSelectedFiles.filter((p) => validPaths.has(p))
+              : prev.vcsSelectedFiles
             return {
               ...prev,
               vcsKind,
-              vcsBranch,
-              vcsStatus,
-              vcsSelectedFiles:
-                prunedSelected.length === prev.vcsSelectedFiles.length
-                  ? prev.vcsSelectedFiles
-                  : prunedSelected,
-              vcsLog,
-              vcsLogHasMore: vcsLog.length >= initialLogLimit,
+              ...(statusCurrent
+                ? {
+                    vcsBranch,
+                    vcsStatus,
+                    vcsSelectedFiles:
+                      prunedSelected.length === prev.vcsSelectedFiles.length
+                        ? prev.vcsSelectedFiles
+                        : prunedSelected
+                  }
+                : {}),
+              ...(logCurrent
+                ? {
+                    vcsLog,
+                    vcsLogHasMore: vcsLog.length >= initialLogLimit
+                  }
+                : {}),
               vcsError: null
             }
           })
         } catch (err) {
           if (
             !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
-            vcsRefreshSeqByProject.get(projectId) !== seq
+            (vcsRefreshSeqByProject.get(projectId) !== statusSeq &&
+              vcsLogSeqByProject.get(projectId) !== logSeq)
           )
             return
           updateProjectState(projectId, (prev) => ({

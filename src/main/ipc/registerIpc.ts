@@ -319,6 +319,23 @@ export function registerIpcBridge(
     }
   }
 
+  const broadcastToOtherWindows = (
+    sender: BrowserWindow,
+    channel: string,
+    payload: unknown
+  ): void => {
+    for (const target of getAliveWindows()) {
+      if (target === sender) continue
+      try {
+        if (!target.isDestroyed() && !target.webContents.isDestroyed()) {
+          target.webContents.send(channel, payload)
+        }
+      } catch {
+        // Ignore delivery errors on closing windows
+      }
+    }
+  }
+
   const resolveSenderWindow = (sender: Electron.WebContents): BrowserWindow | null => {
     if (typeof windowSource === 'function') {
       return windowSource()
@@ -1019,9 +1036,22 @@ export function registerIpcBridge(
             }
             return { ok: true, data: denied }
           }
-          const data = await core.writeProjectFile(
-            args[0] as Parameters<PatchbayCore['writeProjectFile']>[0]
-          )
+          const input = args[0] as Parameters<PatchbayCore['writeProjectFile']>[0]
+          const data = await core.writeProjectFile(input)
+          if (data.ok && data.changed) {
+            const payload: DesktopHostEvent = {
+              type: 'project.file-saved',
+              projectId: input.projectId,
+              worktreePath:
+                typeof input.worktreePath === 'string' && input.worktreePath.trim()
+                  ? input.worktreePath.trim()
+                  : null,
+              relPath: data.file.relPath,
+              ...(data.file.sha256 ? { sha256: data.file.sha256 } : {}),
+              mtimeMs: data.file.mtimeMs
+            }
+            broadcastToOtherWindows(win, IPC_DESKTOP_EVENT_CHANNEL, payload)
+          }
           return { ok: true, data }
         }
 
