@@ -272,8 +272,9 @@ function makeMockWorkbenchDeps(): MockWorkbenchDeps {
 
 describe('P10.4 Independent Right Workbench Worktree Scope & Windows Boundaries', () => {
   it('switches Worktree scope independently with zero active sessions and forwards worktreePath across tree/preview/VCS/terminal', async () => {
-    const { createWorkbenchStore } = await vi.importActual<{
+    const { createWorkbenchStore, makePreviewTabId } = await vi.importActual<{
       createWorkbenchStore(deps: MockWorkbenchDeps): WorkbenchStoreHandle
+      makePreviewTabId(relPath: string, worktreePath?: string | null, isExternal?: boolean): string
     }>(workbenchStoreModPath)
     const deps = makeMockWorkbenchDeps()
     const store = createWorkbenchStore(deps)
@@ -304,7 +305,7 @@ describe('P10.4 Independent Right Workbench Worktree Scope & Windows Boundaries'
     expect(deps.readProjectFile).toHaveBeenLastCalledWith('proj-1', 'src/app.ts', wtPath)
     const previewTab = store
       .getState()
-      .byProject['proj-1']?.tabs.find((t) => t.id === 'preview:src/app.ts')
+      .byProject['proj-1']?.tabs.find((t) => t.id === makePreviewTabId('src/app.ts', wtPath))
     expect(previewTab?.worktreePath).toBe(wtPath)
 
     await store.getState().openDiffTab('proj-1', 'src/wt.ts', { sessionId: null, source: 'vcs' })
@@ -401,8 +402,9 @@ describe('P10.4 Independent Right Workbench Worktree Scope & Windows Boundaries'
   })
 
   it('smoothly falls back to main repo, closes stale Worktree tabs/terminals, and wires workspaceStore removal callback', async () => {
-    const { createWorkbenchStore } = await vi.importActual<{
+    const { createWorkbenchStore, makePreviewTabId } = await vi.importActual<{
       createWorkbenchStore(deps: MockWorkbenchDeps): WorkbenchStoreHandle
+      makePreviewTabId(relPath: string, worktreePath?: string | null, isExternal?: boolean): string
     }>(workbenchStoreModPath)
     const deps = makeMockWorkbenchDeps()
     const store = createWorkbenchStore(deps)
@@ -418,8 +420,9 @@ describe('P10.4 Independent Right Workbench Worktree Scope & Windows Boundaries'
     await store.getState().openDiffTab('proj-1', 'src/wt-only.ts', { sessionId: null, source: 'vcs' })
     const wtTerm = await store.getState().createTerminal('proj-1')
 
+    const wtOnlyPreviewTabId = makePreviewTabId('src/wt-only.ts', wtA)
     expect(store.getState().byProject['proj-1']?.tabs.map((t) => t.id)).toEqual(
-      expect.arrayContaining(['preview:README.md', 'preview:src/wt-only.ts', 'diff:src/wt-only.ts'])
+      expect.arrayContaining(['preview:README.md', wtOnlyPreviewTabId, 'diff:src/wt-only.ts'])
     )
     expect(store.getState().byProject['proj-1']?.terminals.map((t) => t.terminalId)).toEqual([
       mainTerm.terminalId,
@@ -436,7 +439,7 @@ describe('P10.4 Independent Right Workbench Worktree Scope & Windows Boundaries'
     const afterProj = store.getState().byProject['proj-1']!
     const remainingIds = afterProj.tabs.map((t) => t.id)
     expect(remainingIds).toContain('preview:README.md')
-    expect(remainingIds).not.toContain('preview:src/wt-only.ts')
+    expect(remainingIds).not.toContain(wtOnlyPreviewTabId)
     expect(remainingIds).not.toContain('diff:src/wt-only.ts')
     expect(afterProj.terminals.map((t) => t.terminalId)).toEqual([mainTerm.terminalId])
 
@@ -878,7 +881,7 @@ describe('P10.4 Independent Right Workbench Worktree Scope & Windows Boundaries'
 
   it('P1-5: openFilePreview honors explicit session worktreePath even when right workbench is manually switched to another worktree', async () => {
     const deps = makeMockWorkbenchDeps()
-    const { createWorkbenchStore } = await import(workbenchStoreModPath)
+    const { createWorkbenchStore, makePreviewCacheKey, makePreviewTabId } = await import(workbenchStoreModPath)
     const store = createWorkbenchStore(deps)
     const wtA = 'D:\\WorkSpace\\中文 项目.worktrees\\feat-a'
     const wtB = 'D:\\WorkSpace\\中文 项目.worktrees\\feat-b'
@@ -892,9 +895,12 @@ describe('P10.4 Independent Right Workbench Worktree Scope & Windows Boundaries'
 
     expect(deps.readProjectFile).toHaveBeenLastCalledWith('proj-1', 'src/wt-a-new.ts', wtA)
     const stateAfterWtA = store.getState().byProject['proj-1']!
-    expect(stateAfterWtA.fileContentByPath['src/wt-a-new.ts']?.content).toBe(`from:${wtA}\n`)
     expect(
-      stateAfterWtA.tabs.find((t: { id: string }) => t.id === 'preview:src/wt-a-new.ts')?.worktreePath
+      stateAfterWtA.fileContentByPath[makePreviewCacheKey('src/wt-a-new.ts', wtA)]?.content
+    ).toBe(`from:${wtA}\n`)
+    expect(
+      stateAfterWtA.tabs.find((t: { id: string }) => t.id === makePreviewTabId('src/wt-a-new.ts', wtA))
+        ?.worktreePath
     ).toBe(wtA)
 
     // Conversely, chat link from a main-repo session (worktreePath: null) while right bar is on wtB reads main repo

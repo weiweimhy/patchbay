@@ -23,6 +23,7 @@ import { pushToast } from '../../stores/toastStore'
 import {
   makeCommitDiffViewKey,
   makeDiffViewKey,
+  resolvePreviewTabCacheKey,
   useWorkbenchStore,
   type ProjectWorkbenchState,
   type VcsSubTabKind,
@@ -721,15 +722,15 @@ export function useWorkbenchSync({
   }, [selectedProject, refreshVcsStatusSilently])
 
   // Compute targeted readiness booleans so unrelated map mutations never re-trigger or storm rehydration
+  const activePreviewCacheKey = activeTab ? resolvePreviewTabCacheKey(activeTab) : null
   const activePreviewReady = Boolean(
-    activeTab?.kind === 'preview' &&
-      activeTab.relPath &&
-      projectState?.fileContentByPath[activeTab.relPath]
+    activePreviewCacheKey && projectState?.fileContentByPath[activePreviewCacheKey]
   )
   const selectedProjectIdForTab = selectedProject?.id ?? null
   const activeTabIdForRehydrate = activeTab?.id ?? null
   const activeTabKind = activeTab?.kind
   const activeTabRelPath = activeTab?.relPath
+  const activeTabWorktreeKey = normalizeWorktreePathForCompare(activeTab?.worktreePath)
   const activeTabCommitRev = activeTab?.commitRev
   const activeTabBaselineSource = activeTab?.baselineSource
   const activeTabBaselineSessionId = activeTab?.baselineSessionId
@@ -772,7 +773,7 @@ export function useWorkbenchSync({
   )
   const rehydrateTargetKey =
     selectedProjectIdForTab && activeTabIdForRehydrate
-      ? `${selectedProjectIdForTab}|${normalizeWorktreePathForCompare(selectedWorktreePath)}|${activeTabIdForRehydrate}|${activeTabRelPath ?? ''}|${activeTabCommitRev ?? ''}|${activeTabBaselineSource ?? ''}|${activeTabBaselineSessionId ?? ''}|${activeDiffTarget?.key ?? ''}|${activeDiffTarget?.downgradedToVcs ? '1' : '0'}`
+      ? `${selectedProjectIdForTab}|${normalizeWorktreePathForCompare(selectedWorktreePath)}|${activeTabIdForRehydrate}|${activeTabRelPath ?? ''}|${activeTabWorktreeKey}|${activeTabCommitRev ?? ''}|${activeTabBaselineSource ?? ''}|${activeTabBaselineSessionId ?? ''}|${activeDiffTarget?.key ?? ''}|${activeDiffTarget?.downgradedToVcs ? '1' : '0'}`
       : ''
   const rehydrateAttemptKey = `${rehydrateTargetKey}|${rehydrateNonce}`
 

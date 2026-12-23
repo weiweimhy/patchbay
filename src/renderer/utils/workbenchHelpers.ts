@@ -656,6 +656,7 @@ export interface TabDisambiguationItem {
   kind: 'hub' | 'files' | 'vcs' | 'diff-hub' | 'terminal' | 'plugins' | 'activity' | 'preview' | 'diff'
   title: string
   relPath?: string
+  worktreePath?: string | null
 }
 
 export interface DisambiguatedTabLabel {
@@ -746,6 +747,32 @@ export function disambiguateTabLabels(
         disambiguator
       }
     }
+
+    // If multiple tabs in this group still share the exact same disambiguator (e.g. same relPath across worktrees),
+    // append the worktree label so users can distinguish main repo vs linked worktrees at a glance.
+    const byDisambig = new Map<string, TabDisambiguationItem[]>()
+    for (const tab of group) {
+      const d = result[tab.id]?.disambiguator ?? ''
+      const list = byDisambig.get(d)
+      if (list) list.push(tab)
+      else byDisambig.set(d, [tab])
+    }
+    for (const collided of byDisambig.values()) {
+      if (collided.length <= 1) continue
+      const hasWorktreeDiff = collided.some((t) => Boolean(t.worktreePath?.trim()))
+      if (!hasWorktreeDiff) continue
+      for (const tab of collided) {
+        const wtRaw = tab.worktreePath?.trim()
+        const wtLabel = wtRaw
+          ? wtRaw.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || wtRaw
+          : '主仓库'
+        const base = result[tab.id]?.disambiguator
+        result[tab.id] = {
+          displayTitle: tab.title,
+          disambiguator: base && base !== '.' ? `${wtLabel} · ${base}` : wtLabel
+        }
+      }
+    }
   }
 
   return result
@@ -763,6 +790,7 @@ export interface PersistedWorkbenchTabMeta {
   title: string
   relPath?: string
   isExternal?: boolean
+  worktreePath?: string | null
   startLine?: number
   endLine?: number
   baselineSource?: DiffBaselineSource
@@ -830,6 +858,7 @@ export function serializeProjectWorkbenchMeta(input: {
       title: tab.title,
       ...(tab.relPath ? { relPath: tab.relPath } : {}),
       ...(tab.isExternal ? { isExternal: true } : {}),
+      ...(tab.worktreePath !== undefined ? { worktreePath: tab.worktreePath } : {}),
       ...(tab.startLine !== undefined ? { startLine: tab.startLine } : {}),
       ...(tab.endLine !== undefined ? { endLine: tab.endLine } : {}),
       ...(tab.baselineSource ? { baselineSource: tab.baselineSource } : {}),

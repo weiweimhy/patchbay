@@ -20,9 +20,8 @@ import {
   DEFAULT_SHORTCUT_SETTINGS,
   sanitizeShortcutSettings
 } from '@shared/shortcuts'
-import type { FileDiffSummary, FileDiffView } from '@shared/types'
+import type { FileDiffSummary } from '@shared/types'
 import { canShowDetachedWindowAction } from '@shared/windowParams'
-import { useVisibleBackgroundTasks } from '../hooks/useSessionActivity'
 import { useContextMenuStore } from '../stores/contextMenuStore'
 import { useLayoutStore } from '../stores/layoutStore'
 import { usePluginDockStore } from '../stores/pluginDockStore'
@@ -31,16 +30,16 @@ import { pushToast } from '../stores/toastStore'
 import {
   makeCommitDiffViewKey,
   makeDiffViewKey,
+  makePreviewCacheKey,
+  resolvePreviewTabCacheKey,
   useWorkbenchStore,
   type WorkbenchTab
 } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
-import { isBackgroundTaskActive } from '../utils/backgroundTaskHelpers'
 import { useDiffReviewCommentsStore } from '../utils/diffReviewCommentsStore'
 import { formatExternalIdeMenuLabel } from '../utils/externalIdeHelpers'
 import { resolveEffectiveRightCollapsed } from '../utils/layoutClamp'
-import { useSubagentPanelStore } from '../utils/subagentPanelStore'
 import { countTestFiles, filterOutTestFiles } from '../utils/vcsUiHelpers'
 import {
   disambiguateTabLabels,
@@ -58,6 +57,11 @@ const WorkbenchActivityView = lazy(() =>
 )
 import { ImageFilePreview } from './workbench/ImageFilePreview'
 import type { OpenFileMenuFn } from './workbench/types'
+import {
+  buildWorkbenchDiffMutationHandlers,
+  useRightWorkbenchActions,
+  useRightWorkbenchActivityCounts
+} from './workbench/useRightWorkbenchAdapter'
 import { useWorkbenchSync } from './workbench/useWorkbenchSync'
 import { VirtualizedFileTree } from './workbench/VirtualizedFileTree'
 import {
@@ -94,7 +98,6 @@ const ACTIVITY_BUILTIN_TAB: WorkbenchTab = {
   kind: 'activity',
   title: '监控'
 }
-const EMPTY_SUBAGENTS: readonly import('@shared/types').SubagentWorkItem[] = []
 
 export interface RightWorkbenchProps {
   isDetachedWindow?: boolean
@@ -167,40 +170,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     selectedWorktreePath,
     scopedSessionDiffs,
     editorLineWrap,
-    diffCollapseUnchanged,
-    setSelectedWorktree,
-    handleWorktreeRemoved,
-    toggleEditorLineWrap: toggleStoreEditorLineWrap,
-    toggleDiffCollapseUnchanged: toggleStoreDiffCollapseUnchanged,
-    refreshSessionDiffs: refreshStoreSessionDiffs,
-    ensureProject,
-    setActiveTab,
-    closeTab,
-    closeOtherTabs,
-    closeTabsToRight,
-    closeAllClosableTabs,
-    setTabScroll,
-    markTabJumpConsumed,
-    loadDirectory,
-    refreshDirectoryTree,
-    toggleDirectory,
-    collapseDirectory,
-    collapseAllDirectories,
-    revealFileInTree,
-    clearRevealRequest,
-    openFilePreview,
-    openExternalFilePreview,
-    refreshFilePreview,
-    rehydratePreviewTab,
-    openDiffTab,
-    refreshDiffTab,
-    rehydrateDiffTab,
-    updateDiffView,
-    refreshVcs,
-    refreshVcsStatusSilently,
-    setVcsSubTab,
-    loadFileHistoryAndBlame,
-    setActiveTerminal
+    diffCollapseUnchanged
   } = useWorkbenchStore(
     useShallow((s) => ({
       selectedProjectState: selectedProjectId ? s.byProject[selectedProjectId] : undefined,
@@ -211,42 +181,35 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
         ? s.sessionDiffsBySession[projectScopedSessionId]
         : undefined,
       editorLineWrap: s.editorLineWrap,
-      diffCollapseUnchanged: s.diffCollapseUnchanged,
-      setSelectedWorktree: s.setSelectedWorktree,
-      handleWorktreeRemoved: s.handleWorktreeRemoved,
-      toggleEditorLineWrap: s.toggleEditorLineWrap,
-      toggleDiffCollapseUnchanged: s.toggleDiffCollapseUnchanged,
-      refreshSessionDiffs: s.refreshSessionDiffs,
-      ensureProject: s.ensureProject,
-      setActiveTab: s.setActiveTab,
-      closeTab: s.closeTab,
-      closeOtherTabs: s.closeOtherTabs,
-      closeTabsToRight: s.closeTabsToRight,
-      closeAllClosableTabs: s.closeAllClosableTabs,
-      setTabScroll: s.setTabScroll,
-      markTabJumpConsumed: s.markTabJumpConsumed,
-      loadDirectory: s.loadDirectory,
-      refreshDirectoryTree: s.refreshDirectoryTree,
-      toggleDirectory: s.toggleDirectory,
-      collapseDirectory: s.collapseDirectory,
-      collapseAllDirectories: s.collapseAllDirectories,
-      revealFileInTree: s.revealFileInTree,
-      clearRevealRequest: s.clearRevealRequest,
-      openFilePreview: s.openFilePreview,
-      openExternalFilePreview: s.openExternalFilePreview,
-      refreshFilePreview: s.refreshFilePreview,
-      rehydratePreviewTab: s.rehydratePreviewTab,
-      openDiffTab: s.openDiffTab,
-      refreshDiffTab: s.refreshDiffTab,
-      rehydrateDiffTab: s.rehydrateDiffTab,
-      updateDiffView: s.updateDiffView,
-      refreshVcs: s.refreshVcs,
-      refreshVcsStatusSilently: s.refreshVcsStatusSilently,
-      setVcsSubTab: s.setVcsSubTab,
-      loadFileHistoryAndBlame: s.loadFileHistoryAndBlame,
-      setActiveTerminal: s.setActiveTerminal
+      diffCollapseUnchanged: s.diffCollapseUnchanged
     }))
   )
+  const { actions: wbActions, syncActions } = useRightWorkbenchActions()
+  const {
+    setSelectedWorktree,
+    toggleEditorLineWrap: toggleStoreEditorLineWrap,
+    toggleDiffCollapseUnchanged: toggleStoreDiffCollapseUnchanged,
+    setActiveTab,
+    closeTab,
+    closeOtherTabs,
+    closeTabsToRight,
+    closeAllClosableTabs,
+    setTabScroll,
+    loadDirectory,
+    refreshDirectoryTree,
+    toggleDirectory,
+    collapseDirectory,
+    collapseAllDirectories,
+    openFilePreview,
+    refreshFilePreview,
+    openDiffTab,
+    refreshDiffTab,
+    updateDiffView,
+    refreshVcs,
+    refreshVcsStatusSilently,
+    loadFileHistoryAndBlame,
+    setActiveTerminal
+  } = wbActions
 
   const [hideHubTestFiles, setHideHubTestFiles] = useState(false)
   const selectedProjectReviewComments = useDiffReviewCommentsStore((s) =>
@@ -309,24 +272,10 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   const activeTabId = projectState?.activeTabId ?? 'builtin:hub'
   const rawActiveTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
 
-  const scopedSubagents = useSubagentPanelStore((s) =>
-    !isDetachedWindow && projectScopedSessionId
-      ? s.bySession[projectScopedSessionId]?.snapshot?.subagents ?? EMPTY_SUBAGENTS
-      : EMPTY_SUBAGENTS
-  )
-  const scopedBackgroundTasks = useVisibleBackgroundTasks(
-    !isDetachedWindow ? projectScopedSessionId : null
-  )
-  const scopedActiveActivityCount = useMemo(() => {
-    const activeSubs = scopedSubagents.filter(
-      (item) => item.status === 'running' || item.status === 'starting'
-    ).length
-    const activeTasks = scopedBackgroundTasks.filter((t) =>
-      isBackgroundTaskActive(t.status)
-    ).length
-    return activeSubs + activeTasks
-  }, [scopedSubagents, scopedBackgroundTasks])
-  const scopedTotalActivityCount = scopedSubagents.length + scopedBackgroundTasks.length
+  const { scopedActiveActivityCount, scopedTotalActivityCount } = useRightWorkbenchActivityCounts({
+    isDetachedWindow,
+    projectScopedSessionId
+  })
 
   const disambigLabels = useMemo(() => disambiguateTabLabels(tabs), [tabs])
   const builtinTabs = useMemo(
@@ -394,53 +343,6 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   const visibleHubSessionDiffs = useMemo(
     () => filterOutTestFiles(sessionDiffs, hideHubTestFiles),
     [sessionDiffs, hideHubTestFiles]
-  )
-
-  const syncActions = useMemo(
-    () => ({
-      ensureProject,
-      setActiveTab,
-      closeTab,
-      setVcsSubTab,
-      setSelectedWorktree,
-      handleWorktreeRemoved,
-      loadDirectory,
-      refreshDirectoryTree,
-      refreshVcs,
-      refreshVcsStatusSilently,
-      refreshSessionDiffs: refreshStoreSessionDiffs,
-      refreshDiffTab,
-      rehydratePreviewTab,
-      rehydrateDiffTab,
-      markTabJumpConsumed,
-      clearRevealRequest,
-      revealFileInTree,
-      openFilePreview,
-      openExternalFilePreview,
-      openDiffTab
-    }),
-    [
-      ensureProject,
-      setActiveTab,
-      closeTab,
-      setVcsSubTab,
-      setSelectedWorktree,
-      handleWorktreeRemoved,
-      loadDirectory,
-      refreshDirectoryTree,
-      refreshVcs,
-      refreshVcsStatusSilently,
-      refreshStoreSessionDiffs,
-      refreshDiffTab,
-      rehydratePreviewTab,
-      rehydrateDiffTab,
-      markTabJumpConsumed,
-      clearRevealRequest,
-      revealFileInTree,
-      openFilePreview,
-      openExternalFilePreview,
-      openDiffTab
-    ]
   )
 
   const {
@@ -560,6 +462,12 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
   const openFileIdeContextMenu: OpenFileMenuFn = (e, relPath, opts) => {
     e.preventDefault()
     e.stopPropagation()
+    const isExt = Boolean(opts?.isExternal)
+    const previewKey = makePreviewCacheKey(relPath, isExt ? null : selectedWorktreePath, isExt)
+    const cachedAbsPath =
+      projectState?.fileContentByPath[previewKey]?.absPath ??
+      projectState?.fileContentByPath[relPath]?.absPath ??
+      null
     const menu = buildWorkbenchFileContextMenu({
       projectId: selectedProject.id,
       projectRootPath: effectiveProjectRootPath,
@@ -567,8 +475,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       relPath,
       line: opts?.line ?? 1,
       isDirectory: Boolean(opts?.isDirectory),
-      isExternal: Boolean(opts?.isExternal),
-      absPath: opts?.absPath ?? projectState?.fileContentByPath[relPath]?.absPath ?? null,
+      isExternal: isExt,
+      absPath: opts?.absPath ?? cachedAbsPath,
       extraItems: opts?.extraItems,
       canOpenExternalIde: caps.canOpenExternalIde,
       canRevealInFolder: typeof transport.openLocalPath === 'function',
@@ -960,7 +868,13 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     }
 
     if (activeTab.kind === 'preview' && activeTab.relPath) {
-      const file = projectState?.fileContentByPath[activeTab.relPath]
+      const previewCacheKey = resolvePreviewTabCacheKey(activeTab)
+      const file = previewCacheKey ? projectState?.fileContentByPath[previewCacheKey] : undefined
+      const effectivePreviewWorktreePath = activeTab.isExternal
+        ? null
+        : activeTab.worktreePath !== undefined
+          ? activeTab.worktreePath
+          : selectedWorktreePath
       if (!file) {
         return (
           <div className="workbench-rehydrate-state">
@@ -991,7 +905,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               tab={activeTab}
               onRefresh={() =>
                 refreshFilePreview(selectedProject.id, file.relPath, {
-                  isExternal: Boolean(activeTab.isExternal || file.isExternal)
+                  isExternal: Boolean(activeTab.isExternal || file.isExternal),
+                  worktreePath: effectivePreviewWorktreePath
                 })
               }
               onOpenFileMenu={openFileIdeContextMenu}
@@ -1060,14 +975,15 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           <ReadOnlyCodePreview
             key={`${selectedProject.id}:${activeTab.id}`}
             projectId={selectedProject.id}
-            worktreePath={selectedWorktreePath}
+            worktreePath={effectivePreviewWorktreePath}
             file={file}
             tab={activeTab}
             lineWrap={editorLineWrap}
             onToggleLineWrap={toggleEditorLineWrap}
             onRefresh={() =>
               refreshFilePreview(selectedProject.id, file.relPath, {
-                isExternal: Boolean(activeTab.isExternal || file.isExternal)
+                isExternal: Boolean(activeTab.isExternal || file.isExternal),
+                worktreePath: effectivePreviewWorktreePath
               })
             }
             initialScrollTop={scrollSnap?.scrollTop ?? 0}
@@ -1193,23 +1109,20 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       }
 
       const relPath = activeTab.relPath
-      const guardOpts = {
-        expectedProjectId: selectedProject.id,
-        expectedBaselineSha256: view.baselineSha256,
-        expectedDiskSha256: view.diskSha256
-      }
-      const applyDiffMutationResult = (nextView: FileDiffView, diffSource: 'session' | 'vcs') => {
-        updateDiffView(
-          selectedProject.id,
-          makeDiffViewKey(relPath, diffSource, effectiveSessionId),
-          nextView,
-          activeTab.id
-        )
-        refreshSessionDiffs(projectScopedSessionId, { force: true })
-        if (selectedProject.vcsType !== 'none') {
-          void refreshVcsStatusSilently(selectedProject.id)
-        }
-      }
+      const diffMutationHandlers = buildWorkbenchDiffMutationHandlers({
+        selectedProject,
+        relPath,
+        activeTabId: activeTab.id,
+        view,
+        source,
+        effectiveSessionId,
+        projectScopedSessionId,
+        worktreeIdeExtra,
+        updateDiffView,
+        refreshDiffTab,
+        refreshSessionDiffs,
+        refreshVcsStatusSilently
+      })
       return (
         <Suspense fallback={<LazyViewFallback variant="pane" label="正在加载 Diff 视图…" />}>
           <CodeMirrorDiffView
@@ -1261,84 +1174,12 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                 source: nextSource
               })
             }
-            onAcceptHunk={
-              source === 'session'
-                ? async (hunkIndex) => {
-                    if (!effectiveSessionId) return
-                    const res = await transport.acceptDiffHunk(effectiveSessionId, relPath, hunkIndex, {
-                      ...guardOpts,
-                      expectedHunkId: view.hunks[hunkIndex]?.id
-                    })
-                    applyDiffMutationResult(res.view, 'session')
-                  }
-                : undefined
-            }
-            onRevertHunk={async (hunkIndex) => {
-              if (source === 'vcs') {
-                const res = await transport.revertVcsDiffHunk(selectedProject.id, relPath, hunkIndex, {
-                  expectedBaselineSha256: view.baselineSha256,
-                  expectedDiskSha256: view.diskSha256,
-                  expectedHunkId: view.hunks[hunkIndex]?.id,
-                  ...worktreeIdeExtra
-                })
-                applyDiffMutationResult(res.view, 'vcs')
-                return
-              }
-              if (!effectiveSessionId) return
-              const res = await transport.revertDiffHunk(effectiveSessionId, relPath, hunkIndex, {
-                ...guardOpts,
-                expectedHunkId: view.hunks[hunkIndex]?.id
-              })
-              applyDiffMutationResult(res.view, 'session')
-            }}
-            onAcceptAll={
-              source === 'session'
-                ? async () => {
-                    if (!effectiveSessionId) return
-                    const res = await transport.acceptAllDiff(effectiveSessionId, relPath, guardOpts)
-                    applyDiffMutationResult(res.view, 'session')
-                  }
-                : undefined
-            }
-            onRevertAll={async () => {
-              if (source === 'vcs') {
-                const res = await transport.revertAllVcsDiff(selectedProject.id, relPath, {
-                  expectedBaselineSha256: view.baselineSha256,
-                  expectedDiskSha256: view.diskSha256,
-                  ...worktreeIdeExtra
-                })
-                applyDiffMutationResult(res.view, 'vcs')
-                return
-              }
-              if (!effectiveSessionId) return
-              const res = await transport.revertAllDiff(effectiveSessionId, relPath, guardOpts)
-              applyDiffMutationResult(res.view, 'session')
-            }}
-            onUndo={async () => {
-              if (source === 'vcs') {
-                const res = await transport.undoVcsDiffAction(selectedProject.id, relPath, {
-                  expectedBaselineSha256: view.baselineSha256,
-                  expectedDiskSha256: view.diskSha256,
-                  expectedUndoId: view.latestUndoId ?? undefined,
-                  ...worktreeIdeExtra
-                })
-                applyDiffMutationResult(res.view, 'vcs')
-                return
-              }
-              if (!effectiveSessionId) return
-              const res = await transport.undoDiffAction(effectiveSessionId, relPath, {
-                ...guardOpts,
-                expectedUndoId: view.latestUndoId ?? undefined
-              })
-              applyDiffMutationResult(res.view, 'session')
-            }}
-            onRefresh={async () => {
-              await refreshDiffTab(selectedProject.id, relPath, {
-                sessionId: effectiveSessionId,
-                source
-              })
-              refreshSessionDiffs(projectScopedSessionId, { force: true })
-            }}
+            onAcceptHunk={diffMutationHandlers.onAcceptHunk}
+            onRevertHunk={diffMutationHandlers.onRevertHunk}
+            onAcceptAll={diffMutationHandlers.onAcceptAll}
+            onRevertAll={diffMutationHandlers.onRevertAll}
+            onUndo={diffMutationHandlers.onUndo}
+            onRefresh={diffMutationHandlers.onRefresh}
             onOpenInExternalIde={(line) =>
               void launchExternalIde({
                 projectId: selectedProject.id,

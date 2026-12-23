@@ -11,7 +11,9 @@ import type {
   VcsCommit,
   VcsFileDiff,
   VcsFileStatus,
-  VcsKind
+  VcsKind,
+  WriteProjectFileInput,
+  WriteProjectFileResult
 } from '@shared/types'
 import { transport } from '../transport/ElectronIpcTransport'
 import { useLayoutStore } from './layoutStore'
@@ -42,8 +44,43 @@ import {
   isWorktreePathInsideOrEqual,
   normalizeWorktreePathForCompare
 } from '../utils/worktreeHelpers'
+import {
+  beginQuickEditSave,
+  canonicalizeWorktreeScope,
+  completeQuickEditSaveFailure,
+  completeQuickEditSaveSuccess,
+  enterQuickEditDraft,
+  exitQuickEditDraft,
+  isPreviewCacheKeyInWorktree,
+  makePreviewCacheKey,
+  makePreviewTabId,
+  makeQuickEditScopeKey,
+  markWorktreeQuickEditDraftsOrphaned,
+  normalizePreviewRelPath,
+  notifyQuickEditExternalDiskSnapshot,
+  pruneQuickEditDraftsByProjects,
+  reloadQuickEditDraftFromDisk as reloadQuickEditDraftReducer,
+  removeProjectQuickEditDrafts,
+  resolvePreviewTabCacheKey,
+  resolvePreviewTabScopeKey,
+  updateQuickEditDraftText,
+  type QuickEditDraft,
+  type QuickEditDraftMap,
+  type QuickEditDraftStatus
+} from './quickEditDrafts'
 
-export { makeCommitDiffViewKey, makeDiffViewKey }
+export {
+  makeCommitDiffViewKey,
+  makeDiffViewKey,
+  makePreviewCacheKey,
+  makePreviewTabId,
+  makeQuickEditScopeKey,
+  resolvePreviewTabCacheKey,
+  resolvePreviewTabScopeKey,
+  type QuickEditDraft,
+  type QuickEditDraftMap,
+  type QuickEditDraftStatus
+}
 
 export type WorkbenchTabKind =
   | 'hub'
@@ -162,6 +199,7 @@ export interface WorkbenchTransportDeps {
     relPath: string,
     worktreePath?: string | null
   ): Promise<FileContentResult>
+  writeProjectFile?(input: WriteProjectFileInput): Promise<WriteProjectFileResult>
   readExternalFile?(rawHref: string): Promise<ExternalFileContentResult>
   getFileDiff(
     projectId: string,
@@ -335,8 +373,23 @@ export interface WorkbenchStoreState {
    */
   selectedWorktreeByProject: Record<string, string | null>
   sessionDiffsBySession: Record<string, FileDiffSummary[]>
+  /** Pure in-memory Quick Edit drafts keyed by `makeQuickEditScopeKey(projectId, worktreePath, relPath)`. Never persisted or LRU-evicted. */
+  quickEditDrafts: QuickEditDraftMap
   editorLineWrap: boolean
   diffCollapseUnchanged: boolean
+  enterQuickEdit(
+    projectId: string,
+    relPath: string,
+    opts?: { worktreePath?: string | null; tabId?: string; file?: FileContentResult }
+  ): QuickEditDraft | null
+  updateQuickEditDraft(scopeKey: string, nextText: string): void
+  exitQuickEdit(scopeKey: string): void
+  discardQuickEditDraft(scopeKey: string): void
+  saveQuickEditDraft(scopeKey: string): Promise<WriteProjectFileResult>
+  reloadQuickEditDraftFromDisk(
+    scopeKey: string,
+    opts?: { keepEditing?: boolean }
+  ): Promise<FileContentResult | null>
   setSelectedWorktree(projectId: string, worktreePath: string | null): boolean
   handleWorktreeRemoved(projectId: string, removedWorktreePath: string): boolean
   toggleEditorLineWrap(): void
@@ -505,8 +558,8 @@ export function createWorkbenchStore(
     loadingDirs: {},
     dirErrors: {},
     revealRequest: null,
-    fileContentByPath: {},
-    previewCacheOrder: [],
+    // Preview cache is isolated by canonical worktree scope (`makePreviewCacheKey`),
+    // so switching the worktree switcher preserves already-loaded preview tabs across scopes.
     diffViewByKey: {},
     diffCacheOrder: [],
     vcsBranch: null,
@@ -530,11 +583,25 @@ export function createWorkbenchStore(
     docOpenSeqByProject.set(projectId, next)
     return next
   }
-  const bumpPreviewSeq = (projectId: string, relPath: string): number => {
-    const key = `${projectId}\0${relPath}`
-    const next = (previewSeqByKey.get(key) ?? 0) + 1
-    previewSeqByKey.set(key, next)
-    return next
+  const makePreviewSeqKey = (
+    projectId: string,
+    relPath: string,
+    worktreePath?: string | null,
+    isExternal?: boolean
+  ): string => {
+    if (isExternal) return `${projectId}\0ext\0${relPath}`
+    return makeQuickEditScopeKey(projectId, worktreePath, relPath)
+  }
+  const bumpPreviewSeq = (
+    projectId: string,
+    relPath: string,
+    worktreePath?: string | null,
+    isExternal?: boolean
+  ): { key: string; seq: number } => {
+    const key = makePreviewSeqKey(projectId, relPath, worktreePath, isExternal)
+    const seq = (previewSeqByKey.get(key) ?? 0) + 1
+    previewSeqByKey.set(key, seq)
+    return { key, seq }
   }
   const bumpDiffTabSeq = (projectId: string, tabId: string): number => {
     const key = `${projectId}\0${tabId}`
@@ -650,11 +717,12 @@ export function createWorkbenchStore(
           diffCacheOrder = removed.order
         }
       } else if (closing.kind === 'preview' && closing.relPath) {
-        const stillReferenced = remainingTabs.some(
-          (t) => t.kind === 'preview' && t.relPath === closing.relPath
-        )
-        if (!stillReferenced) {
-          const removed = lruRemove(fileContentByPath, previewCacheOrder, closing.relPath)
+        const closingKey = resolvePreviewTabCacheKey(closing)
+        const stillReferenced =
+          closingKey !== null &&
+          remainingTabs.some((t) => resolvePreviewTabCacheKey(t) === closingKey)
+        if (closingKey && !stillReferenced) {
+          const removed = lruRemove(fileContentByPath, previewCacheOrder, closingKey)
           fileContentByPath = removed.cache
           previewCacheOrder = removed.order
         }
@@ -762,10 +830,62 @@ export function createWorkbenchStore(
     const activePinnedPreviewPaths = (prev: ProjectWorkbenchState): Set<string> => {
       const pinned = new Set<string>()
       const active = prev.tabs.find((t) => t.id === prev.activeTabId)
-      if (active?.kind === 'preview' && active.relPath) {
-        pinned.add(active.relPath)
+      const cacheKey = active ? resolvePreviewTabCacheKey(active) : null
+      if (cacheKey) {
+        pinned.add(cacheKey)
       }
       return pinned
+    }
+
+    const pruneDraftsForClosedPreviewTabs = (
+      drafts: Readonly<QuickEditDraftMap>,
+      projectId: string,
+      prevTabs: readonly WorkbenchTab[],
+      remainingTabs: readonly WorkbenchTab[]
+    ): QuickEditDraftMap => {
+      const remainingScopeKeys = new Set<string>()
+      for (const tab of remainingTabs) {
+        const sk = resolvePreviewTabScopeKey(projectId, tab)
+        if (sk) remainingScopeKeys.add(sk)
+      }
+      let next = drafts as QuickEditDraftMap
+      for (const tab of prevTabs) {
+        const sk = resolvePreviewTabScopeKey(projectId, tab)
+        if (sk && !remainingScopeKeys.has(sk) && sk in next) {
+          next = exitQuickEditDraft(next, sk)
+        }
+      }
+      return next
+    }
+
+    const closeProjectTabsMatching = (
+      projectId: string,
+      shouldClose: (tab: WorkbenchTab, index: number) => boolean
+    ): void => {
+      let shouldPersist = false
+      set((state) => {
+        const prev = state.byProject[projectId]
+        if (!prev) return state
+        const nextProj = closeTabsMatching(prev, shouldClose)
+        if (nextProj === prev) return state
+        shouldPersist = true
+        const nextDrafts = pruneDraftsForClosedPreviewTabs(
+          state.quickEditDrafts,
+          projectId,
+          prev.tabs,
+          nextProj.tabs
+        )
+        return {
+          byProject: {
+            ...state.byProject,
+            [projectId]: nextProj
+          },
+          ...(nextDrafts !== state.quickEditDrafts ? { quickEditDrafts: nextDrafts } : {})
+        }
+      })
+      if (shouldPersist) {
+        scheduleProjectPersist(projectId)
+      }
     }
 
     const getSelectedWorktree = (projectId: string): string | null => {
@@ -778,8 +898,204 @@ export function createWorkbenchStore(
       byProject: {},
       selectedWorktreeByProject: {},
       sessionDiffsBySession: {},
+      quickEditDrafts: {},
       editorLineWrap: initialEditorPrefs.editorLineWrap,
       diffCollapseUnchanged: initialEditorPrefs.diffCollapseUnchanged,
+
+      enterQuickEdit(projectId, relPath, opts) {
+        if (!projectId || !relPath) return null
+        const normalizedRel = normalizePreviewRelPath(relPath)
+        const worktreePath =
+          opts?.worktreePath !== undefined
+            ? opts.worktreePath?.trim() || null
+            : getSelectedWorktree(projectId)
+        const cacheKey = makePreviewCacheKey(normalizedRel, worktreePath, false)
+        const file = opts?.file ?? get().byProject[projectId]?.fileContentByPath[cacheKey]
+        if (!file) return null
+        const res = enterQuickEditDraft(get().quickEditDrafts, {
+          projectId,
+          worktreePath,
+          relPath: normalizedRel,
+          tabId: opts?.tabId,
+          file
+        })
+        if (res.draft && res.drafts !== get().quickEditDrafts) {
+          set({ quickEditDrafts: res.drafts })
+        }
+        return res.draft
+      },
+
+      updateQuickEditDraft(scopeKey, nextText) {
+        set((state) => {
+          const next = updateQuickEditDraftText(state.quickEditDrafts, scopeKey, nextText)
+          return next === state.quickEditDrafts ? state : { quickEditDrafts: next }
+        })
+      },
+
+      exitQuickEdit(scopeKey) {
+        set((state) => {
+          const next = exitQuickEditDraft(state.quickEditDrafts, scopeKey)
+          return next === state.quickEditDrafts ? state : { quickEditDrafts: next }
+        })
+      },
+
+      discardQuickEditDraft(scopeKey) {
+        set((state) => {
+          const next = exitQuickEditDraft(state.quickEditDrafts, scopeKey)
+          return next === state.quickEditDrafts ? state : { quickEditDrafts: next }
+        })
+      },
+
+      async saveQuickEditDraft(scopeKey) {
+        if (typeof deps.writeProjectFile !== 'function') {
+          return {
+            ok: false,
+            code: 'PERMISSION_DENIED',
+            message: '当前运行环境不支持写入项目文件'
+          }
+        }
+        const begin = beginQuickEditSave(get().quickEditDrafts, scopeKey)
+        if (begin.drafts !== get().quickEditDrafts) {
+          set({ quickEditDrafts: begin.drafts })
+        }
+        if (!begin.ticket) {
+          return {
+            ok: false,
+            code: begin.error?.code ?? 'INVALID_INPUT',
+            message: begin.error?.message ?? '无法发起保存'
+          }
+        }
+        const ticket = begin.ticket
+        const gen = storeGeneration
+        const projGen = getProjectGen(ticket.projectId)
+        let result: WriteProjectFileResult
+        try {
+          result = await deps.writeProjectFile({
+            projectId: ticket.projectId,
+            worktreePath: ticket.worktreePath,
+            relPath: ticket.relPath,
+            expectedSha256: ticket.expectedSha256,
+            content: ticket.content
+          })
+        } catch (err) {
+          result = {
+            ok: false,
+            code: 'WRITE_FAILED',
+            message: err instanceof Error ? err.message : String(err)
+          }
+        }
+
+        if (!isProjectCurrent(ticket.projectId, gen, projGen)) {
+          return result
+        }
+
+        if (result.ok) {
+          bumpPreviewSeq(ticket.projectId, ticket.relPath, ticket.worktreePath, false)
+          const cacheKey = makePreviewCacheKey(ticket.relPath, ticket.worktreePath, false)
+          set((state) => {
+            const nextDrafts = completeQuickEditSaveSuccess(
+              state.quickEditDrafts,
+              ticket.scopeKey,
+              ticket.revision,
+              result.file
+            )
+            const prevProj = state.byProject[ticket.projectId]
+            if (!prevProj) {
+              return nextDrafts === state.quickEditDrafts ? state : { quickEditDrafts: nextDrafts }
+            }
+            const pinned = activePinnedPreviewPaths(prevProj)
+            pinned.add(cacheKey)
+            const lru = putPreviewCacheWithBudget(
+              prevProj.fileContentByPath,
+              prevProj.previewCacheOrder,
+              cacheKey,
+              result.file,
+              maxPreviewCache,
+              pinned
+            )
+            return {
+              quickEditDrafts: nextDrafts,
+              byProject: {
+                ...state.byProject,
+                [ticket.projectId]: {
+                  ...prevProj,
+                  fileContentByPath: lru.cache,
+                  previewCacheOrder: lru.order
+                }
+              }
+            }
+          })
+          return result
+        }
+
+        set((state) => {
+          const nextDrafts = completeQuickEditSaveFailure(
+            state.quickEditDrafts,
+            ticket.scopeKey,
+            ticket.revision,
+            { code: result.code, message: result.message }
+          )
+          return nextDrafts === state.quickEditDrafts ? state : { quickEditDrafts: nextDrafts }
+        })
+        return result
+      },
+
+      async reloadQuickEditDraftFromDisk(scopeKey, opts) {
+        const draft = get().quickEditDrafts[scopeKey]
+        if (!draft) return null
+        const gen = storeGeneration
+        const projGen = getProjectGen(draft.projectId)
+        const { key: previewSeqKey, seq: previewSeq } = bumpPreviewSeq(
+          draft.projectId,
+          draft.relPath,
+          draft.worktreePath,
+          false
+        )
+        const content = draft.worktreePath
+          ? await deps.readProjectFile(draft.projectId, draft.relPath, draft.worktreePath)
+          : await deps.readProjectFile(draft.projectId, draft.relPath)
+        if (
+          !isProjectCurrent(draft.projectId, gen, projGen) ||
+          previewSeqByKey.get(previewSeqKey) !== previewSeq
+        ) {
+          return null
+        }
+        const cacheKey = makePreviewCacheKey(draft.relPath, draft.worktreePath, false)
+        set((state) => {
+          const nextDrafts = reloadQuickEditDraftReducer(
+            state.quickEditDrafts,
+            scopeKey,
+            content,
+            opts
+          )
+          const prevProj = state.byProject[draft.projectId]
+          if (!prevProj) {
+            return nextDrafts === state.quickEditDrafts ? state : { quickEditDrafts: nextDrafts }
+          }
+          const pinned = activePinnedPreviewPaths(prevProj)
+          pinned.add(cacheKey)
+          const lru = putPreviewCacheWithBudget(
+            prevProj.fileContentByPath,
+            prevProj.previewCacheOrder,
+            cacheKey,
+            content,
+            maxPreviewCache,
+            pinned
+          )
+          return {
+            quickEditDrafts: nextDrafts,
+            byProject: {
+              ...state.byProject,
+              [draft.projectId]: {
+                ...prevProj,
+                fileContentByPath: lru.cache,
+                previewCacheOrder: lru.order
+              }
+            }
+          }
+        })
+        return content
+      },
 
       setSelectedWorktree(projectId, worktreePath) {
         if (!projectId) return false
@@ -828,6 +1144,15 @@ export function createWorkbenchStore(
         const curSelected = get().selectedWorktreeByProject[projectId] ?? null
         const wasSelected = normalizeWorktreePathForCompare(curSelected) === removedKey
         const existing = get().byProject[projectId]
+        const curDrafts = get().quickEditDrafts
+        const hasDraftsInRemoved = Object.values(curDrafts).some(
+          (d) => d.projectId === projectId && d.canonicalWorktreePath === removedKey
+        )
+
+        const isTabDirtyDraft = (tab: WorkbenchTab, draftsMap: QuickEditDraftMap): boolean => {
+          const sk = resolvePreviewTabScopeKey(projectId, tab)
+          return Boolean(sk && draftsMap[sk]?.dirty)
+        }
 
         const isTabFromRemovedWorktree = (tab: WorkbenchTab): boolean => {
           if (tab.id.startsWith('builtin:') || tab.isExternal) return false
@@ -835,15 +1160,14 @@ export function createWorkbenchStore(
           if (typeof tab.worktreePath === 'string' && tab.worktreePath.trim()) {
             return normalizeWorktreePathForCompare(tab.worktreePath) === removedKey
           }
-          if (
-            tab.kind === 'preview' &&
-            tab.relPath &&
-            existing?.fileContentByPath[tab.relPath]?.absPath
-          ) {
-            return isWorktreePathInsideOrEqual(
-              removedWorktreePath,
-              existing.fileContentByPath[tab.relPath]!.absPath
-            )
+          if (tab.kind === 'preview' && tab.relPath) {
+            const cacheKey = resolvePreviewTabCacheKey(tab)
+            const absPath =
+              (cacheKey ? existing?.fileContentByPath[cacheKey]?.absPath : undefined) ??
+              existing?.fileContentByPath[tab.relPath]?.absPath
+            if (absPath) {
+              return isWorktreePathInsideOrEqual(removedWorktreePath, absPath)
+            }
           }
           return false
         }
@@ -852,7 +1176,19 @@ export function createWorkbenchStore(
         const hasStaleTerminals = Boolean(
           existing?.terminals.some((t) => isWorktreePathInsideOrEqual(removedWorktreePath, t.cwd))
         )
-        if (!wasSelected && !hasStaleTabs && !hasStaleTerminals) {
+        const hasStalePreviewCache = Boolean(
+          existing &&
+            Object.keys(existing.fileContentByPath).some((k) =>
+              isPreviewCacheKeyInWorktree(k, removedWorktreePath)
+            )
+        )
+        if (
+          !wasSelected &&
+          !hasStaleTabs &&
+          !hasStaleTerminals &&
+          !hasDraftsInRemoved &&
+          !hasStalePreviewCache
+        ) {
           return false
         }
 
@@ -862,13 +1198,42 @@ export function createWorkbenchStore(
 
         let shouldPersist = false
         set((state) => {
+          const nextDrafts = markWorktreeQuickEditDraftsOrphaned(
+            state.quickEditDrafts,
+            projectId,
+            removedWorktreePath
+          )
           const prevProj = state.byProject[projectId]
           let nextProj = prevProj
           if (prevProj) {
             if (hasStaleTabs) {
-              nextProj = closeTabsMatching(prevProj, (tab) => isTabFromRemovedWorktree(tab))
+              nextProj = closeTabsMatching(
+                prevProj,
+                (tab) => isTabFromRemovedWorktree(tab) && !isTabDirtyDraft(tab, nextDrafts)
+              )
               if (nextProj.tabs !== prevProj.tabs || nextProj.activeTabId !== prevProj.activeTabId) {
                 shouldPersist = true
+              }
+            }
+            if (nextProj) {
+              const keptCacheKeys = new Set<string>()
+              for (const tab of nextProj.tabs) {
+                const ck = resolvePreviewTabCacheKey(tab)
+                if (ck) keptCacheKeys.add(ck)
+              }
+              let fileContentByPath = nextProj.fileContentByPath
+              let previewCacheOrder = nextProj.previewCacheOrder
+              let cacheChanged = false
+              for (const key of Object.keys(nextProj.fileContentByPath)) {
+                if (isPreviewCacheKeyInWorktree(key, removedWorktreePath) && !keptCacheKeys.has(key)) {
+                  const removed = lruRemove(fileContentByPath, previewCacheOrder, key)
+                  fileContentByPath = removed.cache
+                  previewCacheOrder = removed.order
+                  cacheChanged = true
+                }
+              }
+              if (cacheChanged) {
+                nextProj = { ...nextProj, fileContentByPath, previewCacheOrder }
               }
             }
             if (hasStaleTerminals && nextProj) {
@@ -884,6 +1249,7 @@ export function createWorkbenchStore(
             }
           }
           return {
+            ...(nextDrafts !== state.quickEditDrafts ? { quickEditDrafts: nextDrafts } : {}),
             ...(wasSelected
               ? {
                   selectedWorktreeByProject: {
@@ -1029,11 +1395,15 @@ export function createWorkbenchStore(
               sessionsChanged = true
             }
           }
-          if (!projectsChanged && !sessionsChanged && !selectedWorktreesChanged) return state
+          const nextDrafts = pruneQuickEditDraftsByProjects(state.quickEditDrafts, validProjectIds)
+          const draftsChanged = nextDrafts !== state.quickEditDrafts
+          if (!projectsChanged && !sessionsChanged && !selectedWorktreesChanged && !draftsChanged)
+            return state
           return {
             ...(projectsChanged ? { byProject: nextByProject } : {}),
             ...(selectedWorktreesChanged ? { selectedWorktreeByProject: nextSelectedWorktrees } : {}),
-            ...(sessionsChanged ? { sessionDiffsBySession: nextSessionDiffs } : {})
+            ...(sessionsChanged ? { sessionDiffsBySession: nextSessionDiffs } : {}),
+            ...(draftsChanged ? { quickEditDrafts: nextDrafts } : {})
           }
         })
       },
@@ -1114,11 +1484,14 @@ export function createWorkbenchStore(
               nextSessionDiffs = copy
             }
           }
-          if (!hadProject && !hadSelectedWt && !diffsChanged) return state
+          const nextDrafts = removeProjectQuickEditDrafts(state.quickEditDrafts, projectId)
+          const draftsChanged = nextDrafts !== state.quickEditDrafts
+          if (!hadProject && !hadSelectedWt && !diffsChanged && !draftsChanged) return state
           return {
             ...(hadProject ? { byProject: nextByProject } : {}),
             ...(hadSelectedWt ? { selectedWorktreeByProject: nextSelectedWt } : {}),
-            ...(diffsChanged ? { sessionDiffsBySession: nextSessionDiffs } : {})
+            ...(diffsChanged ? { sessionDiffsBySession: nextSessionDiffs } : {}),
+            ...(draftsChanged ? { quickEditDrafts: nextDrafts } : {})
           }
         })
       },
@@ -1148,7 +1521,12 @@ export function createWorkbenchStore(
         projectGenerationByProject.clear()
         scopeGenerationByProject.clear()
         sessionGenerationBySession.clear()
-        set({ byProject: {}, selectedWorktreeByProject: {}, sessionDiffsBySession: {} })
+        set({
+          byProject: {},
+          selectedWorktreeByProject: {},
+          sessionDiffsBySession: {},
+          quickEditDrafts: {}
+        })
       },
 
       async refreshSessionDiffs(sessionId, opts) {
@@ -1245,8 +1623,11 @@ export function createWorkbenchStore(
             if (key && prev.diffViewByKey[key]) {
               diffCacheOrder = lruTouch(diffCacheOrder, key)
             }
-          } else if (tab?.kind === 'preview' && tab.relPath && prev.fileContentByPath[tab.relPath]) {
-            previewCacheOrder = lruTouch(previewCacheOrder, tab.relPath)
+          } else if (tab?.kind === 'preview' && tab.relPath) {
+            const cacheKey = resolvePreviewTabCacheKey(tab)
+            if (cacheKey && prev.fileContentByPath[cacheKey]) {
+              previewCacheOrder = lruTouch(previewCacheOrder, cacheKey)
+            }
           }
 
           const lastActiveDocTabId = !resolvedTabId.startsWith('builtin:')
@@ -1271,23 +1652,23 @@ export function createWorkbenchStore(
 
       closeTab(projectId, tabId) {
         if (tabId.startsWith('builtin:')) return
-        updateProjectState(projectId, (prev) => closeTabsMatching(prev, (tab) => tab.id === tabId))
+        closeProjectTabsMatching(projectId, (tab) => tab.id === tabId)
       },
 
       closeOtherTabs(projectId, keepTabId) {
-        updateProjectState(projectId, (prev) => closeTabsMatching(prev, (tab) => tab.id !== keepTabId))
+        closeProjectTabsMatching(projectId, (tab) => tab.id !== keepTabId)
       },
 
       closeTabsToRight(projectId, fromTabId) {
-        updateProjectState(projectId, (prev) => {
-          const pivotIndex = prev.tabs.findIndex((t) => t.id === fromTabId)
-          if (pivotIndex < 0) return prev
-          return closeTabsMatching(prev, (_tab, idx) => idx > pivotIndex)
-        })
+        const proj = get().byProject[projectId]
+        if (!proj) return
+        const pivotIndex = proj.tabs.findIndex((t) => t.id === fromTabId)
+        if (pivotIndex < 0) return
+        closeProjectTabsMatching(projectId, (_tab, idx) => idx > pivotIndex)
       },
 
       closeAllClosableTabs(projectId) {
-        updateProjectState(projectId, (prev) => closeTabsMatching(prev, () => true))
+        closeProjectTabsMatching(projectId, () => true)
       },
 
       setTabScroll(projectId, tabId, scrollTop, scrollLeft = 0) {
@@ -1584,24 +1965,35 @@ export function createWorkbenchStore(
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
         const scopeGen = getScopeGen(projectId)
+        const normalizedRelPath = normalizePreviewRelPath(relPath)
         const hasExplicitWorktree = opts?.worktreePath !== undefined
         const worktreePath = hasExplicitWorktree
           ? opts.worktreePath?.trim() || null
           : getSelectedWorktree(projectId)
         const openSeq = bumpDocOpenSeq(projectId)
-        const previewSeq = bumpPreviewSeq(projectId, relPath)
+        const { key: previewSeqKey, seq: previewSeq } = bumpPreviewSeq(
+          projectId,
+          normalizedRelPath,
+          worktreePath,
+          false
+        )
         const content = worktreePath
-          ? await deps.readProjectFile(projectId, relPath, worktreePath)
-          : await deps.readProjectFile(projectId, relPath)
+          ? await deps.readProjectFile(projectId, normalizedRelPath, worktreePath)
+          : await deps.readProjectFile(projectId, normalizedRelPath)
+        const scopeValid = hasExplicitWorktree
+          ? isProjectCurrent(projectId, gen, projGen)
+          : isScopeCurrent(projectId, gen, projGen, scopeGen)
         if (
-          !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
+          !scopeValid ||
           docOpenSeqByProject.get(projectId) !== openSeq ||
-          previewSeqByKey.get(`${projectId}\0${relPath}`) !== previewSeq
+          previewSeqByKey.get(previewSeqKey) !== previewSeq
         ) {
           return
         }
-        const tabId = `preview:${relPath}`
-        const fileName = relPath.split('/').pop() || relPath
+        const tabId = makePreviewTabId(normalizedRelPath, worktreePath, false)
+        const cacheKey = makePreviewCacheKey(normalizedRelPath, worktreePath, false)
+        const scopeKey = makeQuickEditScopeKey(projectId, worktreePath, normalizedRelPath)
+        const fileName = normalizedRelPath.split('/').pop() || normalizedRelPath
         const hasLineTarget = opts?.startLine !== undefined && opts.startLine > 0
         const jumpNonce = hasLineTarget ? allocateNonce() : undefined
         updateProjectState(projectId, (prev) => {
@@ -1610,7 +2002,7 @@ export function createWorkbenchStore(
             id: tabId,
             kind: 'preview',
             title: fileName,
-            relPath,
+            relPath: normalizedRelPath,
             worktreePath: worktreePath ?? null,
             startLine: hasLineTarget ? opts?.startLine : undefined,
             endLine: hasLineTarget ? opts?.endLine : undefined,
@@ -1623,10 +2015,10 @@ export function createWorkbenchStore(
           const lru = putPreviewCacheWithBudget(
             prev.fileContentByPath,
             prev.previewCacheOrder,
-            relPath,
+            cacheKey,
             content,
             maxPreviewCache,
-            new Set([relPath])
+            new Set([cacheKey])
           )
           const nextScroll = hasLineTarget ? { ...prev.tabScrollById } : prev.tabScrollById
           if (hasLineTarget) {
@@ -1641,6 +2033,15 @@ export function createWorkbenchStore(
             fileContentByPath: lru.cache,
             previewCacheOrder: lru.order
           }
+        })
+        set((state) => {
+          if (!(scopeKey in state.quickEditDrafts)) return state
+          const nextDrafts = notifyQuickEditExternalDiskSnapshot(
+            state.quickEditDrafts,
+            scopeKey,
+            content
+          )
+          return nextDrafts === state.quickEditDrafts ? state : { quickEditDrafts: nextDrafts }
         })
         options?.onRevealWorkbench?.()
       },
@@ -1660,7 +2061,9 @@ export function createWorkbenchStore(
           return content
         }
         const key = content.relPath
-        const tabId = `preview:ext:${key}`
+        bumpPreviewSeq(projectId, key, null, true)
+        const tabId = makePreviewTabId(key, null, true)
+        const cacheKey = makePreviewCacheKey(key, null, true)
         const fileName = key.split('/').pop() || key
         const startLine = opts?.startLine ?? content.startLine
         const endLine = opts?.endLine ?? content.endLine
@@ -1685,10 +2088,10 @@ export function createWorkbenchStore(
           const lru = putPreviewCacheWithBudget(
             prev.fileContentByPath,
             prev.previewCacheOrder,
-            key,
+            cacheKey,
             content,
             maxPreviewCache,
-            new Set([key])
+            new Set([cacheKey])
           )
           const nextScroll = hasLineTarget ? { ...prev.tabScrollById } : prev.tabScrollById
           if (hasLineTarget) {
@@ -1711,40 +2114,85 @@ export function createWorkbenchStore(
       async refreshFilePreview(projectId, relPath, opts) {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
-        const scopeGen = getScopeGen(projectId)
-        const existingTab = get().byProject[projectId]?.tabs.find(
-          (t) => t.kind === 'preview' && t.relPath === relPath
+        const proj = get().byProject[projectId]
+        const normalizedRel = normalizePreviewRelPath(relPath)
+
+        let isExternal = opts?.isExternal === true
+        let worktreePath: string | null = null
+        if (isExternal) {
+          worktreePath = null
+        } else if (opts?.worktreePath !== undefined) {
+          worktreePath = opts.worktreePath?.trim() || null
+        } else {
+          const activeTab = proj?.tabs.find((t) => t.id === proj.activeTabId)
+          if (
+            activeTab?.kind === 'preview' &&
+            activeTab.relPath &&
+            (activeTab.isExternal
+              ? activeTab.relPath === relPath
+              : normalizePreviewRelPath(activeTab.relPath) === normalizedRel)
+          ) {
+            isExternal = Boolean(activeTab.isExternal)
+            worktreePath = isExternal
+              ? null
+              : activeTab.worktreePath !== undefined
+                ? activeTab.worktreePath
+                : getSelectedWorktree(projectId)
+          } else {
+            const selectedWtKey = canonicalizeWorktreeScope(getSelectedWorktree(projectId))
+            const matchingTabs = (proj?.tabs ?? []).filter(
+              (t) =>
+                t.kind === 'preview' &&
+                t.relPath &&
+                (t.isExternal
+                  ? t.relPath === relPath
+                  : normalizePreviewRelPath(t.relPath) === normalizedRel)
+            )
+            const matchedInScope =
+              matchingTabs.find(
+                (t) => !t.isExternal && canonicalizeWorktreeScope(t.worktreePath) === selectedWtKey
+              ) ?? (matchingTabs.length === 1 ? matchingTabs[0] : undefined)
+            if (matchedInScope?.isExternal) {
+              isExternal = true
+              worktreePath = null
+            } else if (matchedInScope && matchedInScope.worktreePath !== undefined) {
+              worktreePath = matchedInScope.worktreePath
+            } else {
+              worktreePath = getSelectedWorktree(projectId)
+            }
+          }
+        }
+
+        const effectiveRelPath = isExternal ? relPath : normalizedRel
+        const cacheKey = makePreviewCacheKey(effectiveRelPath, worktreePath, isExternal)
+        const { key: previewSeqKey, seq: previewSeq } = bumpPreviewSeq(
+          projectId,
+          effectiveRelPath,
+          worktreePath,
+          isExternal
         )
-        const worktreePath =
-          opts?.worktreePath !== undefined
-            ? opts.worktreePath?.trim() || null
-            : existingTab && !existingTab.isExternal && existingTab.worktreePath !== undefined
-              ? existingTab.worktreePath
-              : getSelectedWorktree(projectId)
-        const previewKey = `${projectId}\0${relPath}`
-        const previewSeq = bumpPreviewSeq(projectId, relPath)
-        const isExternal = opts?.isExternal === true || Boolean(existingTab?.isExternal)
         const content = isExternal
           ? typeof deps.readExternalFile === 'function'
-            ? await deps.readExternalFile(relPath)
+            ? await deps.readExternalFile(effectiveRelPath)
             : (() => {
                 throw new Error('当前环境不支持读取工作区外本地文件')
               })()
           : worktreePath
-            ? await deps.readProjectFile(projectId, relPath, worktreePath)
-            : await deps.readProjectFile(projectId, relPath)
+            ? await deps.readProjectFile(projectId, effectiveRelPath, worktreePath)
+            : await deps.readProjectFile(projectId, effectiveRelPath)
         if (
-          !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
-          previewSeqByKey.get(previewKey) !== previewSeq
-        )
+          !isProjectCurrent(projectId, gen, projGen) ||
+          previewSeqByKey.get(previewSeqKey) !== previewSeq
+        ) {
           return
+        }
         updateProjectState(projectId, (prev) => {
           const pinned = activePinnedPreviewPaths(prev)
-          pinned.add(relPath)
+          pinned.add(cacheKey)
           const lru = putPreviewCacheWithBudget(
             prev.fileContentByPath,
             prev.previewCacheOrder,
-            relPath,
+            cacheKey,
             content,
             maxPreviewCache,
             pinned
@@ -1755,43 +2203,66 @@ export function createWorkbenchStore(
             previewCacheOrder: lru.order
           }
         })
+        if (!isExternal) {
+          const scopeKey = makeQuickEditScopeKey(projectId, worktreePath, effectiveRelPath)
+          set((state) => {
+            if (!(scopeKey in state.quickEditDrafts)) return state
+            const nextDrafts = notifyQuickEditExternalDiskSnapshot(
+              state.quickEditDrafts,
+              scopeKey,
+              content
+            )
+            return nextDrafts === state.quickEditDrafts ? state : { quickEditDrafts: nextDrafts }
+          })
+        }
       },
 
       async rehydratePreviewTab(projectId, tabId) {
         const gen = storeGeneration
         const projGen = getProjectGen(projectId)
-        const scopeGen = getScopeGen(projectId)
-        const worktreePath = getSelectedWorktree(projectId)
         const state = get().byProject[projectId]
         const tab = state?.tabs.find((t) => t.id === tabId)
         if (!tab || tab.kind !== 'preview' || !tab.relPath) return
-        if (state.fileContentByPath[tab.relPath]) return
 
-        const relPath = tab.relPath
-        const previewKey = `${projectId}\0${relPath}`
-        const previewSeq = bumpPreviewSeq(projectId, relPath)
-        const content = tab.isExternal
+        const isExternal = Boolean(tab.isExternal)
+        const tabWorktreePath = isExternal
+          ? null
+          : tab.worktreePath !== undefined
+            ? tab.worktreePath?.trim() || null
+            : getSelectedWorktree(projectId)
+        const effectiveRelPath = isExternal ? tab.relPath : normalizePreviewRelPath(tab.relPath)
+        const cacheKey = makePreviewCacheKey(effectiveRelPath, tabWorktreePath, isExternal)
+        if (state.fileContentByPath[cacheKey]) return
+
+        const { key: previewSeqKey, seq: previewSeq } = bumpPreviewSeq(
+          projectId,
+          effectiveRelPath,
+          tabWorktreePath,
+          isExternal
+        )
+        const content = isExternal
           ? typeof deps.readExternalFile === 'function'
-            ? await deps.readExternalFile(relPath)
+            ? await deps.readExternalFile(effectiveRelPath)
             : (() => {
                 throw new Error('当前环境不支持读取工作区外本地文件')
               })()
-          : worktreePath
-            ? await deps.readProjectFile(projectId, relPath, worktreePath)
-            : await deps.readProjectFile(projectId, relPath)
+          : tabWorktreePath
+            ? await deps.readProjectFile(projectId, effectiveRelPath, tabWorktreePath)
+            : await deps.readProjectFile(projectId, effectiveRelPath)
         if (
-          !isScopeCurrent(projectId, gen, projGen, scopeGen) ||
-          previewSeqByKey.get(previewKey) !== previewSeq
-        )
+          !isProjectCurrent(projectId, gen, projGen) ||
+          previewSeqByKey.get(previewSeqKey) !== previewSeq
+        ) {
           return
+        }
         updateProjectState(projectId, (prev) => {
           if (!prev.tabs.some((t) => t.id === tabId)) return prev
           const pinned = activePinnedPreviewPaths(prev)
-          pinned.add(relPath)
+          pinned.add(cacheKey)
           const lru = putPreviewCacheWithBudget(
             prev.fileContentByPath,
             prev.previewCacheOrder,
-            relPath,
+            cacheKey,
             content,
             maxPreviewCache,
             pinned
@@ -1802,6 +2273,20 @@ export function createWorkbenchStore(
             previewCacheOrder: lru.order
           }
         })
+        if (!isExternal) {
+          const scopeKey = makeQuickEditScopeKey(projectId, tabWorktreePath, effectiveRelPath)
+          set((stateNow) => {
+            if (!(scopeKey in stateNow.quickEditDrafts)) return stateNow
+            const nextDrafts = notifyQuickEditExternalDiskSnapshot(
+              stateNow.quickEditDrafts,
+              scopeKey,
+              content
+            )
+            return nextDrafts === stateNow.quickEditDrafts
+              ? stateNow
+              : { quickEditDrafts: nextDrafts }
+          })
+        }
       },
 
       async openDiffTab(projectId, relPath, opts, entryHunk) {

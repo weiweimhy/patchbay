@@ -14,7 +14,12 @@ import {
 } from 'lucide-react'
 import { formatShortcutDisplay, type ShortcutSettings } from '@shared/shortcuts'
 import type { useContextMenuStore } from '../../stores/contextMenuStore'
-import type { ProjectWorkbenchState, WorkbenchTab } from '../../stores/workbenchStore'
+import {
+  makePreviewCacheKey,
+  resolvePreviewTabCacheKey,
+  type ProjectWorkbenchState,
+  type WorkbenchTab
+} from '../../stores/workbenchStore'
 import { pushModalEscape } from '../../utils/modalEscapeStack'
 import type { DisambiguatedTabLabel } from '../../utils/workbenchHelpers'
 import type { OpenFileMenuFn } from './types'
@@ -38,12 +43,12 @@ export interface OpenWorkbenchTabContextMenuParams {
   openFilePreview: (
     projectId: string,
     relPath: string,
-    range?: { startLine?: number; endLine?: number }
+    range?: { startLine?: number; endLine?: number; worktreePath?: string | null }
   ) => Promise<void>
   openDiffTab: (
     projectId: string,
     relPath: string,
-    opts: { sessionId?: string | null; source: 'session' | 'vcs' }
+    opts: { sessionId?: string | null; source: 'session' | 'vcs'; worktreePath?: string | null }
   ) => Promise<void>
   onRevealFile: (relPath: string) => void
 }
@@ -134,7 +139,13 @@ export function openWorkbenchTabContextMenu({
 
   const relPath = tab.relPath
   const isExternal = Boolean(tab.isExternal)
-  const cachedAbsPath = projectState?.fileContentByPath?.[relPath]?.absPath
+  const previewCacheKey =
+    tab.kind === 'preview'
+      ? resolvePreviewTabCacheKey(tab)
+      : makePreviewCacheKey(relPath, tab.worktreePath, isExternal)
+  const cachedAbsPath =
+    (previewCacheKey ? projectState?.fileContentByPath?.[previewCacheKey]?.absPath : undefined) ??
+    projectState?.fileContentByPath?.[relPath]?.absPath
   let targetLine = tab.startLine ?? 1
   if (tab.kind === 'diff') {
     const key = resolveTabDiffCacheKey(tab)
@@ -154,6 +165,7 @@ export function openWorkbenchTabContextMenu({
     return
   }
 
+  const worktreeOpt = tab.worktreePath !== undefined ? { worktreePath: tab.worktreePath } : {}
   openFileIdeContextMenu(e, relPath, {
     line: targetLine,
     absPath: cachedAbsPath,
@@ -164,7 +176,7 @@ export function openWorkbenchTabContextMenu({
               id: 'open-preview',
               label: '打开只读预览',
               onSelect: () => {
-                void openFilePreview(projectId, relPath, { startLine: targetLine })
+                void openFilePreview(projectId, relPath, { startLine: targetLine, ...worktreeOpt })
               }
             }
           ]
@@ -175,7 +187,8 @@ export function openWorkbenchTabContextMenu({
               onSelect: () => {
                 void openDiffTab(projectId, relPath, {
                   sessionId: projectScopedSessionId,
-                  source: projectScopedSessionId ? 'session' : 'vcs'
+                  source: projectScopedSessionId ? 'session' : 'vcs',
+                  ...worktreeOpt
                 })
               }
             }
