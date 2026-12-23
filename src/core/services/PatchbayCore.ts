@@ -46,7 +46,8 @@ import type {
   SteerTurnInput, SteerTurnResult, SubagentWorkItem, SwitchSessionEngineInput, SwitchSessionEngineResult,
   TerminalTabInfo, TtlCleanupResult, LocalGlobalUsageQuery, LocalGlobalUsageResult, UpdateGlobalPluginPatch,
   UsageAnalyticsQuery, UsageExportFormat, UsageExportResult, UsageRecord, UsageReportResult,
-  VcsBlameLine, VcsCommit, VcsDiscardResult, VcsFileDiff, VcsFileStatus, VcsKind, WorktreeInfo
+  VcsBlameLine, VcsCommit, VcsDiscardResult, VcsFileDiff, VcsFileStatus, VcsKind, WorktreeInfo,
+  WriteProjectFileInput, WriteProjectFileResult
 } from '@shared/types'
 import { EventRingBuffer } from '../adapters/EventRingBuffer'
 import { AgyAcpAdapter } from '../adapters/agy/AgyAcpAdapter'
@@ -71,6 +72,7 @@ import { DiffService } from '../diff/DiffService'
 import { TurnBaselineTracker } from '../diff/TurnBaselineTracker'
 import { formatSessionMarkdown } from '../export/MarkdownExportService'
 import { FileTreeService } from '../files/FileTreeService'
+import { QuickEditService } from '../files/QuickEditService'
 import { HandoffPackService } from '../handoff/HandoffPackService'
 import { HandoffStore } from '../handoff/HandoffStore'
 import { ExternalIdeService, type ExternalIdeServiceDeps } from '../ide/ExternalIdeService'
@@ -211,6 +213,7 @@ export class PatchbayCore {
   public readonly tunnelProbe: TunnelProbeService
   public readonly tailscaleServe: TailscaleServeService
   public readonly files: FileTreeService
+  public readonly quickEdit: QuickEditService
   public readonly composerCatalog: ComposerCatalogService
   public readonly vcs: VcsService
   public readonly worktrees: GitWorktreeService
@@ -355,6 +358,7 @@ export class PatchbayCore {
     this.tunnelProbe = options?.tunnelProbeService ?? new TunnelProbeService(); this.tailscaleServe = options?.tailscaleServeService ?? new TailscaleServeService()
     this.files = new FileTreeService(this.paths)
     this.fileLock = new WorkspaceFileLock()
+    this.quickEdit = new QuickEditService({ fileLock: this.fileLock })
     this.vcs = new VcsService(this.paths, this.settings, undefined, undefined, this.fileLock)
     this.worktrees = options?.worktreeService ?? new GitWorktreeService()
     this.worktreeRoots = createWorktreeRootResolver(this.worktrees)
@@ -1128,6 +1132,15 @@ export class PatchbayCore {
 
   async readProjectFile(projectId: string, relPath: string, worktreePath?: string | null): Promise<FileContentResult> {
     return this.files.readFile(await this.resolveProjectRootById(projectId, worktreePath), relPath)
+  }
+
+  async writeProjectFile(input: WriteProjectFileInput): Promise<WriteProjectFileResult> {
+    this.assertNotClosing()
+    return this.quickEdit.writeProjectFile(input, {
+      getProject: (id) => this.repo.getProject(id),
+      resolveProjectWorkRoot: (project, worktreePath) =>
+        this.worktreeRoots.resolveProjectWorkRoot(project, worktreePath)
+    })
   }
 
   async searchProjectFiles(projectId: string, query: string, limit = 40, options?: { includeDirectories?: boolean; worktreePath?: string | null }): Promise<FileSearchMatch[]> {

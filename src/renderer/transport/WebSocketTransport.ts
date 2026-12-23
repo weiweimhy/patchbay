@@ -13,7 +13,9 @@ import type { IPatchbayTransport, WorkspaceSnapshot } from '@shared/transport'
 import type {
   ChatMessage,
   FileDiffSummary,
-  SessionRuntimeState
+  SessionRuntimeState,
+  WriteProjectFileInput,
+  WriteProjectFileResult
 } from '@shared/types'
 
 export interface WebSocketMessageLike {
@@ -1438,6 +1440,12 @@ export class WebSocketTransport implements IPatchbayTransport {
       relPath,
       worktreePath
     )
+  writeProjectFile = (_input: WriteProjectFileInput): Promise<WriteProjectFileResult> =>
+    Promise.resolve({
+      ok: false,
+      code: 'PERMISSION_DENIED',
+      message: '远端客户端不支持快速编辑保存，仅本地主窗口允许直接写回文件'
+    })
   searchProjectFiles = (
     projectId: string,
     query: string,

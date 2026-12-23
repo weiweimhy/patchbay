@@ -257,6 +257,13 @@ export class ElectronIpcTransport implements IPatchbayTransport {
       relPath,
       worktreePath
     )
+  writeProjectFile = (
+    input: Parameters<NonNullable<IPatchbayTransport['writeProjectFile']>>[0]
+  ) =>
+    invoke<Awaited<ReturnType<NonNullable<IPatchbayTransport['writeProjectFile']>>>>(
+      'writeProjectFile',
+      input
+    )
   searchProjectFiles = (
     projectId: string,
     query: string,

@@ -459,7 +459,7 @@ export function isQuickEditSensitiveRelPath(relPath: string): boolean {
  * Checks whether any ancestor directory in an absolute path is a known credential directory
  * (e.g. `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`, `.azure`, `.git`, `.svn`).
  */
-function hasSensitiveAbsoluteDirSegment(absPath: string): boolean {
+export function hasSensitiveAbsoluteDirSegment(absPath: string): boolean {
   const normalized = stripLocalNamespace(absPath).replace(/\\/g, '/')
   const rawSegments = normalized.split('/').filter(Boolean)
   for (let i = 0; i < rawSegments.length - 1; i++) {

@@ -17,7 +17,10 @@ export class WorkspaceFileLock {
     if (cached) return cached
     let realRoot = resolved
     try {
-      realRoot = fs.realpathSync(resolved)
+      realRoot =
+        typeof fs.realpathSync.native === 'function'
+          ? fs.realpathSync.native(resolved)
+          : fs.realpathSync(resolved)
     } catch {
       // Fallback to resolved path when target root is temporarily unavailable
     }
@@ -28,6 +31,12 @@ export class WorkspaceFileLock {
     }
     this.realRootCache.set(resolved, normalized)
     return normalized
+  }
+
+  private buildCanonicalFileKey(rootKey: string, relPath: string): string {
+    const normalizedRel = normalizeRelPath(relPath)
+    const combined = normalizedRel ? path.resolve(rootKey, normalizedRel) : path.resolve(rootKey)
+    return process.platform === 'win32' ? combined.toLowerCase() : combined
   }
 
   private async normalizeRootKeyAsync(projectRoot: string): Promise<string> {
@@ -50,7 +59,7 @@ export class WorkspaceFileLock {
   }
 
   fileKey(projectRoot: string, relPath: string): string {
-    return `${this.normalizeRootKey(projectRoot)}::${normalizeRelPath(relPath)}`
+    return this.buildCanonicalFileKey(this.normalizeRootKey(projectRoot), relPath)
   }
 
   /**
@@ -65,7 +74,10 @@ export class WorkspaceFileLock {
     const targetKey = process.platform === 'win32' ? resolved.toLowerCase() : resolved
     let realTargetKey: string | null = null
     try {
-      const real = fs.realpathSync(resolved)
+      const real =
+        typeof fs.realpathSync.native === 'function'
+          ? fs.realpathSync.native(resolved)
+          : fs.realpathSync(resolved)
       realTargetKey = process.platform === 'win32' ? real.toLowerCase() : real
     } catch {
       // Directory may already be deleted; match against resolved path and cached values
@@ -85,7 +97,7 @@ export class WorkspaceFileLock {
 
   async fileKeyAsync(projectRoot: string, relPath: string): Promise<string> {
     const rootKey = await this.normalizeRootKeyAsync(projectRoot)
-    return `${rootKey}::${normalizeRelPath(relPath)}`
+    return this.buildCanonicalFileKey(rootKey, relPath)
   }
 
   async withFileLock<T>(projectRoot: string, relPath: string, task: () => Promise<T>): Promise<T> {
@@ -99,7 +111,7 @@ export class WorkspaceFileLock {
     task: () => Promise<T>
   ): Promise<T> {
     const rootKey = await this.normalizeRootKeyAsync(projectRoot)
-    const uniqueKeys = [...new Set(relPaths.map((rel) => `${rootKey}::${normalizeRelPath(rel)}`))]
+    const uniqueKeys = [...new Set(relPaths.map((rel) => this.buildCanonicalFileKey(rootKey, rel)))]
     uniqueKeys.sort()
     const runAt = (index: number): Promise<T> => {
       if (index >= uniqueKeys.length) return task()

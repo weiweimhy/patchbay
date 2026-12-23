@@ -116,7 +116,9 @@ import type {
   VcsFileDiff,
   VcsFileStatus,
   VcsKind,
-  WorktreeInfo
+  WorktreeInfo,
+  WriteProjectFileInput,
+  WriteProjectFileResult
 } from './types'
 
 export interface WorkspaceSnapshot {
@@ -309,6 +311,8 @@ export interface IPatchbayTransport {
     relPath: string,
     worktreePath?: string | null
   ): Promise<FileContentResult>
+  /** Host-only local primary window Quick Edit safe in-place write (L3 denied remotely). */
+  writeProjectFile?(input: WriteProjectFileInput): Promise<WriteProjectFileResult>
   searchProjectFiles(
     projectId: string,
     query: string,

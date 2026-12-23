@@ -44,7 +44,7 @@ const hostWrites = new Set([
 ])
 const hostOnly = new Set([
   'pickDirectory', 'pickExecutable', 'pickPluginHtmlFile', 'pickCliHistoryFile', 'openExternalUrl',
-  'readExternalFile', 'openLocalPath',
+  'readExternalFile', 'openLocalPath', 'writeProjectFile',
   'runDoctorDiagnostics', 'exportDiagnosticsZip', 'getSearchIndexStatus', 'rebuildSearchIndex',
   'checkAppUpdates', 'checkCliUpdates',
   'getGatewayStatus', 'startGateway', 'stopGateway', 'createPairingCode', 'listPairedDevices',

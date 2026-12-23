@@ -37,7 +37,8 @@ import type {
   OpenDetachedWindowResult,
   RestoreBackupSource,
   UsageAnalyticsQuery,
-  UsageExportFormat
+  UsageExportFormat,
+  WriteProjectFileResult
 } from '@shared/types'
 
 const ALLOWED_CORE_METHOD_LIST = [
@@ -100,6 +101,7 @@ const ALLOWED_CORE_METHOD_LIST = [
   'replaySessionEvents',
   'listDirectory',
   'readProjectFile',
+  'writeProjectFile',
   'searchProjectFiles',
   'resolveWorkspaceLink',
   'readExternalFile',
@@ -1004,6 +1006,23 @@ export function registerIpcBridge(
             return { ok: false, error: `打开本地文件失败：${errMsg.trim()}` }
           }
           return { ok: true, data: { opened: true, mode: 'open', absPath: decision.absPath } }
+        }
+
+        if (method === 'writeProjectFile') {
+          const primary =
+            typeof windowSource === 'function' ? windowSource() : windowSource.getPrimaryWindow()
+          if (!primary || win !== primary) {
+            const denied: WriteProjectFileResult = {
+              ok: false,
+              code: 'PERMISSION_DENIED',
+              message: '独立副窗暂不支持快速编辑保存，请在本地主窗口执行保存'
+            }
+            return { ok: true, data: denied }
+          }
+          const data = await core.writeProjectFile(
+            args[0] as Parameters<PatchbayCore['writeProjectFile']>[0]
+          )
+          return { ok: true, data }
         }
 
         if (!isAllowedCoreMethod(method)) {
