@@ -3,8 +3,8 @@
   "generatorVersion": "1.2.0",
   "packageName": "patchbay",
   "version": "0.2.3",
-  "gitCommit": "5827e906f35f9d14d4d7ada80b5139696c7ffdcf",
-  "dirty": true,
+  "gitCommit": "a12c73e72dd90412301cdfdfd6f54742558ccb71",
+  "dirty": false,
   "contractHash": {
     "algorithm": "sha256",
     "sha256": "3cc4fd46ac10cb4695496868b87e432749c52d776abdf14fdfe8bc49d85a40c2"
