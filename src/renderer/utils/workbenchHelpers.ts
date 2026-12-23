@@ -1107,13 +1107,18 @@ export interface DiffUndoShortcutInput {
   targetInTerminal: boolean
   targetInDiffOrWorkbench: boolean
   targetIsFallbackBody: boolean
+  /** True when the keyboard event target resides inside an active Quick Edit pane or toolbar. */
+  targetInQuickEdit?: boolean
+  /** True when an active Quick Edit preview pane is currently mounted in the DOM. */
+  hasActiveQuickEdit?: boolean
 }
 
 /**
  * Decides whether a Ctrl/Cmd+Z keydown event should invoke Session Diff Undo.
  * Allows Undo when focus is inside the visible Diff/RightWorkbench area or fell back
  * to document.body after a review button unmounted/disabled or a confirm dialog closed,
- * while never intercepting inputs, textareas, contentEditable editors, terminals, or modals.
+ * while never intercepting inputs, textareas, contentEditable editors, Quick Edit panes/toolbars,
+ * terminals, or modals.
  */
 export function shouldTriggerDiffUndoShortcut(input: DiffUndoShortcutInput): boolean {
   if (input.isComposing || input.keyCode === 229) return false
@@ -1130,7 +1135,14 @@ export function shouldTriggerDiffUndoShortcut(input: DiffUndoShortcutInput): boo
   ) {
     return false
   }
-  if (input.targetEditable || input.targetInTerminal) return false
+  if (
+    input.targetEditable ||
+    input.targetInTerminal ||
+    input.targetInQuickEdit ||
+    input.hasActiveQuickEdit
+  ) {
+    return false
+  }
   return input.targetInDiffOrWorkbench || input.targetIsFallbackBody
 }
 

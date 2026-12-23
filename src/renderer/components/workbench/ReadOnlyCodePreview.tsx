@@ -16,8 +16,9 @@ import {
   Table2,
   WrapText
 } from 'lucide-react'
-import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
+import { Annotation, Compartment, EditorState, StateEffect, StateField, type Extension } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView, lineNumbers } from '@codemirror/view'
+import { minimalSetup } from 'codemirror'
 import type { FileContentResult } from '@shared/types'
 import { handleMarkdownLink } from '../../hooks/markdownLink'
 import { pushToast } from '../../stores/toastStore'
@@ -52,8 +53,39 @@ import {
 } from '../../utils/workbenchHelpers'
 import { CodeMirrorFindBar, type CodeMirrorFindMode } from '../CodeMirrorFindBar'
 import { ImagePreviewCanvas } from './ImageFilePreview'
+import { QuickEditHeaderControls, QuickEditStatusBanners } from './QuickEditToolbar'
 import type { OpenFileMenuFn } from './types'
+import {
+  resolveQuickEditShortcutAction,
+  resolveQuickEditViewFlags,
+  useQuickEditController
+} from './useQuickEditController'
 import { OPEN_IN_EXPLORER_LABEL } from './workbenchFileMenu'
+
+export const quickEditSyncAnnotation = Annotation.define<boolean>()
+
+/**
+ * Builds the CM6 read-only or minimal Quick Edit extension set for `Compartment` reconfiguration.
+ * Uses `codemirror`'s `minimalSetup` (history + default/history keymap + drawSelection) with zero LSP/autocomplete.
+ */
+export function buildQuickEditModeExtensions(
+  editing: boolean,
+  onDocChanged?: (nextText: string) => void
+): Extension {
+  if (!editing) {
+    return [EditorState.readOnly.of(true), EditorView.editable.of(false)]
+  }
+  return [
+    minimalSetup,
+    EditorState.readOnly.of(false),
+    EditorView.editable.of(true),
+    EditorView.updateListener.of((update) => {
+      if (!update.docChanged) return
+      if (update.transactions.some((tr) => tr.annotation(quickEditSyncAnnotation))) return
+      onDocChanged?.(update.state.doc.toString())
+    })
+  ]
+}
 
 export interface PreviewHighlightConfig {
   startLine?: number
@@ -114,6 +146,9 @@ export interface ReadOnlyCodePreviewProps {
   onRevealInTree: () => void
   canOpenExternalIde: boolean
   externalIdeReason: string | null
+  isDetachedWindow?: boolean
+  isRemote?: boolean
+  onAfterSave?: (file: FileContentResult, changed: boolean) => void
   onOpenDiff: () => void
   onOpenBlame: () => void
 }
@@ -142,19 +177,37 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   onRevealInTree,
   canOpenExternalIde,
   externalIdeReason,
+  isDetachedWindow = false,
+  isRemote = false,
+  onAfterSave,
   onOpenDiff,
   onOpenBlame
 }) => {
+  const quickEdit = useQuickEditController({
+    projectId,
+    worktreePath: worktreePath ?? null,
+    file,
+    tab,
+    isDetachedWindow,
+    isRemote,
+    onAfterSave
+  })
+
   const rootRef = useRef<HTMLDivElement | null>(null)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const mdBodyRef = useRef<HTMLDivElement | null>(null)
   const editorViewRef = useRef<EditorView | null>(null)
+  const editModeCompartmentRef = useRef<Compartment>(new Compartment())
   const languageCompartmentRef = useRef<Compartment>(new Compartment())
   const wrapCompartmentRef = useRef<Compartment>(new Compartment())
   const mountedRelPathRef = useRef<string>(file.relPath)
+  const mountedEditingRef = useRef<boolean>(quickEdit.isEditing)
+  const onDraftTextChangeRef = useRef(quickEdit.handleDraftTextChange)
+  onDraftTextChangeRef.current = quickEdit.handleDraftTextChange
   const initialContentRef = useRef({
     relPath: file.relPath,
-    content: file.content,
+    content: quickEdit.activeText,
+    isEditing: quickEdit.isEditing,
     lineWrap,
     hasPendingJump:
       tab.startLine !== undefined &&
@@ -164,7 +217,8 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   })
   initialContentRef.current = {
     relPath: file.relPath,
-    content: file.content,
+    content: quickEdit.activeText,
+    isEditing: quickEdit.isEditing,
     lineWrap,
     hasPendingJump:
       tab.startLine !== undefined &&
@@ -213,11 +267,14 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
 
   useEffect(() => {
     setCsvPage(1)
-    setExpandedMdCodeBlocks({})
     if (isMarkdownFile) {
       setMarkdownViewMode(loadMarkdownPreviewViewMode(getPreviewBrowserStorage()))
     }
-  }, [file.relPath, file.content, isMarkdownFile])
+  }, [file.relPath, isMarkdownFile])
+
+  useEffect(() => {
+    setExpandedMdCodeBlocks({})
+  }, [file.relPath, file.content])
 
   useEffect(() => {
     if (!isSvgPreviewFile) return
@@ -225,15 +282,34 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     setSvgViewMode(startLine !== undefined && startLine > 0 ? 'source' : 'preview')
   }, [file.relPath, isSvgPreviewFile])
 
-  const isShowingCsvTable = isCsvFile && csvViewMode === 'table'
-  const isShowingMarkdownPreview = isMarkdownFile && markdownViewMode === 'rendered'
-  const isShowingSvgPreview = isSvgPreviewFile && Boolean(file.imagePreview) && svgViewMode === 'preview'
-  const isSourceView = !isShowingCsvTable && !isShowingMarkdownPreview && !isShowingSvgPreview
+  const {
+    isShowingCsvTable,
+    isShowingMarkdownPreview,
+    isShowingSvgPreview,
+    isSourceView,
+    viewSwitchLocked,
+    effectiveCsvViewMode,
+    effectiveMarkdownViewMode,
+    effectiveSvgViewMode
+  } = resolveQuickEditViewFlags({
+    isEditing: quickEdit.isEditing,
+    isCsvFile,
+    csvViewMode,
+    isMarkdownFile,
+    markdownViewMode,
+    isSvgPreviewFile,
+    hasSvgImagePreview: Boolean(file.imagePreview),
+    svgViewMode
+  })
 
-  const handleSelectMarkdownViewMode = useCallback((nextMode: MarkdownPreviewViewMode) => {
-    setMarkdownViewMode(nextMode)
-    saveMarkdownPreviewViewMode(getPreviewBrowserStorage(), nextMode)
-  }, [])
+  const handleSelectMarkdownViewMode = useCallback(
+    (nextMode: MarkdownPreviewViewMode) => {
+      if (viewSwitchLocked) return
+      setMarkdownViewMode(nextMode)
+      saveMarkdownPreviewViewMode(getPreviewBrowserStorage(), nextMode)
+    },
+    [viewSwitchLocked]
+  )
 
   const csvData = useMemo(
     () =>
@@ -344,7 +420,7 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
       tab.startLine > 0 &&
       tab.jumpNonce !== undefined &&
       tab.jumpNonce !== jumpConsumedNonceRef.current
-    if (!isFreshJump) return
+    if (!isFreshJump || quickEdit.isEditing) return
     if (isMarkdownFile && markdownViewMode === 'rendered') {
       setMarkdownViewMode('source')
     } else if (isCsvFile && csvViewMode === 'table') {
@@ -355,6 +431,7 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   }, [
     tab.startLine,
     tab.jumpNonce,
+    quickEdit.isEditing,
     isMarkdownFile,
     isCsvFile,
     isSvgPreviewFile,
@@ -418,7 +495,7 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     [projectId, worktreePath, file.relPath, onOpenLinkedFile, onOpenExternalLinkedFile]
   )
 
-  const normalizedText = useMemo(() => normalizeDocNewlines(file.content), [file.content])
+  const normalizedText = quickEdit.activeText
   const totalDocLines = useMemo(() => {
     if (!normalizedText) return 1
     let count = 1
@@ -436,31 +513,37 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     })
   }, [findOpen, findQuery, findMode, findCaseSensitive, normalizedText, totalDocLines])
 
-  // Mount read-only syntax-highlighted CM6 EditorView once per preview tab
+  // Mount syntax-highlighted CM6 EditorView once per preview tab (switches read-only <-> Quick Edit via Compartment)
   useEffect(() => {
     const container = hostRef.current
     if (!container) return
 
     const initial = initialContentRef.current
+    const editModeCompartment = new Compartment()
     const langCompartment = new Compartment()
     const wrapCompartment = new Compartment()
     const themeCompartment = new Compartment()
+    editModeCompartmentRef.current = editModeCompartment
     languageCompartmentRef.current = langCompartment
     wrapCompartmentRef.current = wrapCompartment
     mountedRelPathRef.current = initial.relPath
+    mountedEditingRef.current = initial.isEditing
 
     const state = EditorState.create({
       doc: normalizeDocNewlines(initial.content),
       extensions: [
         lineNumbers(),
+        editModeCompartment.of(
+          buildQuickEditModeExtensions(initial.isEditing, (nextText) =>
+            onDraftTextChangeRef.current(nextText)
+          )
+        ),
         themeCompartment.of(editorColorThemeFor(getCurrentDomTheme())),
         obsidianEditorTheme,
         langCompartment.of(languageExtensionFor(initial.relPath)),
         wrapCompartment.of(initial.lineWrap ? EditorView.lineWrapping : []),
         previewHighlightField,
-        readOnlySearchHighlightField,
-        EditorState.readOnly.of(true),
-        EditorView.editable.of(false)
+        readOnlySearchHighlightField
       ]
     })
 
@@ -543,13 +626,47 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     })
   }, [lineWrap])
 
+  // Dynamically reconfigure read-only <-> Quick Edit via Compartment without remounting EditorView
+  useEffect(() => {
+    const editorView = editorViewRef.current
+    if (!editorView) return
+    if (mountedEditingRef.current === quickEdit.isEditing) return
+    mountedEditingRef.current = quickEdit.isEditing
+
+    const scrollDom = editorView.scrollDOM
+    const savedTop = scrollDom.scrollTop
+    const savedLeft = scrollDom.scrollLeft
+    const savedSelection = editorView.state.selection
+
+    editorView.dispatch({
+      effects: editModeCompartmentRef.current.reconfigure(
+        buildQuickEditModeExtensions(quickEdit.isEditing, (nextText) =>
+          onDraftTextChangeRef.current(nextText)
+        )
+      ),
+      selection: savedSelection
+    })
+
+    const rafId = window.requestAnimationFrame(() => {
+      if (editorViewRef.current !== editorView) return
+      const maxTop = Math.max(0, scrollDom.scrollHeight - scrollDom.clientHeight)
+      const maxLeft = Math.max(0, scrollDom.scrollWidth - scrollDom.clientWidth)
+      scrollDom.scrollTop = Math.min(savedTop, maxTop)
+      scrollDom.scrollLeft = Math.min(savedLeft, maxLeft)
+      if (quickEdit.isEditing) {
+        editorView.focus()
+      }
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [quickEdit.isEditing])
+
   // Incremental content/language update without destroying EditorView
   useEffect(() => {
     const editorView = editorViewRef.current
     if (!editorView) return
 
     const prevText = editorView.state.doc.toString()
-    const nextText = normalizeDocNewlines(file.content)
+    const nextText = quickEdit.activeText
     const change = computeMinimalTextChange(prevText, nextText)
     const pathChanged = mountedRelPathRef.current !== file.relPath
     if (!change && !pathChanged) return
@@ -561,9 +678,10 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     }
     editorView.dispatch({
       changes: change ?? undefined,
-      effects: effects.length > 0 ? effects : undefined
+      effects: effects.length > 0 ? effects : undefined,
+      annotations: quickEditSyncAnnotation.of(true)
     })
-  }, [file.relPath, file.content])
+  }, [file.relPath, quickEdit.activeText])
 
   const isSourceViewRef = useRef(isSourceView)
   isSourceViewRef.current = isSourceView
@@ -670,28 +788,55 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     }, 1200)
   }, [])
 
-  // Keyboard shortcuts inside preview pane: Ctrl+F (find) & Ctrl+G (goto line)
+  const handleSaveRef = useRef(quickEdit.handleSave)
+  handleSaveRef.current = quickEdit.handleSave
+  const handleRequestExitEditRef = useRef(quickEdit.handleRequestExitEdit)
+  handleRequestExitEditRef.current = quickEdit.handleRequestExitEdit
+
+  // Keyboard shortcuts inside preview pane: Ctrl+S (save in edit), Ctrl+F (find), Ctrl+G (goto line), Esc (layered exit)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return
-      const lower = e.key.toLowerCase()
-      if (lower !== 'f' && lower !== 'g') return
-      if (hasBlockingModalOpen({ ownEscapeLayerCount: findOpen ? 1 : 0 })) {
-        return
-      }
       const targetEl = (e.target instanceof HTMLElement ? e.target : document.activeElement) as
         | HTMLElement
         | null
-      if (!targetEl || !rootRef.current?.contains(targetEl)) return
-      if (!isSourceView) return
+      const inPreviewRoot = Boolean(targetEl && rootRef.current?.contains(targetEl))
+      const action = resolveQuickEditShortcutAction({
+        key: e.key,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+        repeat: e.repeat,
+        isComposing: e.isComposing,
+        keyCode: e.keyCode,
+        defaultPrevented: e.defaultPrevented,
+        hasBlockingModalForCommand: hasBlockingModalOpen({
+          ownEscapeLayerCount: findOpen ? 1 : 0
+        }),
+        hasBlockingModalForEscape: hasBlockingModalOpen({ ownEscapeLayerCount: 0 }),
+        inPreviewRoot,
+        isSourceView,
+        isEditing: quickEdit.isEditing,
+        findOpen
+      })
+      if (!action) return
       e.preventDefault()
       e.stopPropagation()
-      openFindBar(lower === 'g' ? 'goto' : 'find')
+      if (action === 'save') {
+        if (!e.repeat) {
+          void handleSaveRef.current()
+        }
+      } else if (action === 'find') {
+        openFindBar('find')
+      } else if (action === 'goto') {
+        openFindBar('goto')
+      } else if (action === 'exit-edit') {
+        void handleRequestExitEditRef.current()
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [findOpen, openFindBar, isSourceView])
+  }, [findOpen, openFindBar, isSourceView, quickEdit.isEditing])
 
   const isExternalFile = Boolean(tab.isExternal || file.isExternal)
   const displayPath = isExternalFile ? file.absPath || file.relPath : file.relPath
@@ -732,8 +877,16 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   const resolveIdeTargetLine = (): number =>
     tab.startLine ?? getFirstVisibleLineNumber(editorViewRef.current)
 
+  const displayLineCount = quickEdit.isEditing ? totalDocLines : file.lineCount
+
   return (
-    <div ref={rootRef} className="preview-pane-root" data-diff-view="1" tabIndex={-1}>
+    <div
+      ref={rootRef}
+      className={`preview-pane-root${quickEdit.isEditing ? ' is-quick-editing' : ''}`}
+      data-diff-view="1"
+      data-quick-edit-active={quickEdit.isEditing ? '1' : undefined}
+      tabIndex={-1}
+    >
       <div
         className="workbench-subbar"
         onContextMenu={(e) => {
@@ -752,20 +905,47 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
           )}
           {displayPath}{' '}
           <span style={{ color: 'var(--text-2)' }}>
-            ({file.lineCount} 行 · {file.lineEnding}
+            ({displayLineCount} 行 · {file.lineEnding}
             {file.encoding && file.encoding !== 'utf-8' ? ` · ${file.encoding.toUpperCase()}` : ''})
           </span>
         </span>
         <div className="workbench-subbar-actions">
+          <QuickEditHeaderControls
+            capability={quickEdit.capability}
+            draft={quickEdit.draft}
+            isEditing={quickEdit.isEditing}
+            isDirty={quickEdit.isDirty}
+            isSaving={quickEdit.isSaving}
+            hasConflict={quickEdit.hasConflict}
+            isOrphanedWorktree={quickEdit.isOrphanedWorktree}
+            canSave={quickEdit.canSave}
+            saveDisabledReason={quickEdit.saveDisabledReason}
+            onEnterEdit={() => {
+              quickEdit.handleEnterEdit()
+            }}
+            onSave={() => {
+              void quickEdit.handleSave()
+            }}
+            onRequestExitEdit={() => {
+              void quickEdit.handleRequestExitEdit()
+            }}
+          />
           {isCsvFile && (
             <div className="preview-view-switch" role="tablist" aria-label="CSV 视图模式">
               <button
                 type="button"
                 role="tab"
-                aria-selected={csvViewMode === 'table'}
-                className={`preview-view-switch-btn${csvViewMode === 'table' ? ' is-active' : ''}`}
-                title="只读 CSV 表格视图（按 500 行分页截断保护）"
-                onClick={() => setCsvViewMode('table')}
+                disabled={viewSwitchLocked}
+                aria-selected={effectiveCsvViewMode === 'table'}
+                className={`preview-view-switch-btn${effectiveCsvViewMode === 'table' ? ' is-active' : ''}`}
+                title={
+                  viewSwitchLocked
+                    ? '编辑模式中已锁定源码视图，退出编辑后恢复原视图'
+                    : '只读 CSV 表格视图（按 500 行分页截断保护）'
+                }
+                onClick={() => {
+                  if (!viewSwitchLocked) setCsvViewMode('table')
+                }}
               >
                 <Table2 size={12} />
                 <span>表格</span>
@@ -773,10 +953,17 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
               <button
                 type="button"
                 role="tab"
-                aria-selected={csvViewMode === 'source'}
-                className={`preview-view-switch-btn${csvViewMode === 'source' ? ' is-active' : ''}`}
-                title="查看原始 CSV 文本"
-                onClick={() => setCsvViewMode('source')}
+                disabled={viewSwitchLocked}
+                aria-selected={effectiveCsvViewMode === 'source'}
+                className={`preview-view-switch-btn${effectiveCsvViewMode === 'source' ? ' is-active' : ''}`}
+                title={
+                  viewSwitchLocked
+                    ? '编辑模式中已锁定源码视图，退出编辑后恢复原视图'
+                    : '查看原始 CSV 文本'
+                }
+                onClick={() => {
+                  if (!viewSwitchLocked) setCsvViewMode('source')
+                }}
               >
                 <Code2 size={12} />
                 <span>源码</span>
@@ -788,11 +975,16 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
               <button
                 type="button"
                 role="tab"
-                aria-selected={markdownViewMode === 'rendered'}
+                disabled={viewSwitchLocked}
+                aria-selected={effectiveMarkdownViewMode === 'rendered'}
                 className={`preview-view-switch-btn${
-                  markdownViewMode === 'rendered' ? ' is-active' : ''
+                  effectiveMarkdownViewMode === 'rendered' ? ' is-active' : ''
                 }`}
-                title="渲染预览（自动记住偏好）"
+                title={
+                  viewSwitchLocked
+                    ? '编辑模式中已锁定源码视图，退出编辑后恢复原视图'
+                    : '渲染预览（自动记住偏好）'
+                }
                 onClick={() => handleSelectMarkdownViewMode('rendered')}
               >
                 <Eye size={12} />
@@ -801,11 +993,16 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
               <button
                 type="button"
                 role="tab"
-                aria-selected={markdownViewMode === 'source'}
+                disabled={viewSwitchLocked}
+                aria-selected={effectiveMarkdownViewMode === 'source'}
                 className={`preview-view-switch-btn${
-                  markdownViewMode === 'source' ? ' is-active' : ''
+                  effectiveMarkdownViewMode === 'source' ? ' is-active' : ''
                 }`}
-                title="源码视图（自动记住偏好）"
+                title={
+                  viewSwitchLocked
+                    ? '编辑模式中已锁定源码视图，退出编辑后恢复原视图'
+                    : '源码视图（自动记住偏好）'
+                }
                 onClick={() => handleSelectMarkdownViewMode('source')}
               >
                 <Code2 size={12} />
@@ -818,10 +1015,17 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
               <button
                 type="button"
                 role="tab"
-                aria-selected={svgViewMode === 'preview'}
-                className={`preview-view-switch-btn${svgViewMode === 'preview' ? ' is-active' : ''}`}
-                title="安全 <img> 图片预览"
-                onClick={() => setSvgViewMode('preview')}
+                disabled={viewSwitchLocked}
+                aria-selected={effectiveSvgViewMode === 'preview'}
+                className={`preview-view-switch-btn${effectiveSvgViewMode === 'preview' ? ' is-active' : ''}`}
+                title={
+                  viewSwitchLocked
+                    ? '编辑模式中已锁定源码视图，退出编辑后恢复原视图'
+                    : '安全 <img> 图片预览'
+                }
+                onClick={() => {
+                  if (!viewSwitchLocked) setSvgViewMode('preview')
+                }}
               >
                 <Eye size={12} />
                 <span>预览</span>
@@ -829,10 +1033,17 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
               <button
                 type="button"
                 role="tab"
-                aria-selected={svgViewMode === 'source'}
-                className={`preview-view-switch-btn${svgViewMode === 'source' ? ' is-active' : ''}`}
-                title="查看 SVG 源码"
-                onClick={() => setSvgViewMode('source')}
+                disabled={viewSwitchLocked}
+                aria-selected={effectiveSvgViewMode === 'source'}
+                className={`preview-view-switch-btn${effectiveSvgViewMode === 'source' ? ' is-active' : ''}`}
+                title={
+                  viewSwitchLocked
+                    ? '编辑模式中已锁定源码视图，退出编辑后恢复原视图'
+                    : '查看 SVG 源码'
+                }
+                onClick={() => {
+                  if (!viewSwitchLocked) setSvgViewMode('source')
+                }}
               >
                 <Code2 size={12} />
                 <span>源码</span>
@@ -962,6 +1173,24 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
           onClose={closeFindBar}
         />
       )}
+
+      <QuickEditStatusBanners
+        draft={quickEdit.draft}
+        isEditing={quickEdit.isEditing}
+        isSaving={quickEdit.isSaving}
+        onCopyDraft={() => {
+          void quickEdit.handleCopyDraft()
+        }}
+        onReloadFromDisk={() => {
+          void quickEdit.handleReloadFromDisk()
+        }}
+        onRetrySave={() => {
+          void quickEdit.handleSave()
+        }}
+        onRequestExitEdit={() => {
+          void quickEdit.handleRequestExitEdit()
+        }}
+      />
 
       {file.truncated && (
         <div className="preview-truncated-banner">

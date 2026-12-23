@@ -169,6 +169,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
     selectedProjectState,
     selectedWorktreePath,
     scopedSessionDiffs,
+    quickEditDrafts,
     editorLineWrap,
     diffCollapseUnchanged
   } = useWorkbenchStore(
@@ -180,6 +181,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       scopedSessionDiffs: projectScopedSessionId
         ? s.sessionDiffsBySession[projectScopedSessionId]
         : undefined,
+      quickEditDrafts: s.quickEditDrafts,
       editorLineWrap: s.editorLineWrap,
       diffCollapseUnchanged: s.diffCollapseUnchanged
     }))
@@ -1013,6 +1015,8 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             onRevealInTree={() => handleRevealFile(file.relPath)}
             canOpenExternalIde={caps.canOpenExternalIde}
             externalIdeReason={caps.externalIdeReason}
+            isDetachedWindow={isDetachedWindow}
+            isRemote={caps.isRemote}
             onOpenDiff={() =>
               void safeOpenDiffTab(selectedProject.id, file.relPath, {
                 sessionId: alignedSessionId,
@@ -1254,6 +1258,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               isDiffSectionActive={isDiffSectionActive}
               disambigLabels={disambigLabels}
               projectState={projectState}
+              quickEditDrafts={quickEditDrafts}
               shortcuts={shortcuts}
               resolveTabDiffCacheKey={resolveTabDiffCacheKey}
               onActivateTab={setActiveTab}

@@ -15,6 +15,10 @@ import {
 import { formatShortcutDisplay, type ShortcutSettings } from '@shared/shortcuts'
 import type { useContextMenuStore } from '../../stores/contextMenuStore'
 import {
+  getQuickEditDraftForTab,
+  type QuickEditDraftMap
+} from '../../stores/quickEditDrafts'
+import {
   makePreviewCacheKey,
   resolvePreviewTabCacheKey,
   type ProjectWorkbenchState,
@@ -428,6 +432,7 @@ export interface WorkbenchDocTabBarProps {
   isDiffSectionActive: boolean
   disambigLabels: Record<string, DisambiguatedTabLabel>
   projectState: ProjectWorkbenchState | undefined
+  quickEditDrafts?: Readonly<QuickEditDraftMap>
   shortcuts: ShortcutSettings
   resolveTabDiffCacheKey: (tab: WorkbenchTab) => string | null
   onActivateTab: (projectId: string, tabId: string) => void
@@ -443,6 +448,7 @@ export const WorkbenchDocTabBar: React.FC<WorkbenchDocTabBarProps> = ({
   isDiffSectionActive,
   disambigLabels,
   projectState,
+  quickEditDrafts,
   shortcuts,
   resolveTabDiffCacheKey,
   onActivateTab,
@@ -538,6 +544,26 @@ export const WorkbenchDocTabBar: React.FC<WorkbenchDocTabBarProps> = ({
         diffBadge = (
           <span className="tab-diff-badge" title={`${hunks} 处改动块`}>
             {hunks > 99 ? '99+' : hunks}
+          </span>
+        )
+      }
+    } else if (tab.kind === 'preview' && quickEditDrafts) {
+      const draft = getQuickEditDraftForTab(quickEditDrafts, projectId, tab)
+      if (draft?.dirty) {
+        const isDanger = draft.status === 'conflict' || draft.orphanedWorktree
+        diffBadge = (
+          <span
+            className={`tab-dirty-dot${isDanger ? ' is-danger' : ''}`}
+            title={
+              draft.orphanedWorktree
+                ? '所属 Worktree 已删除，存在未保存草稿'
+                : draft.status === 'conflict'
+                  ? '存在未保存修改且磁盘已冲突'
+                  : '存在未保存修改'
+            }
+            aria-label="未保存"
+          >
+            ●
           </span>
         )
       }
@@ -659,6 +685,10 @@ export const WorkbenchDocTabBar: React.FC<WorkbenchDocTabBarProps> = ({
               {closableTabs.map((tab) => {
                 const isActive = tab.id === activeTabId
                 const disambig = disambigLabels[tab.id]?.disambiguator
+                const previewDraft =
+                  tab.kind === 'preview' && quickEditDrafts
+                    ? getQuickEditDraftForTab(quickEditDrafts, projectId, tab)
+                    : undefined
                 return (
                   <div
                     key={`all-tab:${tab.id}`}
@@ -688,6 +718,19 @@ export const WorkbenchDocTabBar: React.FC<WorkbenchDocTabBarProps> = ({
                       )}
                       <span className="ellipsis">{tab.title}</span>
                       {disambig && <span className="tab-btn-disambig">{disambig}</span>}
+                      {previewDraft?.dirty && (
+                        <span
+                          className={`tab-dirty-dot${
+                            previewDraft.status === 'conflict' || previewDraft.orphanedWorktree
+                              ? ' is-danger'
+                              : ''
+                          }`}
+                          title="存在未保存修改"
+                          aria-label="未保存"
+                        >
+                          ●
+                        </span>
+                      )}
                     </button>
                     <button
                       type="button"

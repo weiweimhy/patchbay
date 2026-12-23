@@ -1171,7 +1171,11 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
           targetInTerminal: Boolean(targetEl?.closest('.xterm, .terminal-panel')),
           targetInDiffOrWorkbench:
             inDiffRoot || Boolean(targetEl?.closest('.pane-slot-right, .right-workbench')),
-          targetIsFallbackBody
+          targetIsFallbackBody,
+          targetInQuickEdit: Boolean(targetEl?.closest('[data-quick-edit-active="1"]')),
+          hasActiveQuickEdit:
+            typeof document !== 'undefined' &&
+            Boolean(document.querySelector('[data-quick-edit-active="1"]'))
         })
       ) {
         e.preventDefault()

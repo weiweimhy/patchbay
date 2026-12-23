@@ -238,6 +238,118 @@
   min-height: 0;
 }
 
+.preview-pane-root.is-quick-editing .workbench-subbar {
+  border-bottom-color: var(--tone-info-border);
+  background: var(--surface-diff-toolbar, var(--bg-1));
+}
+
+.quick-edit-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.quick-edit-enter-btn,
+.quick-edit-save-btn,
+.quick-edit-exit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.quick-edit-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.quick-edit-status-pill.is-clean {
+  background: var(--tone-info-bg);
+  border-color: var(--tone-info-border);
+  color: var(--tone-info-text);
+}
+
+.quick-edit-status-pill.is-dirty {
+  background: var(--tone-warn-bg);
+  border-color: var(--tone-warn-border);
+  color: var(--tone-warn-text);
+}
+
+.quick-edit-status-pill.is-saving {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--text-0);
+}
+
+.quick-edit-status-pill.is-danger {
+  background: var(--tone-danger-bg);
+  border-color: var(--tone-danger-border);
+  color: var(--tone-danger-text);
+}
+
+.quick-edit-banner {
+  padding: 6px 10px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.quick-edit-banner.is-warn {
+  background: var(--tone-warn-bg);
+  border-bottom-color: var(--tone-warn-border);
+  color: var(--tone-warn-text);
+}
+
+.quick-edit-banner.is-danger {
+  background: var(--tone-danger-bg);
+  border-bottom-color: var(--tone-danger-border);
+  color: var(--tone-danger-text);
+}
+
+.quick-edit-banner-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.quick-edit-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tab-dirty-dot {
+  font-size: 10px;
+  line-height: 1;
+  color: var(--amber);
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+.tab-dirty-dot.is-danger {
+  color: var(--tone-danger-text);
+}
+
+.preview-view-switch-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .preview-truncated-banner {
   padding: 6px 10px;
   background: var(--tone-warn-bg);
