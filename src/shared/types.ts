@@ -742,6 +742,26 @@ export interface FileImagePreview {
   isSvg?: boolean
 }
 
+export type FileEditBlockReason =
+  | 'external'
+  | 'outside-project'
+  | 'sensitive'
+  | 'symlink'
+  | 'hardlink'
+  | 'not-regular-file'
+  | 'binary'
+  | 'truncated'
+  | 'too-large'
+  | 'unsupported-encoding'
+  | 'mixed-eol'
+  | 'read-only'
+
+export type FileEolKind = 'LF' | 'CRLF' | 'mixed' | 'CR' | 'none'
+
+export type FileEditability =
+  | { allowed: true }
+  | { allowed: false; reason: FileEditBlockReason }
+
 export interface FileContentResult {
   relPath: string
   absPath: string
@@ -755,6 +775,12 @@ export interface FileContentResult {
   isExternal?: boolean
   /** Bounded image preview payload for supported raster/SVG image files. */
   imagePreview?: FileImagePreview
+  /** 完整原始磁盘字节（含 BOM 与原始行尾）的小写 64 位 SHA-256 摘要；截断/二进制/不可读时省略 */
+  sha256?: string
+  /** 精确原始行尾分类（供编辑资格判定与无损写回使用） */
+  eolKind?: FileEolKind
+  /** 服务端计算的文件可编辑性判定；缺省按不可编辑处理 */
+  editability?: FileEditability
 }
 
 export interface ExternalFileContentResult extends FileContentResult {
@@ -762,6 +788,33 @@ export interface ExternalFileContentResult extends FileContentResult {
   startLine?: number
   endLine?: number
 }
+
+export interface WriteProjectFileInput {
+  projectId: string
+  worktreePath: string | null
+  relPath: string
+  expectedSha256: string
+  /** CM6 内部 LF 规范化后的正文；BOM/EOL 由服务端基于锁内磁盘原文还原 */
+  content: string
+}
+
+export type WriteProjectFileErrorCode =
+  | 'INVALID_INPUT'
+  | 'PROJECT_NOT_FOUND'
+  | 'WORKTREE_UNAVAILABLE'
+  | 'PATH_DENIED'
+  | 'FILE_NOT_FOUND'
+  | 'NOT_EDITABLE'
+  | 'TOO_LARGE'
+  | 'CONFLICT'
+  | 'PERMISSION_DENIED'
+  | 'FILE_BUSY'
+  | 'WRITE_FAILED'
+  | 'WRITE_INDETERMINATE'
+
+export type WriteProjectFileResult =
+  | { ok: true; file: FileContentResult; changed: boolean }
+  | { ok: false; code: WriteProjectFileErrorCode; reason?: FileEditBlockReason; message: string }
 
 export interface OpenLocalPathResult {
   opened: boolean

@@ -5,6 +5,7 @@ import path from 'node:path'
 import type {
   ExternalFileContentResult,
   FileContentResult,
+  FileEditability,
   FileImagePreview,
   FileSearchMatch,
   FileTreeEntry,
@@ -13,6 +14,26 @@ import type {
 import type { PatchbayPaths } from '../paths'
 import { isCredentialBlacklistedPath } from '../security/credentialPaths'
 import { mapWithConcurrency, pathExists, safeLstat, safeStat } from '../utils/asyncFs'
+import {
+  analyzeQuickEditBuffer,
+  decodeTextBuffer,
+  hasUtf8Bom,
+  inspectQuickEditFsEntryAsync,
+  isFileWritableForQuickEditAsync,
+  isLikelyBinary,
+  stripUtf8Bom,
+  type DecodedTextBuffer,
+  type DetectedFileEncoding
+} from './QuickEditCodec'
+
+export {
+  decodeTextBuffer,
+  hasUtf8Bom,
+  isLikelyBinary,
+  stripUtf8Bom,
+  type DecodedTextBuffer,
+  type DetectedFileEncoding
+}
 
 const SEARCH_IGNORED_DIRS = new Set([
   '.git',
@@ -118,16 +139,6 @@ function resolveSafeRasterImageMime(absPath: string, hint?: string): string | nu
 
 export function normalizeRelPath(relPath: string): string {
   return relPath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '')
-}
-
-export function hasUtf8Bom(input: Buffer | string): boolean {
-  return typeof input === 'string'
-    ? input.startsWith('\uFEFF')
-    : input[0] === 0xef && input[1] === 0xbb && input[2] === 0xbf
-}
-
-export function stripUtf8Bom(text: string): string {
-  return hasUtf8Bom(text) ? text.slice(1) : text
 }
 
 export function trashBaseName(relPath: string): string {
@@ -376,79 +387,6 @@ export function detectLineEnding(text: string): 'CRLF' | 'LF' {
   const crlf = (text.match(/\r\n/g) ?? []).length
   const lf = (text.match(/(?<!\r)\n/g) ?? []).length
   return crlf > lf ? 'CRLF' : 'LF'
-}
-
-export type DetectedFileEncoding = 'utf-8' | 'utf-8-bom' | 'gb18030' | 'binary'
-
-export interface DecodedTextBuffer {
-  isBinary: boolean
-  encoding: DetectedFileEncoding
-  content: string
-}
-
-const BINARY_CONTROL_SAMPLE_BYTES = 8192
-
-function hasExcessiveBinaryControlBytes(buf: Buffer): boolean {
-  const sampleLen = Math.min(buf.length, BINARY_CONTROL_SAMPLE_BYTES)
-  if (sampleLen === 0) return false
-  let suspicious = 0
-  for (let i = 0; i < sampleLen; i++) {
-    const b = buf[i]!
-    if (b === 0) return true
-    const isAllowedControl =
-      b === 0x09 || // \t
-      b === 0x0a || // \n
-      b === 0x0b || // \v
-      b === 0x0c || // \f
-      b === 0x0d || // \r
-      b === 0x1b    // ESC
-    if ((b < 0x20 && !isAllowedControl) || b === 0x7f) {
-      suspicious += 1
-    }
-  }
-  if (suspicious === 0) return false
-  return suspicious / sampleLen > 0.05 || (sampleLen <= 64 && suspicious >= 2)
-}
-
-/**
- * Decodes a file buffer with strict binary detection and GB18030 fallback:
- * 1. Any NUL byte immediately classifies as binary.
- * 2. Strict UTF-8 is tried first (preserving existing UTF-8 / UTF-8 BOM semantics).
- * 3. When strict UTF-8 fails, check control-byte ratio and fall back to native TextDecoder('gb18030').
- */
-export function decodeTextBuffer(buf: Buffer | null, truncated = false): DecodedTextBuffer {
-  if (!buf || buf.length === 0) {
-    return { isBinary: false, encoding: 'utf-8', content: '' }
-  }
-  if (buf.includes(0) || hasExcessiveBinaryControlBytes(buf)) {
-    return { isBinary: true, encoding: 'binary', content: '' }
-  }
-  try {
-    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(buf, { stream: truncated })
-    const bom = hasUtf8Bom(buf)
-    return {
-      isBinary: false,
-      encoding: bom ? 'utf-8-bom' : 'utf-8',
-      content: bom ? stripUtf8Bom(decoded) : decoded
-    }
-  } catch {
-    // Not valid UTF-8; attempt GB18030 fallback
-  }
-
-  try {
-    const decoded = new TextDecoder('gb18030', { fatal: true }).decode(buf, { stream: truncated })
-    return {
-      isBinary: false,
-      encoding: 'gb18030',
-      content: decoded
-    }
-  } catch {
-    return { isBinary: true, encoding: 'binary', content: '' }
-  }
-}
-
-export function isLikelyBinary(buf: Buffer | null, truncated = false): boolean {
-  return decodeTextBuffer(buf, truncated).isBinary
 }
 
 export interface ExactDiskPathCaseResult {
@@ -965,14 +903,43 @@ async function parseWorkspaceLinkAsync(
 const FILE_TREE_STAT_CONCURRENCY = 32
 const FILE_TREE_SEARCH_DIR_CONCURRENCY = 16
 
-async function readPreviewBytesAsync(absPath: string, fileSize: number): Promise<Buffer> {
-  const readLen = Math.min(fileSize, MAX_PREVIEW_BYTES)
-  if (readLen <= 0) return Buffer.alloc(0)
+type PreviewEditabilityContext =
+  | { kind: 'external' }
+  | { kind: 'project'; projectRoot: string; scope: 'project' | 'vcs-root' }
+
+async function readBoundedPreviewSnapshotAsync(
+  absPath: string,
+  hintSize?: number
+): Promise<{ buf: Buffer; truncated: boolean; stat: fs.Stats }> {
   const fh = await fs.promises.open(absPath, 'r')
   try {
-    const buf = Buffer.alloc(readLen)
-    const { bytesRead } = await fh.read(buf, 0, readLen, 0)
-    return bytesRead === readLen ? buf : buf.subarray(0, bytesRead)
+    const stat = await fh.stat()
+    const maxRead = MAX_PREVIEW_BYTES + 1
+    const chunks: Buffer[] = []
+    let total = 0
+    const initialHint = hintSize && hintSize > 0 ? hintSize : stat.size
+    const chunkSize = Math.max(
+      4096,
+      Math.min(initialHint > 0 ? initialHint + 1 : 64 * 1024, 256 * 1024)
+    )
+    while (total < maxRead) {
+      const remaining = maxRead - total
+      const allocLen = Math.min(chunkSize, remaining)
+      const chunk = Buffer.allocUnsafe(allocLen)
+      const { bytesRead } = await fh.read(chunk, 0, allocLen, total)
+      if (bytesRead <= 0) break
+      total += bytesRead
+      chunks.push(bytesRead === allocLen ? chunk : chunk.subarray(0, bytesRead))
+    }
+    const truncated = total > MAX_PREVIEW_BYTES
+    const raw =
+      chunks.length === 0
+        ? Buffer.alloc(0)
+        : chunks.length === 1
+          ? chunks[0]!
+          : Buffer.concat(chunks, total)
+    const buf = truncated ? raw.subarray(0, MAX_PREVIEW_BYTES) : raw
+    return { buf, truncated, stat }
   } finally {
     await fh.close()
   }
@@ -1014,13 +981,33 @@ async function readBoundedImageBufferAsync(
 async function buildPreviewContentPayloadAsync(
   absPath: string,
   relPath: string,
-  st: fs.Stats
+  st: fs.Stats,
+  editCtx: PreviewEditabilityContext
 ): Promise<FileContentResult> {
   const imageMimeType = getPreviewableImageMimeType(absPath)
   const isSvgImage = imageMimeType === 'image/svg+xml'
   const isRasterImage = Boolean(imageMimeType && !isSvgImage)
 
+  let preContentEditability: FileEditability | null = null
+  let inspectedLstat: fs.Stats | null = null
+  if (editCtx.kind === 'external') {
+    preContentEditability = { allowed: false, reason: 'external' }
+  } else if (editCtx.scope !== 'project') {
+    preContentEditability = { allowed: false, reason: 'outside-project' }
+  } else {
+    const fsCheck = await inspectQuickEditFsEntryAsync(editCtx.projectRoot, relPath, absPath)
+    if (!fsCheck.ok) {
+      preContentEditability = { allowed: false, reason: fsCheck.reason }
+    } else {
+      inspectedLstat = fsCheck.lstat
+    }
+  }
+
   if (isRasterImage && imageMimeType) {
+    const rasterEditability: FileEditability = preContentEditability ?? {
+      allowed: false,
+      reason: 'binary'
+    }
     if (st.size > MAX_IMAGE_PREVIEW_BYTES) {
       return {
         relPath,
@@ -1032,6 +1019,7 @@ async function buildPreviewContentPayloadAsync(
         truncated: false,
         lineCount: 0,
         mtimeMs: st.mtimeMs,
+        editability: rasterEditability,
         imagePreview: {
           dataUrl: null,
           mimeType: imageMimeType,
@@ -1053,6 +1041,7 @@ async function buildPreviewContentPayloadAsync(
         truncated: false,
         lineCount: 0,
         mtimeMs: st.mtimeMs,
+        editability: rasterEditability,
         imagePreview: {
           dataUrl: null,
           mimeType: imageMimeType,
@@ -1075,6 +1064,7 @@ async function buildPreviewContentPayloadAsync(
         truncated: false,
         lineCount: 0,
         mtimeMs: st.mtimeMs,
+        editability: rasterEditability,
         imagePreview: {
           dataUrl: null,
           mimeType: imageMimeType,
@@ -1106,15 +1096,21 @@ async function buildPreviewContentPayloadAsync(
       truncated: false,
       lineCount: 0,
       mtimeMs: st.mtimeMs,
+      editability: rasterEditability,
       imagePreview
     }
   }
 
-  const truncated = st.size > MAX_PREVIEW_BYTES
-  const buf = await readPreviewBytesAsync(absPath, st.size)
+  const snapshot = await readBoundedPreviewSnapshotAsync(absPath, st.size)
+  const effectiveStat = snapshot.stat
+  const truncated = snapshot.truncated
+  const buf = snapshot.buf
 
-  const decoded = decodeTextBuffer(buf, truncated)
-  if (decoded.isBinary) {
+  const analyzed = analyzeQuickEditBuffer(buf, {
+    truncated,
+    fileSize: effectiveStat.size
+  })
+  if (analyzed.isBinary) {
     return {
       relPath,
       absPath,
@@ -1124,22 +1120,23 @@ async function buildPreviewContentPayloadAsync(
       isBinary: true,
       truncated,
       lineCount: 0,
-      mtimeMs: st.mtimeMs
+      mtimeMs: effectiveStat.mtimeMs,
+      editability: preContentEditability ?? { allowed: false, reason: 'binary' }
     }
   }
 
   let svgImagePreview: FileImagePreview | undefined
   if (isSvgImage) {
-    if (st.size > MAX_SVG_IMAGE_PREVIEW_BYTES) {
+    if (effectiveStat.size > MAX_SVG_IMAGE_PREVIEW_BYTES) {
       svgImagePreview = {
         dataUrl: null,
         mimeType: 'image/svg+xml',
-        bytes: st.size,
+        bytes: effectiveStat.size,
         tooLarge: true,
         maxBytes: MAX_SVG_IMAGE_PREVIEW_BYTES,
         isSvg: true
       }
-    } else if (st.size === 0) {
+    } else if (effectiveStat.size === 0) {
       svgImagePreview = {
         dataUrl: null,
         mimeType: 'image/svg+xml',
@@ -1161,13 +1158,13 @@ async function buildPreviewContentPayloadAsync(
       const readRes = await readBoundedImageBufferAsync(
         absPath,
         MAX_SVG_IMAGE_PREVIEW_BYTES,
-        st.size
+        effectiveStat.size
       )
       svgImagePreview = readRes.tooLarge
         ? {
             dataUrl: null,
             mimeType: 'image/svg+xml',
-            bytes: Math.max(st.size, readRes.actualBytes),
+            bytes: Math.max(effectiveStat.size, readRes.actualBytes),
             tooLarge: true,
             maxBytes: MAX_SVG_IMAGE_PREVIEW_BYTES,
             isSvg: true
@@ -1186,19 +1183,32 @@ async function buildPreviewContentPayloadAsync(
     }
   }
 
-  const content = decoded.content
+  let editability: FileEditability
+  if (preContentEditability) {
+    editability = preContentEditability
+  } else if (!analyzed.contentEditability.allowed) {
+    editability = analyzed.contentEditability
+  } else {
+    const writable = await isFileWritableForQuickEditAsync(absPath, inspectedLstat ?? effectiveStat)
+    editability = writable ? { allowed: true } : { allowed: false, reason: 'read-only' }
+  }
+
+  const content = analyzed.content
   const lineEnding = detectLineEnding(content)
   const lineCount = content.length === 0 ? 0 : content.split(/\r\n|\n/).length
   return {
     relPath,
     absPath,
     content,
-    encoding: decoded.encoding,
+    encoding: analyzed.encoding,
     lineEnding,
     isBinary: false,
     truncated,
     lineCount,
-    mtimeMs: st.mtimeMs,
+    mtimeMs: effectiveStat.mtimeMs,
+    ...(analyzed.sha256 !== undefined ? { sha256: analyzed.sha256 } : {}),
+    ...(analyzed.eolKind !== undefined ? { eolKind: analyzed.eolKind } : {}),
+    editability,
     ...(svgImagePreview ? { imagePreview: svgImagePreview } : {})
   }
 }
@@ -1249,12 +1259,16 @@ export class FileTreeService {
   }
 
   async readFile(projectRoot: string, relPath: string): Promise<FileContentResult> {
-    const { absPath, relPath: safeRelPath } = await resolveSafeReadableProjectPathAsync(
+    const { absPath, relPath: safeRelPath, scope } = await resolveSafeReadableProjectPathAsync(
       projectRoot,
       relPath
     )
     const st = await fs.promises.stat(absPath)
-    return buildPreviewContentPayloadAsync(absPath, safeRelPath, st)
+    return buildPreviewContentPayloadAsync(absPath, safeRelPath, st, {
+      kind: 'project',
+      projectRoot,
+      scope
+    })
   }
 
   async readExternalFile(rawHref: string): Promise<ExternalFileContentResult> {
@@ -1296,7 +1310,9 @@ export class FileTreeService {
       throw new Error(`安全策略已拦截敏感凭证文件读取：${absPath}`)
     }
 
-    const base = await buildPreviewContentPayloadAsync(absPath, normalizedPath, st)
+    const base = await buildPreviewContentPayloadAsync(absPath, normalizedPath, st, {
+      kind: 'external'
+    })
     return {
       ...base,
       isExternal: true,
