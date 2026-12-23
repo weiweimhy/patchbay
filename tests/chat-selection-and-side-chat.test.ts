@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Session } from '@shared/types'
 import {
@@ -351,5 +353,23 @@ describe('sideChatStore', () => {
       insertText: '/btw ',
       badge: '侧聊'
     })
+  })
+
+  it('surfaces warnings, root-cause anomalies, pending questions, and empty-reply retry controls in SideChatDrawer', () => {
+    const src = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/components/SideChatDrawer.tsx'),
+      'utf8'
+    )
+    expect(src).toContain('analyzeFailedOrRateLimitedTurn')
+    expect(src).toContain('filterWarningsDedupedWithRootCause')
+    expect(src).toContain('msg-root-cause-banner')
+    expect(src).toContain('msg-warnings-box')
+    expect(src).toContain('extractMessageQuestions')
+    expect(src).toContain('AgentQuestionSummary')
+    expect(src).toContain('AgentQuestionDock')
+    expect(src).toContain('side-empty-reply-card')
+    expect(src).toContain('retryMessageId')
+    expect(src).toContain('切至审批重试')
+    expect(src).toContain('side-tool-preview')
   })
 })

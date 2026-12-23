@@ -36,12 +36,19 @@ import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import {
+  analyzeFailedOrRateLimitedTurn,
   classifySessionDiffRefreshTrigger,
+  filterWarningsDedupedWithRootCause,
   LIVE_DIFF_REFRESH_DEBOUNCE_MS,
   SIDE_USER_BUBBLE_COLLAPSED_MAX_HEIGHT,
   shouldCollapseUserBubble,
   summarizePendingSessionDiffs
 } from '../utils/chatPaneHelpers'
+import {
+  extractMessageQuestions,
+  findActivePendingQuestions,
+  stripQuestionDumpFromContent
+} from '../utils/agentQuestionHelpers'
 import {
   classifyComposerDragTransfer,
   insertTextAtDraftSelection,
@@ -76,6 +83,7 @@ import {
   SIDE_CHAT_MIN_WIDTH,
   useSideChatStore
 } from '../utils/sideChatStore'
+import { AgentQuestionDock, AgentQuestionSummary } from './AgentQuestionDock'
 import { AgentStepsCard } from './AgentStepsCard'
 
 const EMPTY_MESSAGES: ChatMessage[] = []
@@ -137,37 +145,94 @@ function useThrottledSideStreamingText(text: string, intervalMs = SIDE_STREAMING
 interface SideChatMessageRowProps {
   msg: ChatMessage
   engine: Session['engine']
+  mode: UnifiedMode
   thinkOpen: boolean
   toolsOpen: boolean
   isCopied: boolean
+  isTrailingErrorTurn?: boolean
+  externalErrorMessage?: string | null
+  externalErrorCode?: string | null
+  isActiveQuestionMessage?: boolean
+  retryDisabled?: boolean
   onToggleThinking: (msgId: string) => void
   onToggleTools: (msgId: string) => void
   onCopy: (msg: ChatMessage) => void
   onQuoteToMain: (msg: ChatMessage) => void
+  onExpandQuestionDock?: () => void
+  onRetry?: (opts?: { forceMode?: UnifiedMode }) => void
 }
 
 const SideChatMessageRow: React.FC<SideChatMessageRowProps> = React.memo(
   ({
     msg,
     engine,
+    mode,
     thinkOpen,
     toolsOpen,
     isCopied,
+    isTrailingErrorTurn,
+    externalErrorMessage,
+    externalErrorCode,
+    isActiveQuestionMessage = false,
+    retryDisabled = false,
     onToggleThinking,
     onToggleTools,
     onCopy,
-    onQuoteToMain
+    onQuoteToMain,
+    onExpandQuestionDock,
+    onRetry
   }) => {
+    const parsedQuestions = useMemo(
+      () =>
+        msg.role === 'assistant'
+          ? extractMessageQuestions({
+              questions: msg.questions,
+              toolCalls: msg.toolCalls,
+              content: msg.content
+            })
+          : [],
+      [msg.role, msg.questions, msg.toolCalls, msg.content]
+    )
+    const displayContent = useMemo(() => {
+      if (msg.role === 'assistant' && parsedQuestions.length > 0) {
+        return stripQuestionDumpFromContent(msg.content, parsedQuestions)
+      }
+      return msg.content
+    }, [msg.role, msg.content, parsedQuestions])
     const html = useMemo(
       () =>
-        renderSafeMarkdownHtml(
-          msg.content,
-          msg.role === 'user'
-            ? { highlightPromptTokens: true, disableSetextHeadings: true }
-            : undefined
-        ),
-      [msg.content, msg.role]
+        displayContent
+          ? renderSafeMarkdownHtml(
+              displayContent,
+              msg.role === 'user'
+                ? { highlightPromptTokens: true, disableSetextHeadings: true }
+                : undefined
+            )
+          : '',
+      [displayContent, msg.role]
     )
+    const failedAnalysis = useMemo(
+      () =>
+        analyzeFailedOrRateLimitedTurn(msg, {
+          isTrailingErrorTurn,
+          externalErrorMessage,
+          externalErrorCode
+        }),
+      [msg, isTrailingErrorTurn, externalErrorMessage, externalErrorCode]
+    )
+    const keyedWarnings = useMemo(() => {
+      const visibleWarnings = filterWarningsDedupedWithRootCause(
+        msg.warnings,
+        failedAnalysis.isFailedOrRateLimited ? failedAnalysis.rootCauseSummary : null
+      )
+      if (visibleWarnings.length === 0) return []
+      const seen = new Map<string, number>()
+      return visibleWarnings.map((text) => {
+        const count = (seen.get(text) ?? 0) + 1
+        seen.set(text, count)
+        return { key: `${msg.id}:warn:${text}:${count}`, text }
+      })
+    }, [msg.id, msg.warnings, failedAnalysis.isFailedOrRateLimited, failedAnalysis.rootCauseSummary])
     const userInnerRef = useRef<HTMLDivElement | null>(null)
     const [userExpanded, setUserExpanded] = useState(false)
     const [userCollapsible, setUserCollapsible] = useState(false)
@@ -244,6 +309,13 @@ const SideChatMessageRow: React.FC<SideChatMessageRowProps> = React.memo(
       )
     }
 
+    const hasTextContent = displayContent.trim().length > 0
+    const isEmptyAssistantReply = !hasTextContent && parsedQuestions.length === 0
+    const hasReadOnlyBlockWarning = Boolean(
+      msg.warnings?.some((w) => w.includes('只读模式锁'))
+    )
+    const hasExplainedAnomaly = failedAnalysis.isFailedOrRateLimited || keyedWarnings.length > 0
+
     return (
       <div className="side-msg-row assistant">
         <div className="side-msg-assistant-head">
@@ -252,6 +324,32 @@ const SideChatMessageRow: React.FC<SideChatMessageRowProps> = React.memo(
           </span>
           <strong>{engine === 'agy' ? 'Antigravity' : 'Codex'}</strong>
         </div>
+
+        {failedAnalysis.isFailedOrRateLimited && failedAnalysis.rootCauseSummary && (
+          <div
+            className={`msg-root-cause-banner side-root-cause-banner${
+              failedAnalysis.kind === 'rate-limit' ? ' is-rate-limit' : ''
+            }`}
+            role="alert"
+          >
+            <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+            <span className="msg-root-cause-badge">
+              {failedAnalysis.kind === 'rate-limit' ? '触达限额' : '回合异常'}
+            </span>
+            <span className="msg-root-cause-text">{failedAnalysis.rootCauseSummary}</span>
+          </div>
+        )}
+
+        {keyedWarnings.length > 0 && (
+          <div className="msg-warnings-box side-warnings-box">
+            {keyedWarnings.map((item) => (
+              <div key={item.key} className="msg-warning-item">
+                <AlertTriangle size={11} style={{ flexShrink: 0 }} />
+                <span>{item.text}</span>
+              </div>
+            ))}
+          </div>
+        )}
 
         {msg.thinking && (
           <div className={`side-fold${thinkOpen ? ' is-open' : ''}`}>
@@ -281,12 +379,27 @@ const SideChatMessageRow: React.FC<SideChatMessageRowProps> = React.memo(
             </button>
             {toolsOpen && (
               <div className="side-fold-tools">
-                {msg.toolCalls.map((tc) => (
-                  <div key={tc.callId} className="side-tool-row">
-                    <span className={`side-tool-status is-${tc.status === 'running' ? 'done' : tc.status}`} />
-                    <span className="ellipsis">{tc.name}</span>
-                  </div>
-                ))}
+                {msg.toolCalls.map((tc) => {
+                  const preview = tc.outputPreview?.trim()
+                  return (
+                    <div key={tc.callId} className="side-tool-item">
+                      <div className="side-tool-row" title={tc.name}>
+                        <span
+                          className={`side-tool-status is-${tc.status === 'running' ? 'done' : tc.status}`}
+                        />
+                        <span className="ellipsis">{tc.name}</span>
+                      </div>
+                      {preview && (
+                        <div
+                          className={`side-tool-preview${tc.status === 'error' ? ' is-error' : ''}`}
+                          title={preview}
+                        >
+                          {preview.replace(/\s+/g, ' ').slice(0, 180)}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
               </div>
             )}
           </div>
@@ -296,28 +409,93 @@ const SideChatMessageRow: React.FC<SideChatMessageRowProps> = React.memo(
           <AgentStepsCard steps={msg.steps} explanation={msg.stepsExplanation} />
         )}
 
-        <div className="md-body side-md-body" dangerouslySetInnerHTML={{ __html: html }} />
+        {hasTextContent && (
+          <div className="md-body side-md-body" dangerouslySetInnerHTML={{ __html: html }} />
+        )}
 
-        <div className="side-msg-footer">
-          <button
-            type="button"
-            className={`side-msg-action-btn${isCopied ? ' is-copied' : ''}`}
-            title={isCopied ? '已复制' : '复制回复'}
-            onClick={() => onCopy(msg)}
-          >
-            {isCopied ? <Check size={12} /> : <Copy size={12} />}
-            <span>{isCopied ? '已复制' : '复制'}</span>
-          </button>
-          <button
-            type="button"
-            className="side-msg-action-btn"
-            title="将此回复引用回主对话输入框"
-            onClick={() => onQuoteToMain(msg)}
-          >
-            <CornerDownRight size={12} />
-            <span>引用回主对话</span>
-          </button>
-        </div>
+        {parsedQuestions.length > 0 && (
+          <AgentQuestionSummary
+            questions={parsedQuestions}
+            isActivePending={isActiveQuestionMessage}
+            onExpandPendingDock={onExpandQuestionDock}
+          />
+        )}
+
+        {isEmptyAssistantReply && (
+          <div className="side-empty-reply-card" role="status">
+            <div className="side-empty-reply-text">
+              <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+              <span>
+                {hasExplainedAnomaly
+                  ? '本轮未输出回答正文即结束，可重试或调整模式后继续追问。'
+                  : '模型完成处理后未输出回答正文即提前结束，可点击重试或继续追问。'}
+              </span>
+            </div>
+            {onRetry && (
+              <div className="side-empty-reply-actions">
+                <button
+                  type="button"
+                  className="side-empty-reply-btn"
+                  disabled={retryDisabled}
+                  onClick={() => onRetry()}
+                >
+                  <RotateCcw size={11} />
+                  <span>重试</span>
+                </button>
+                {mode === 'read-only' && hasReadOnlyBlockWarning && (
+                  <button
+                    type="button"
+                    className="side-empty-reply-btn is-primary"
+                    disabled={retryDisabled}
+                    onClick={() => onRetry({ forceMode: 'approve-edits' })}
+                  >
+                    <Shield size={11} />
+                    <span>切至审批重试</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {(hasTextContent || (onRetry && !isEmptyAssistantReply)) && (
+          <div className="side-msg-footer">
+            {hasTextContent && (
+              <>
+                <button
+                  type="button"
+                  className={`side-msg-action-btn${isCopied ? ' is-copied' : ''}`}
+                  title={isCopied ? '已复制' : '复制回复'}
+                  onClick={() => onCopy(msg)}
+                >
+                  {isCopied ? <Check size={12} /> : <Copy size={12} />}
+                  <span>{isCopied ? '已复制' : '复制'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="side-msg-action-btn"
+                  title="将此回复引用回主对话输入框"
+                  onClick={() => onQuoteToMain(msg)}
+                >
+                  <CornerDownRight size={12} />
+                  <span>引用回主对话</span>
+                </button>
+              </>
+            )}
+            {onRetry && !isEmptyAssistantReply && (
+              <button
+                type="button"
+                className="side-msg-action-btn"
+                title="重试本轮侧边提问"
+                disabled={retryDisabled}
+                onClick={() => onRetry()}
+              >
+                <RotateCcw size={12} />
+                <span>重试</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     )
   }
@@ -367,6 +545,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   const sendPrompt = useChatStore((s) => s.sendPrompt)
   const abortTurn = useChatStore((s) => s.abortTurn)
   const respondApproval = useChatStore((s) => s.respondApproval)
+  const respondUserInput = useChatStore((s) => s.respondUserInput)
   const setSessionMode = useChatStore((s) => s.setMode)
 
   const isOpen = Boolean(thread?.open)
@@ -392,6 +571,9 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   )
   const errorText = useChatStore((s) =>
     activeSideId ? s.errorBySession[activeSideId] ?? null : null
+  )
+  const recoverableError = useChatStore((s) =>
+    activeSideId ? s.recoverableErrorBySession[activeSideId] ?? null : null
   )
   const sideSessionDiffs = useWorkbenchStore((s) =>
     activeSideId ? s.sessionDiffsBySession[activeSideId] : undefined
@@ -487,6 +669,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({})
   const [expandedToolsIds, setExpandedToolsIds] = useState<Record<string, boolean>>({})
   const [composerDragOver, setComposerDragOver] = useState(false)
+  const [questionDockCollapsed, setQuestionDockCollapsed] = useState(false)
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const isInternalTextareaDragRef = useRef(false)
@@ -521,6 +704,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
     setLocalError(null)
     setExpandedThinkingIds({})
     setExpandedToolsIds({})
+    setQuestionDockCollapsed(false)
   }, [mainSession.id])
 
   // Cancel any active left-edge drag when drawer closes
@@ -799,6 +983,103 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
       loadSession,
       sendPrompt
     ]
+  )
+
+  const handleRetryLastSideTurn = useCallback(
+    async (userMsg: ChatMessage, opts?: { forceMode?: UnifiedMode }) => {
+      if (!sideSessionId || isSending || creatingSession || sendingLockRef.current) return
+      const targetMainSessionId = mainSession.id
+      const startEpoch = threadEpochRef.current
+      const isStale = () =>
+        threadEpochRef.current !== startEpoch ||
+        activeMainSessionIdRef.current !== targetMainSessionId
+
+      const effectiveMode: UnifiedMode = opts?.forceMode ?? mode
+      sendingLockRef.current = true
+      setLocalError(null)
+      try {
+        if (opts?.forceMode && opts.forceMode !== mode) {
+          setMode(targetMainSessionId, opts.forceMode)
+        }
+        if (opts?.forceMode && sideSession && sideSession.mode !== opts.forceMode) {
+          await setSessionMode(sideSessionId, opts.forceMode)
+          if (isStale()) return
+        }
+        await sendPrompt({
+          sessionId: sideSessionId,
+          text: userMsg.content,
+          mode: effectiveMode,
+          model: sideSession?.model ?? mainSession.model,
+          retryMessageId: userMsg.id
+        })
+      } catch (err) {
+        if (!isStale()) {
+          setLocalError(err instanceof Error ? err.message : String(err))
+        }
+      } finally {
+        sendingLockRef.current = false
+      }
+    },
+    [
+      sideSessionId,
+      isSending,
+      creatingSession,
+      mainSession.id,
+      mainSession.model,
+      mode,
+      sideSession,
+      setMode,
+      setSessionMode,
+      sendPrompt
+    ]
+  )
+
+  const activeSidePendingQuestion = useMemo(() => {
+    if (streaming?.questionRequestId && streaming.questions.length > 0) {
+      const parsed = extractMessageQuestions({ questions: streaming.questions, content: '' })
+      if (parsed.length > 0) {
+        return {
+          kind: 'structured' as const,
+          requestId: streaming.questionRequestId,
+          messageId: streaming.turnId || 'side-streaming-question',
+          questions: parsed
+        }
+      }
+    }
+    const pending = findActivePendingQuestions(sideMessages, {
+      isSending,
+      hasStreaming: Boolean(streaming)
+    })
+    if (!pending) return null
+    return {
+      kind: 'text' as const,
+      messageId: pending.messageId,
+      questions: pending.questions
+    }
+  }, [streaming, sideMessages, isSending])
+
+  useEffect(() => {
+    setQuestionDockCollapsed(false)
+  }, [activeSidePendingQuestion?.messageId])
+
+  const handleExpandQuestionDock = useCallback(() => {
+    setQuestionDockCollapsed(false)
+  }, [])
+
+  const handleSubmitSideQuestionAnswers = useCallback(
+    async (promptText: string) => {
+      await sendSideMessage(promptText)
+      return true
+    },
+    [sendSideMessage]
+  )
+
+  const handleSubmitSideStructuredQuestionAnswers = useCallback(
+    async (answersByQuestionId: Record<string, string[]>) => {
+      if (!sideSessionId || activeSidePendingQuestion?.kind !== 'structured') return false
+      return respondUserInput(sideSessionId, activeSidePendingQuestion.requestId, answersByQuestionId)
+    },
+    [sideSessionId, activeSidePendingQuestion, respondUserInput]
   )
 
   // Auto-dispatch read-only context slimming analysis prompt once the drawer opens
@@ -1118,20 +1399,42 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
           </div>
         ) : (
           <div className="side-chat-thread">
-            {sideMessages.map((msg) => (
-              <SideChatMessageRow
-                key={msg.id}
-                msg={msg}
-                engine={mainSession.engine}
-                thinkOpen={Boolean(expandedThinkingIds[msg.id])}
-                toolsOpen={Boolean(expandedToolsIds[msg.id])}
-                isCopied={copiedMsgId === msg.id}
-                onToggleThinking={handleToggleThinking}
-                onToggleTools={handleToggleTools}
-                onCopy={(target) => void handleCopyMessage(target)}
-                onQuoteToMain={handleQuoteReplyToMain}
-              />
-            ))}
+            {sideMessages.map((msg, idx) => {
+              const isTrailingAssistant =
+                msg.role === 'assistant' && idx === sideMessages.length - 1
+              const prevMsg = idx > 0 ? sideMessages[idx - 1] : null
+              const retryTargetUserMsg =
+                isTrailingAssistant && prevMsg?.role === 'user' ? prevMsg : null
+              return (
+                <SideChatMessageRow
+                  key={msg.id}
+                  msg={msg}
+                  engine={mainSession.engine}
+                  mode={mode}
+                  thinkOpen={Boolean(expandedThinkingIds[msg.id])}
+                  toolsOpen={Boolean(expandedToolsIds[msg.id])}
+                  isCopied={copiedMsgId === msg.id}
+                  isTrailingErrorTurn={isTrailingAssistant && Boolean(visibleError)}
+                  externalErrorMessage={isTrailingAssistant ? visibleError : null}
+                  externalErrorCode={isTrailingAssistant ? (recoverableError?.code ?? null) : null}
+                  isActiveQuestionMessage={
+                    activeSidePendingQuestion?.kind === 'text' &&
+                    activeSidePendingQuestion.messageId === msg.id
+                  }
+                  retryDisabled={isSending || creatingSession}
+                  onToggleThinking={handleToggleThinking}
+                  onToggleTools={handleToggleTools}
+                  onCopy={(target) => void handleCopyMessage(target)}
+                  onQuoteToMain={handleQuoteReplyToMain}
+                  onExpandQuestionDock={handleExpandQuestionDock}
+                  onRetry={
+                    retryTargetUserMsg
+                      ? (opts) => void handleRetryLastSideTurn(retryTargetUserMsg, opts)
+                      : undefined
+                  }
+                />
+              )
+            })}
 
             {/* Live Streaming Turn inside Side Chat */}
             {(streaming || isSending || creatingSession) && (
@@ -1149,6 +1452,16 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
                         : '正在启动…'}
                   </span>
                 </div>
+                {streaming?.warnings && streaming.warnings.length > 0 && (
+                  <div className="msg-warnings-box side-warnings-box">
+                    {streaming.warnings.map((w, wIdx) => (
+                      <div key={`side-stream-warn-${wIdx}-${w.slice(0, 24)}`} className="msg-warning-item">
+                        <AlertTriangle size={11} style={{ flexShrink: 0 }} />
+                        <span>{w}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {streaming?.steps && streaming.steps.length > 0 && (
                   <AgentStepsCard
                     steps={streaming.steps}
@@ -1228,6 +1541,29 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
           </div>
         )}
       </div>
+
+      {/* Side Chat Interactive Question Dock */}
+      {activeSidePendingQuestion && (
+        <div className="side-question-dock-wrap">
+          <AgentQuestionDock
+            messageId={activeSidePendingQuestion.messageId}
+            questions={activeSidePendingQuestion.questions}
+            compact
+            collapsed={questionDockCollapsed}
+            onCollapsedChange={setQuestionDockCollapsed}
+            disabled={
+              activeSidePendingQuestion.kind === 'text' ? isSending || creatingSession : false
+            }
+            onSubmitAnswers={handleSubmitSideQuestionAnswers}
+            onSubmitStructuredAnswers={
+              activeSidePendingQuestion.kind === 'structured'
+                ? handleSubmitSideStructuredQuestionAnswers
+                : undefined
+            }
+            onFocusComposer={() => textareaRef.current?.focus()}
+          />
+        </div>
+      )}
 
       {/* Side Chat Pending Changes Review Strip */}
       {mainProject && sideSessionId && sidePendingDiffs.fileCount > 0 && sidePendingDiffs.firstRelPath && (

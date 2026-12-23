@@ -43,6 +43,7 @@ import {
 import { resolveStreamingPhaseLabel } from '../../utils/chatProcessSummary'
 import { createChatQuoteItem, type ChatQuoteItem } from '../../utils/chatSelectionHelpers'
 import { copyToClipboard } from '../../utils/clipboard'
+import { OPEN_IN_EXPLORER_LABEL } from '../workbench/workbenchFileMenu'
 import { appendFileReferencesToDraft } from '../../utils/composerHelpers'
 import { formatExternalIdeMenuLabel } from '../../utils/externalIdeHelpers'
 import {
@@ -479,7 +480,7 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
             tone: 'info',
             message:
               res.mode === 'reveal'
-                ? `已在文件夹中定位：${res.absPath}`
+                ? `已在资源管理器中定位：${res.absPath}`
                 : `已使用系统默认应用打开：${res.absPath}`,
             durationMs: 2600
           })
@@ -499,7 +500,7 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
             tone: 'info',
             message:
               res.mode === 'reveal'
-                ? `已在文件夹中定位：${res.absPath}`
+                ? `已在资源管理器中定位：${res.absPath}`
                 : `已使用系统默认应用打开：${res.absPath}`,
             durationMs: 2600
           })
@@ -510,7 +511,7 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
           const res = await transport.openLocalPath(rawHref, { revealInFolder: true })
           pushToast({
             tone: 'info',
-            message: `已在文件夹中定位：${res.absPath}`,
+            message: `已在资源管理器中定位：${res.absPath}`,
             durationMs: 2600
           })
           return
@@ -1073,7 +1074,7 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
                       },
                       {
                         id: 'md-reveal-external-file-os',
-                        label: '在文件夹中显示',
+                        label: OPEN_IN_EXPLORER_LABEL,
                         onSelect: () => {
                           void transport
                             .openLocalPath?.(href, { revealInFolder: true })
