@@ -2,6 +2,33 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.4] - 2026-12-24
+
+新增状态栏远程主机快捷切换、细粒度远端权限矩阵、富文件预览与远程流式下载、移动端 PWA 文件/终端视图与行内代码链接智能解析，并重构会话变更追踪为按协议精确归因（Windows x64）：
+
+### Added
+
+- **状态栏左下角快捷切换本机与远程主机**：支持在主窗口状态栏直接查看连接态并在本机与已配对远程主机间快速切换；
+- **细粒度远端权限矩阵与设置中心重构**：
+  - 新增 `allowRemoteTurbo`、`allowRemoteMobileTerminal`、`allowRemoteQuickEdit`、`allowRemoteWorktree` 独立权限开关（受 `forceApprovalForRemote` 兜底钳制），同步接入 `RemotePolicyGuard`、宿主 MCP、备份脱敏与诊断摘要，并同步更新 `protocol/v1` 网关契约夹具；
+  - 重构 `RemoteGatewaySettings` 面板，提供按设备类型（移动端 / 远端桌面端）的实时生效能力徽标预览与统一草稿脏状态追踪；
+- **富文件预览与远程文件流式传输**：
+  - 新增 `RichFilePreviewService` 与 `RichFilePreview`，支持 PDF、音视频、Office OOXML（`.docx` / `.xlsx` / `.pptx`，内置 Zip-bomb 解压比与字节数护栏）、ZIP 压缩包目录及未知二进制 Hex + ASCII 内联预览；
+  - 新增 `createFileTransferTicket` 短时票据与 `remoteFileTransfer`，支持远程主机安全文件流式播放与下载；
+- **移动端 PWA 文件与终端视图**：新增 `MobileFilesTab`（浏览/搜索/富预览/远程下载）与 `MobileTerminalTab`（受主机 `allowRemoteMobileTerminal` 策略管控的移动端终端交互）；
+- **工作区文件发现与行内代码链接解析**：新增 `WorkspaceFileDiscovery`，点击或右键 Markdown 行内代码文件名时自动在工作区检索同名候选并弹出精准跳转菜单，同时引导宿主系统提示优先输出规范相对路径链接。
+
+### Fixed
+
+- **会话变更精确追踪（移除全仓扩散扫描）**：将 `TurnBaselineTracker` 与工具变更分类重构为按 Codex（`turn/diff/updated` / `fileChange`）与 Antigravity 协议显式文件路径精确追踪，避免纯 Shell 命令或无关预存脏文件被误归因到当前会话 Review Diff。
+
+### Security & Hardening
+
+- 生产态 CSP 仅补充 `frame-src 'self' blob:` 以支持本地 Blob PDF 预览，继续禁止远程第三方 iframe；
+- `RemotePolicyGuard` 为 `resolveWorkspaceLink` 与 `createFileTransferTicket` 增加参数白名单、长度/控制字符校验与速率限制，并在宿主 MCP 与审批服务中严格校验远端 `allowRemoteTurbo` / `allowRemoteWorktree` 权限边界。
+
+完整提交对比：[v0.2.3...v0.2.4](https://github.com/weiweimhy/patchbay/compare/v0.2.3...v0.2.4)
+
 ## [0.2.3] - 2026-12-23
 
 新增右侧文件浏览轻量文本快速编辑（Quick Edit，不做 IDE），并增强侧聊抽屉体验、资源管理器入口与 Antigravity 异常收口/只读告警（Windows x64）：

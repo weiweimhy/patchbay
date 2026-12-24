@@ -396,7 +396,7 @@ const OnboardingWizardModalContent: React.FC = () => {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
           <Sparkles size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
           <strong className="ellipsis">欢迎使用 Patchbay · 环境首启向导</strong>
-          <span className="badge">v0.2.3</span>
+          <span className="badge">v0.2.4</span>
         </div>
         <button
           type="button"
