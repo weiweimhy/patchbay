@@ -935,6 +935,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
       runtime.callbacks.onEvent(sessionId, { type: 'warning', message: '未提供一次性放行选项，已取消请求。' })
     }
     if (effectiveDecision === 'allow' && pending.allowOptionId) {
+      if (pending.filePaths && pending.filePaths.length > 0) {
+        runtime.callbacks.onTurnDiffPaths?.(runtime.sessionId, pending.filePaths)
+      }
       runtime.client.respond(pending.rpcId, {
         outcome: { outcome: 'selected', optionId: pending.allowOptionId }
       })

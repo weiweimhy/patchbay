@@ -1964,6 +1964,18 @@ export class TurnExecutionService {
           this.deps.repo.updateSession(sid, { externalSessionId: extId })
         }
       },
+      onTurnDiffPaths: (sid, paths) => {
+        if (owner && this.activeTurns.has(sid) && this.activeTurns.get(sid) !== owner) {
+          return
+        }
+        if (this.deps.isDbClosed() || paths.length === 0) return
+        const turn = owner ?? this.activeTurns.get(sid)
+        this.deps.turnBaselines.recordToolActivity(
+          sid,
+          { kind: 'paths', paths },
+          turn?.baselineToken
+        )
+      },
       onEvent: (sid, event) => {
         if (owner && this.activeTurns.has(sid) && this.activeTurns.get(sid) !== owner) {
           return

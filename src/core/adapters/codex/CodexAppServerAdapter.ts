@@ -72,10 +72,12 @@ import {
   extractCodexEvalCommand,
   extractCodexFileApprovalPaths,
   extractCodexGuardianAutoReview,
+  extractCodexPatchPaths,
   extractCodexPatchPreviews,
   extractCodexPermissionApprovalPaths,
   extractCodexPlanSteps,
   extractCodexStrictReviewNotice,
+  extractCodexTurnDiffPaths,
   extractCodexUserInputQuestions,
   formatCodexCommandApprovalSummary,
   formatCodexModelReroutedWarning,
@@ -99,9 +101,11 @@ export {
   classifyCodexSteerError,
   classifyCodexTurnError,
   extractCodexGuardianAutoReview,
+  extractCodexPatchPaths,
   extractCodexPatchPreviews,
   extractCodexPlanSteps,
   extractCodexStrictReviewNotice,
+  extractCodexTurnDiffPaths,
   extractCodexUserInputQuestions,
   formatCodexCommandApprovalSummary,
   formatCodexModelReroutedWarning,
@@ -117,6 +121,7 @@ interface PendingCodexApproval {
   rpcId: string | number
   method: string
   requestedPermissions?: GrantedPermissionProfile
+  filePaths?: string[]
 }
 
 interface PendingCodexUserInput {
@@ -829,6 +834,9 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     }
 
     if (pending.method === 'item/fileChange/requestApproval') {
+      if (effectiveDecision === 'allow' && pending.filePaths && pending.filePaths.length > 0) {
+        runtime.callbacks.onTurnDiffPaths?.(runtime.sessionId, pending.filePaths)
+      }
       const resp: FileChangeRequestApprovalResponse = {
         decision: effectiveDecision === 'allow' ? 'accept' : 'decline'
       }
@@ -846,6 +854,14 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     }
 
     if (pending.method === 'execCommandApproval' || pending.method === 'applyPatchApproval') {
+      if (
+        pending.method === 'applyPatchApproval' &&
+        effectiveDecision === 'allow' &&
+        pending.filePaths &&
+        pending.filePaths.length > 0
+      ) {
+        runtime.callbacks.onTurnDiffPaths?.(runtime.sessionId, pending.filePaths)
+      }
       const legacyDecision: ReviewDecision =
         effectiveDecision === 'allow'
           ? 'approved'
@@ -1338,8 +1354,33 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         method === 'item/reasoning/summaryTextDelta' ||
         method === 'item/started' ||
         method === 'item/completed' ||
-        method === 'thread/tokenUsage/updated')
+        method === 'thread/tokenUsage/updated' ||
+        method === 'turn/diff/updated' ||
+        method === 'item/fileChange/patchUpdated')
     ) {
+      if (method === 'turn/diff/updated') {
+        const paths = extractCodexTurnDiffPaths(params.diff)
+        if (paths.length > 0) {
+          runtime.callbacks.onTurnDiffPaths?.(runtime.sessionId, paths)
+        }
+        return
+      }
+      if (method === 'item/fileChange/patchUpdated') {
+        const paths = extractCodexPatchPaths(rawParams)
+        if (paths.length > 0) {
+          runtime.callbacks.onTurnDiffPaths?.(runtime.sessionId, paths)
+        }
+        return
+      }
+      if (method === 'item/started' || method === 'item/completed') {
+        const subItem = asRecord(params.item)
+        if (String(subItem.type ?? '') === 'fileChange') {
+          const scope = classifyCodexItem(subItem)
+          if (scope.kind === 'paths' && scope.paths.length > 0) {
+            runtime.callbacks.onTurnDiffPaths?.(runtime.sessionId, scope.paths)
+          }
+        }
+      }
       applyCodexSubagentNotification(runtime, notifThreadId, method, params)
       return
     }
@@ -1355,6 +1396,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       method === 'item/completed' ||
       method === 'item/autoApprovalReview/completed' ||
       method === 'item/fileChange/patchUpdated' ||
+      method === 'turn/diff/updated' ||
       method === 'turn/plan/updated'
 
     const suppressAsyncCompact =
@@ -1664,6 +1706,10 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         break
       }
       case 'item/fileChange/patchUpdated': {
+        const patchPaths = extractCodexPatchPaths(rawParams)
+        if (patchPaths.length > 0) {
+          runtime.callbacks.onTurnDiffPaths?.(runtime.sessionId, patchPaths)
+        }
         const extracted = extractCodexPatchPreviews(rawParams)
         if (extracted.itemId && extracted.diffPreviews.length > 0) {
           const patchCache = (runtime.fileChangePatchesByItemId ??= new Map<
@@ -1675,6 +1721,13 @@ export class CodexAppServerAdapter implements IAgentAdapter {
             if (oldestKey !== undefined) patchCache.delete(oldestKey)
           }
           patchCache.set(extracted.itemId, extracted.diffPreviews)
+        }
+        break
+      }
+      case 'turn/diff/updated': {
+        const diffPaths = extractCodexTurnDiffPaths(params.diff)
+        if (diffPaths.length > 0) {
+          runtime.callbacks.onTurnDiffPaths?.(runtime.sessionId, diffPaths)
         }
         break
       }
@@ -1941,6 +1994,21 @@ export class CodexAppServerAdapter implements IAgentAdapter {
 
       // Turbo (full-access) mode: auto-accept only when current turn is NOT forceApproval/remote locked
       if (runtime.mode === 'turbo' && !this.isApprovalForced(runtime)) {
+        if (isFile) {
+          const turboItemId =
+            typeof params.itemId === 'string' && params.itemId.trim()
+              ? params.itemId.trim()
+              : typeof params.callId === 'string' && params.callId.trim()
+                ? params.callId.trim()
+                : null
+          const turboPreviews =
+            (turboItemId ? runtime.fileChangePatchesByItemId?.get(turboItemId) : undefined) ??
+            extractCodexPatchPreviews(params).diffPreviews
+          const turboFiles = extractCodexFileApprovalPaths(params, turboPreviews)
+          if (turboFiles.paths.length > 0) {
+            runtime.callbacks.onTurnDiffPaths?.(runtime.sessionId, turboFiles.paths)
+          }
+        }
         const isLegacy = method === 'execCommandApproval' || method === 'applyPatchApproval'
         const decision: ReviewDecision | 'accept' = isLegacy ? 'approved' : 'accept'
         runtime.client.respond(rpcId, { decision })
@@ -1970,7 +2038,11 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         ? extractCodexFileApprovalPaths(params, diffPreviews)
         : { paths: [] as string[], truncated: false }
 
-      runtime.approvals.set(requestId, { rpcId, method })
+      runtime.approvals.set(requestId, {
+        rpcId,
+        method,
+        ...(isFile && evalFiles.paths.length > 0 ? { filePaths: evalFiles.paths } : {})
+      })
       // Invariant #4: Never leak raw Codex protocol JSON across adapter boundary
       runtime.callbacks.onEvent(runtime.sessionId, {
         type: 'approval.request',

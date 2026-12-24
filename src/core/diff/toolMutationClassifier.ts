@@ -41,8 +41,14 @@ const WRITE_TOOL_NAMES = new Set([
   'replace_file_content',
   'multi_replace_file_content',
   'delete_file',
+  'remove_file',
+  'create_file',
   'move_file',
   'rename_file',
+  'apply_patch',
+  'patch_file',
+  'str_replace_editor',
+  'notebook_edit',
   'filechange'
 ])
 
@@ -65,7 +71,12 @@ const PATH_INPUT_KEYS = [
   'file_path',
   'TargetFile',
   'target_file',
+  'TargetPath',
+  'targetPath',
+  'target_path',
   'AbsolutePath',
+  'file',
+  'uri',
   'source',
   'destination',
   'from',
@@ -550,12 +561,21 @@ function extractAgyPaths(update: Record<string, unknown>, input: Record<string, 
     for (const key of PATH_INPUT_KEYS) {
       add(input[key])
     }
+    for (const listKey of ['paths', 'files'] as const) {
+      const list = input[listKey]
+      if (Array.isArray(list)) {
+        for (const item of list) add(item)
+      }
+    }
   }
 
   if (Array.isArray(update.locations)) {
     for (const loc of update.locations) {
       const rec = asRecord(loc)
-      if (rec) add(rec.path)
+      if (rec) {
+        add(rec.path)
+        add(rec.uri)
+      }
     }
   }
 
@@ -582,6 +602,12 @@ export function classifyAgyToolCall(
   const rawName = typeof update.name === 'string' ? update.name.trim().toLowerCase() : ''
   const title = typeof update.title === 'string' ? update.title.trim() : ''
   const input = parseMaybeJsonRecord(update.rawInput ?? update.args)
+  const hasDiffContent =
+    Array.isArray(update.content) &&
+    update.content.some((item) => {
+      const rec = asRecord(item)
+      return rec?.type === 'diff'
+    })
   const hasStructuredSignal =
     Boolean(acpKind) ||
     Boolean(rawName) ||
@@ -591,11 +617,8 @@ export function classifyAgyToolCall(
 
   if (!hasStructuredSignal) {
     if (opts?.hasExisting || !title) return null
-    if (title.startsWith('File ')) {
-      const paths = extractAgyPaths(update, null)
-      return paths.length > 0 ? { kind: 'paths', paths } : { kind: 'broad' }
-    }
-    return isProvablyReadOnlyCommand(title) ? { kind: 'none' } : { kind: 'broad' }
+    // Without explicit edit/write signals, never guess whole-repo mutation or misclassify read-only file updates.
+    return { kind: 'none' }
   }
 
   if (READ_ONLY_AGY_KINDS.has(acpKind)) {
@@ -604,11 +627,6 @@ export function classifyAgyToolCall(
 
   if (rawName && READ_ONLY_TOOL_NAMES.has(rawName)) {
     return { kind: 'none' }
-  }
-
-  if (rawName === 'invoke_subagent') {
-    const typeName = typeof input?.TypeName === 'string' ? input.TypeName.trim().toLowerCase() : ''
-    return typeName === 'research' ? { kind: 'none' } : { kind: 'broad' }
   }
 
   if (rawName === 'call_mcp_tool' && input) {
@@ -631,91 +649,60 @@ export function classifyAgyToolCall(
 
   const hasWriteInputKeys = Boolean(input && WRITE_INPUT_KEYS.some((k) => input[k] !== undefined))
 
-  if (WRITE_AGY_KINDS.has(acpKind) || (rawName && WRITE_TOOL_NAMES.has(rawName)) || hasWriteInputKeys) {
-    const paths = extractAgyPaths(update, input)
-    return paths.length > 0 ? { kind: 'paths', paths } : { kind: 'broad' }
-  }
-
-  // Real agy acp read_file often reports title="File /E:/..." + rawInput={Path, StartLine, EndLine}
   if (
-    title.startsWith('File ') &&
-    input &&
-    (typeof input.Path === 'string' || typeof input.path === 'string') &&
-    !hasWriteInputKeys &&
-    (!acpKind || acpKind === 'read')
+    WRITE_AGY_KINDS.has(acpKind) ||
+    (rawName && WRITE_TOOL_NAMES.has(rawName)) ||
+    hasWriteInputKeys ||
+    hasDiffContent
   ) {
-    return { kind: 'none' }
+    const paths = extractAgyPaths(update, input)
+    return paths.length > 0 ? { kind: 'paths', paths } : { kind: 'none' }
   }
 
-  const cmd =
-    typeof input?.CommandLine === 'string'
-      ? input.CommandLine
-      : typeof input?.command === 'string'
-        ? input.command
-        : acpKind === 'execute' && title
-          ? title
-          : null
-
-  if (cmd !== null || acpKind === 'execute' || rawName === 'run_command') {
-    return cmd !== null && isProvablyReadOnlyCommand(cmd) ? { kind: 'none' } : { kind: 'broad' }
-  }
-
-  return { kind: 'broad' }
+  // Strictly match Antigravity native review semantics: shell commands, subagent spawns,
+  // MCP calls, and non-file tools do NOT trigger whole-repo VCS diff attribution.
+  return { kind: 'none' }
 }
 
 export function classifyCodexItem(item: Record<string, unknown>): ToolMutationScope {
   const itemType = String(item.type ?? '')
 
-  if (itemType === 'webSearch') {
-    return { kind: 'none' }
-  }
-
   if (itemType === 'fileChange') {
     const paths = new Set<string>()
+    const add = (val: unknown) => {
+      if (typeof val !== 'string' || !val.trim()) return
+      const cleaned = cleanToolFilePath(val)
+      if (cleaned) paths.add(cleaned)
+    }
     if (Array.isArray(item.changes)) {
       for (const entry of item.changes) {
         const rec = asRecord(entry)
         if (!rec) continue
-        if (typeof rec.path === 'string' && rec.path.trim()) {
-          paths.add(cleanToolFilePath(rec.path))
-        }
+        add(rec.path ?? rec.filePath ?? rec.file_path)
         const kindRec = asRecord(rec.kind)
-        if (kindRec && typeof kindRec.move_path === 'string' && kindRec.move_path.trim()) {
-          paths.add(cleanToolFilePath(kindRec.move_path))
+        if (kindRec) {
+          add(kindRec.move_path ?? kindRec.movePath)
+        }
+        add(rec.newPath)
+      }
+    }
+    if (item.fileChanges && typeof item.fileChanges === 'object' && !Array.isArray(item.fileChanges)) {
+      for (const [filePath, rawChange] of Object.entries(item.fileChanges as Record<string, unknown>)) {
+        add(filePath)
+        const rec = asRecord(rawChange)
+        if (rec) {
+          add(rec.move_path ?? rec.movePath ?? rec.newPath)
+          const kindRec = asRecord(rec.kind)
+          if (kindRec) add(kindRec.move_path ?? kindRec.movePath)
         }
       }
     }
-    return paths.size > 0 ? { kind: 'paths', paths: [...paths] } : { kind: 'broad' }
+    return paths.size > 0 ? { kind: 'paths', paths: [...paths] } : { kind: 'none' }
   }
 
-  if (itemType === 'commandExecution') {
-    const cmd = typeof item.command === 'string' ? item.command : ''
-    if (cmd && isProvablyReadOnlyCommand(cmd)) {
-      return { kind: 'none' }
-    }
-    if (Array.isArray(item.commandActions) && item.commandActions.length > 0) {
-      const allReadOnlyActions = item.commandActions.every((action) => {
-        const rec = asRecord(action)
-        const actionType = typeof rec?.type === 'string' ? rec.type : ''
-        return actionType === 'read' || actionType === 'listFiles' || actionType === 'search'
-      })
-      if (allReadOnlyActions && (!cmd || splitSafeCommandSegments(cmd) !== null)) {
-        return { kind: 'none' }
-      }
-    }
-    return { kind: 'broad' }
-  }
-
-  if (itemType === 'mcpToolCall') {
-    const serverName = typeof item.server === 'string' ? item.server.trim() : ''
-    const toolName = typeof item.tool === 'string' ? item.tool.trim() : ''
-    if (serverName === PATCHBAY_HOST_MCP_SERVER_NAME && PATCHBAY_HOST_MCP_ALL_TOOLS.has(toolName)) {
-      return { kind: 'none' }
-    }
-    return item.readOnlyHint === true ? { kind: 'none' } : { kind: 'broad' }
-  }
-
-  return { kind: 'broad' }
+  // Strictly match Codex native review semantics: commandExecution, mcpToolCall, webSearch,
+  // and other non-fileChange items do NOT trigger whole-repo VCS diff attribution.
+  return { kind: 'none' }
 }
 
 export function classifyFallbackToolCallEvent(event: {
@@ -735,13 +722,5 @@ export function classifyFallbackToolCallEvent(event: {
     if (classified) return classified
   }
 
-  if (lowerName === 'commandexecution' && event.argsPreview) {
-    return isProvablyReadOnlyCommand(event.argsPreview) ? { kind: 'none' } : { kind: 'broad' }
-  }
-
-  if (event.name.trim() && isProvablyReadOnlyCommand(event.name)) {
-    return { kind: 'none' }
-  }
-
-  return { kind: 'broad' }
+  return { kind: 'none' }
 }

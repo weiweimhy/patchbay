@@ -515,21 +515,10 @@ export class TurnBaselineTracker {
 
   private getDiscoveryScope(
     origin: TurnOrigin,
-    allowUnverifiedFallback = false
+    _allowUnverifiedFallback = false
   ): 'none' | 'paths' | 'broad' | 'broad-overlap' {
-    const fallbackBroad = allowUnverifiedFallback || origin.fallbackBroadAllowed
-    if (origin.hasBroadWrite) {
-      // When sibling sessions also ran broad shell/subagent commands on the same project,
-      // keep explicit disjoint edits writable, never steal sibling-owned files, and surface
-      // unclaimed command outputs as read-only review items instead of silently dropping them.
-      if (origin.broadWriteOverlap) {
-        return 'broad-overlap'
-      }
-      return 'broad'
-    }
-    if (fallbackBroad) {
-      return origin.overlappingSiblings.size > 0 ? 'broad-overlap' : 'broad'
-    }
+    // Strictly prefer explicit protocol-reported file paths (Antigravity edit/write/delete/move
+    // tools, Codex fileChange / turn/diff/updated / approved file patches) over whole-repo VCS scans.
     if (origin.touchedPathKeys.size > 0) {
       return 'paths'
     }
@@ -713,6 +702,38 @@ export class TurnBaselineTracker {
 
     try {
       if (project.vcsType === 'none') {
+      if (scope === 'paths') {
+        for (const file of origin.touchedRelPaths.values()) {
+          if (this.origins.get(id) !== origin) return
+          const contested = this.isContestedPath(origin, file)
+          let absPath: string
+          try {
+            absPath = resolveProjectFile(project.rootPath, file).absPath
+          } catch {
+            continue
+          }
+          const curStat = fs.lstatSync(absPath, { throwIfNoEntry: false, bigint: true })
+          const curExists = curStat?.isFile() === true
+          if (curStat && !curExists) continue
+          const prevStat = origin.files.get(file)
+          const curFingerprint = curExists && curStat ? statFingerprint(curStat) : null
+          if (curExists && prevStat === curFingerprint) continue
+          if (!curExists && (!prevStat || prevStat === 'special')) continue
+          const pre = origin.dirtyPreimages.get(file)
+          if (pre) {
+            if (!curExists) {
+              record(file, pre.bytes, 'deleted', contested)
+            } else if (!pre.exists) {
+              record(file, null, 'added', contested)
+            } else {
+              record(file, pre.bytes, 'modified', contested)
+            }
+          } else {
+            record(file, undefined, curExists ? 'modified' : 'deleted', contested)
+          }
+        }
+        return
+      }
       const current = await inventoryAsync(project, this.privateRoot, () => this.origins.get(id) !== origin)
       if (this.origins.get(id) !== origin) return
       for (const [file, stat] of current.files) {
@@ -759,75 +780,95 @@ export class TurnBaselineTracker {
       /* Status failure prevents trustworthy attribution */
     }
 
-    if (!statusAvailable && origin.files.size > 0) {
-      const current = await inventoryAsync(project, this.privateRoot, () => this.origins.get(id) !== origin)
-      for (const [file, stat] of current.files) {
-        if (stat !== 'special' && origin.files.get(file) !== stat) changed.add(file)
-      }
-      for (const [file, stat] of origin.files) {
-        if (stat !== 'special' && !current.files.has(file)) changed.add(file)
-      }
-    }
-
     const statusByPath = new Map<string, VcsFileStatus>()
     const svnUnversionedDirs: string[] = []
     const svnUnversionedDiscovered = new Set<string>()
     const unversionedBudget = { count: 0 }
-    for (const change of changes) {
-      for (const file of [change.relPath, change.origPath]) {
-        if (!file) continue
+
+    if (scope === 'paths') {
+      // Strictly limit candidates to protocol-reported paths so unrelated workspace edits
+      // (external IDE edits, build artifacts, other sessions) can never be swept into Review.
+      for (const change of changes) {
         try {
-          const { absPath, relPath } = resolveProjectFile(project.rootPath, file)
-          if (file === change.relPath) statusByPath.set(relPath, change)
-          const stat = fs.lstatSync(absPath, { throwIfNoEntry: false })
-          if (
-            project.vcsType === 'svn' &&
-            change.status === 'untracked' &&
-            file === change.relPath &&
-            stat?.isDirectory()
-          ) {
-            svnUnversionedDirs.push(relPath)
-            const scan = await collectFilesUnderDirAsync(
-              project.rootPath,
-              relPath,
-              this.privateRoot,
-              () => this.origins.get(id) !== origin,
-              unversionedBudget
-            )
-            for (const subRel of scan.files) {
-              svnUnversionedDiscovered.add(subRel)
-              changed.add(subRel)
+          const { absPath, relPath } = resolveProjectFile(project.rootPath, change.relPath)
+          statusByPath.set(relPath, change)
+          if (project.vcsType === 'svn' && change.status === 'untracked') {
+            const stat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+            if (stat?.isDirectory()) {
+              svnUnversionedDirs.push(relPath)
             }
-          } else if (!stat || stat.isFile()) {
-            changed.add(relPath)
           }
         } catch {
           /* outside workspace / special path */
         }
       }
-    }
-
-    if (project.vcsType === 'svn' && statusAvailable) {
-      for (const prevUnversioned of origin.svnUnversionedFiles) {
-        if (!svnUnversionedDiscovered.has(prevUnversioned)) {
-          changed.add(prevUnversioned)
+      const dirPrefixes = svnUnversionedDirs.map((dir) => `${toPathMatchKey(dir)}/`)
+      for (const [key, touchedRel] of origin.touchedRelPaths) {
+        try {
+          const { absPath, relPath } = resolveProjectFile(project.rootPath, touchedRel)
+          const stat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+          if (!stat || stat.isFile()) {
+            changed.add(relPath)
+            if (
+              project.vcsType === 'svn' &&
+              stat?.isFile() &&
+              dirPrefixes.some((prefix) => key.startsWith(prefix))
+            ) {
+              svnUnversionedDiscovered.add(relPath)
+            }
+          }
+        } catch {
+          /* outside workspace / special path */
         }
       }
-      if (svnUnversionedDirs.length > 0) {
-        const dirPrefixes = svnUnversionedDirs.map((dir) => `${toPathMatchKey(dir)}/`)
-        for (const [key, touchedRel] of origin.touchedRelPaths) {
-          if (changed.has(touchedRel)) continue
-          if (dirPrefixes.some((prefix) => key.startsWith(prefix))) {
-            try {
-              const { absPath, relPath } = resolveProjectFile(project.rootPath, touchedRel)
-              const stat = fs.lstatSync(absPath, { throwIfNoEntry: false })
-              if (!stat || stat.isFile()) {
-                changed.add(relPath)
-                if (stat?.isFile()) svnUnversionedDiscovered.add(relPath)
+    } else {
+      if (!statusAvailable && origin.files.size > 0) {
+        const current = await inventoryAsync(project, this.privateRoot, () => this.origins.get(id) !== origin)
+        for (const [file, stat] of current.files) {
+          if (stat !== 'special' && origin.files.get(file) !== stat) changed.add(file)
+        }
+        for (const [file, stat] of origin.files) {
+          if (stat !== 'special' && !current.files.has(file)) changed.add(file)
+        }
+      }
+      for (const change of changes) {
+        for (const file of [change.relPath, change.origPath]) {
+          if (!file) continue
+          try {
+            const { absPath, relPath } = resolveProjectFile(project.rootPath, file)
+            if (file === change.relPath) statusByPath.set(relPath, change)
+            const stat = fs.lstatSync(absPath, { throwIfNoEntry: false })
+            if (
+              project.vcsType === 'svn' &&
+              change.status === 'untracked' &&
+              file === change.relPath &&
+              stat?.isDirectory()
+            ) {
+              svnUnversionedDirs.push(relPath)
+              const scan = await collectFilesUnderDirAsync(
+                project.rootPath,
+                relPath,
+                this.privateRoot,
+                () => this.origins.get(id) !== origin,
+                unversionedBudget
+              )
+              for (const subRel of scan.files) {
+                svnUnversionedDiscovered.add(subRel)
+                changed.add(subRel)
               }
-            } catch {
-              /* outside workspace / special path */
+            } else if (!stat || stat.isFile()) {
+              changed.add(relPath)
             }
+          } catch {
+            /* outside workspace / special path */
+          }
+        }
+      }
+
+      if (project.vcsType === 'svn' && statusAvailable) {
+        for (const prevUnversioned of origin.svnUnversionedFiles) {
+          if (!svnUnversionedDiscovered.has(prevUnversioned)) {
+            changed.add(prevUnversioned)
           }
         }
       }
@@ -861,8 +902,24 @@ export class TurnBaselineTracker {
       const curExists = curStat?.isFile() === true
       if (curStat && !curExists) continue
 
+      const diskMatchesBytes = async (expected: Buffer): Promise<boolean> => {
+        if (!curExists || !curStat || Number(curStat.size) !== expected.length) return false
+        try {
+          const curBytes = await fs.promises.readFile(absPath)
+          return curBytes.equals(expected)
+        } catch {
+          return false
+        }
+      }
+
       if (!origin.reliableStatus) {
-        record(file, undefined, curExists ? 'modified' : 'deleted', forceReadOnly)
+        if (currentScope !== 'paths') continue
+        if (fixedHead) {
+          const headBytes = await this.vcs.gitOrigin(project.rootPath, file, fixedHead)
+          if (headBytes && (await diskMatchesBytes(headBytes))) continue
+          if (headBytes === null && !curExists) continue
+        }
+        record(file, undefined, curExists ? 'modified' : 'deleted', true)
         continue
       }
 
@@ -890,16 +947,6 @@ export class TurnBaselineTracker {
           record(file, pre.bytes, 'modified', forceReadOnly)
         }
         continue
-      }
-
-      const diskMatchesBytes = async (expected: Buffer): Promise<boolean> => {
-        if (!curExists || !curStat || Number(curStat.size) !== expected.length) return false
-        try {
-          const curBytes = await fs.promises.readFile(absPath)
-          return curBytes.equals(expected)
-        } catch {
-          return false
-        }
       }
 
       if (fixedHead) {
@@ -934,6 +981,11 @@ export class TurnBaselineTracker {
           record(file, bytes ?? undefined, curExists ? 'modified' : 'deleted', forceReadOnly)
         }
       } else {
+        if (origin.head) {
+          const origBytes = await this.vcs.gitOrigin(project.rootPath, file, origin.head)
+          if (origBytes && (await diskMatchesBytes(origBytes))) continue
+          if (origBytes === null && !curExists) continue
+        }
         record(file, undefined, curExists ? 'modified' : 'deleted', forceReadOnly)
       }
     }

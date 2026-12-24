@@ -30,6 +30,12 @@ export interface AgentPromptParams {
 export interface AgentAdapterCallbacks {
   onEvent(sessionId: string, event: UnifiedEvent): void
   onExternalSessionId?(sessionId: string, externalSessionId: string): void
+  /**
+   * Optional protocol-level file mutation path report (e.g. Codex `turn/diff/updated`,
+   * `item/fileChange/patchUpdated`, or approved file-edit permission targets).
+   * Consumed internally by TurnBaselineTracker without emitting synthetic chat tool bubbles.
+   */
+  onTurnDiffPaths?(sessionId: string, paths: string[]): void
 }
 
 export interface AgentSteerParams {

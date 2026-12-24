@@ -438,6 +438,274 @@ export function extractCodexPatchPreviews(rawParams: unknown): {
   return { itemId, diffPreviews: collected }
 }
 
+const MAX_EXTRACTED_DIFF_PATHS = 256
+const MAX_DIFF_PARSE_CHARS = 2 * 1024 * 1024
+
+function decodeGitCQuotedString(quoted: string): string {
+  const inner = quoted.slice(1, -1)
+  const bytes: number[] = []
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!
+    if (ch !== '\\' || i + 1 >= inner.length) {
+      const encoded = Buffer.from(ch, 'utf8')
+      for (const b of encoded) bytes.push(b)
+      continue
+    }
+    const next = inner[i + 1]!
+    if (next >= '0' && next <= '7') {
+      let oct = next
+      let consumed = 1
+      while (consumed < 3 && i + 1 + consumed < inner.length) {
+        const d = inner[i + 1 + consumed]!
+        if (d < '0' || d > '7') break
+        oct += d
+        consumed++
+      }
+      bytes.push(Number.parseInt(oct, 8) & 0xff)
+      i += consumed
+      continue
+    }
+    const simpleEscapes: Record<string, number> = {
+      a: 0x07,
+      b: 0x08,
+      f: 0x0c,
+      n: 0x0a,
+      r: 0x0d,
+      t: 0x09,
+      v: 0x0b,
+      '\\': 0x5c,
+      '"': 0x22
+    }
+    if (next in simpleEscapes) {
+      bytes.push(simpleEscapes[next]!)
+    } else {
+      const encoded = Buffer.from(next, 'utf8')
+      for (const b of encoded) bytes.push(b)
+    }
+    i++
+  }
+  return Buffer.from(bytes).toString('utf8')
+}
+
+function normalizeUnifiedDiffHeaderPath(rawToken: string, stripAbPrefix: boolean): string | null {
+  let token = rawToken.trim()
+  if (!token) return null
+  if (token.startsWith('"') && token.endsWith('"') && token.length >= 2) {
+    token = decodeGitCQuotedString(token)
+  }
+  token = token.replace(/\\/g, '/')
+  if (token === '/dev/null' || token === 'dev/null') return null
+  if (stripAbPrefix && (token.startsWith('a/') || token.startsWith('b/'))) {
+    token = token.slice(2)
+  }
+  if (/^\/[A-Za-z]:\//.test(token)) {
+    token = token.slice(1)
+  }
+  const trimmed = token.trim()
+  return trimmed || null
+}
+
+function parseDiffGitHeaderPaths(rest: string): string[] {
+  const trimmed = rest.trim()
+  if (!trimmed) return []
+  const rawTokens: string[] = []
+  let idx = 0
+  while (idx < trimmed.length && rawTokens.length < 2) {
+    while (idx < trimmed.length && trimmed[idx] === ' ') idx++
+    if (idx >= trimmed.length) break
+    if (trimmed[idx] === '"') {
+      let end = idx + 1
+      while (end < trimmed.length) {
+        if (trimmed[end] === '\\' && end + 1 < trimmed.length) {
+          end += 2
+          continue
+        }
+        if (trimmed[end] === '"') {
+          end++
+          break
+        }
+        end++
+      }
+      rawTokens.push(trimmed.slice(idx, end))
+      idx = end
+      continue
+    }
+    // Unquoted `diff --git a/foo bar.ts b/foo bar.ts`: split on ` b/` when unambiguous.
+    if (rawTokens.length === 0) {
+      const bSep = trimmed.indexOf(' b/', idx)
+      if (bSep > idx) {
+        rawTokens.push(trimmed.slice(idx, bSep))
+        rawTokens.push(trimmed.slice(bSep + 1))
+        break
+      }
+    }
+    const nextSpace = trimmed.indexOf(' ', idx)
+    if (nextSpace < 0) {
+      rawTokens.push(trimmed.slice(idx))
+      break
+    }
+    rawTokens.push(trimmed.slice(idx, nextSpace))
+    idx = nextSpace + 1
+  }
+  const out: string[] = []
+  for (const tok of rawTokens) {
+    const norm = normalizeUnifiedDiffHeaderPath(tok, true)
+    if (norm) out.push(norm)
+  }
+  return out
+}
+
+/**
+ * Extracts normalized file paths from a Codex `turn/diff/updated` unified diff payload.
+ * Tracks unified diff hunk line counters so added/removed source code lines inside hunks
+ * (e.g. `---` / `+++` / `diff --git` literals) are never mistaken for file headers.
+ */
+export function extractCodexTurnDiffPaths(rawDiff: unknown): string[] {
+  if (typeof rawDiff !== 'string' || !rawDiff.trim()) return []
+  const text = rawDiff.length > MAX_DIFF_PARSE_CHARS ? rawDiff.slice(0, MAX_DIFF_PARSE_CHARS) : rawDiff
+  const lines = text.split(/\r?\n/)
+  const paths: string[] = []
+  const seen = new Set<string>()
+  const pushPath = (candidate: string | null) => {
+    if (!candidate || seen.has(candidate) || paths.length >= MAX_EXTRACTED_DIFF_PATHS) return
+    seen.add(candidate)
+    paths.push(candidate)
+  }
+
+  let inHunk = false
+  let oldRemaining = 0
+  let newRemaining = 0
+
+  for (let i = 0; i < lines.length; i++) {
+    if (paths.length >= MAX_EXTRACTED_DIFF_PATHS) break
+    const line = lines[i]!
+
+    if (inHunk) {
+      if (line.startsWith('diff --git ')) {
+        inHunk = false
+        oldRemaining = 0
+        newRemaining = 0
+      } else {
+        const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line)
+        if (hunkHeader) {
+          oldRemaining = hunkHeader[2] !== undefined ? Number.parseInt(hunkHeader[2], 10) : 1
+          newRemaining = hunkHeader[4] !== undefined ? Number.parseInt(hunkHeader[4], 10) : 1
+          inHunk = oldRemaining > 0 || newRemaining > 0
+          continue
+        }
+        const prefix = line[0]
+        if (prefix === ' ') {
+          oldRemaining--
+          newRemaining--
+        } else if (prefix === '-') {
+          oldRemaining--
+        } else if (prefix === '+') {
+          newRemaining--
+        } else if (prefix === '\\') {
+          // "\ No newline at end of file" does not decrement line counters
+        } else {
+          inHunk = false
+          oldRemaining = 0
+          newRemaining = 0
+        }
+        if (inHunk) {
+          if (oldRemaining <= 0 && newRemaining <= 0) {
+            inHunk = false
+          }
+          continue
+        }
+      }
+    }
+
+    if (line.startsWith('diff --git ')) {
+      for (const p of parseDiffGitHeaderPaths(line.slice(11))) {
+        pushPath(p)
+      }
+      continue
+    }
+
+    const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line)
+    if (hunkHeader) {
+      oldRemaining = hunkHeader[2] !== undefined ? Number.parseInt(hunkHeader[2], 10) : 1
+      newRemaining = hunkHeader[4] !== undefined ? Number.parseInt(hunkHeader[4], 10) : 1
+      inHunk = oldRemaining > 0 || newRemaining > 0
+      continue
+    }
+
+    if (line.startsWith('rename from ')) {
+      pushPath(normalizeUnifiedDiffHeaderPath(line.slice(12), false))
+      continue
+    }
+    if (line.startsWith('rename to ')) {
+      pushPath(normalizeUnifiedDiffHeaderPath(line.slice(10), false))
+      continue
+    }
+    if (line.startsWith('copy from ')) {
+      pushPath(normalizeUnifiedDiffHeaderPath(line.slice(10), false))
+      continue
+    }
+    if (line.startsWith('copy to ')) {
+      pushPath(normalizeUnifiedDiffHeaderPath(line.slice(8), false))
+      continue
+    }
+
+    if (line.startsWith('Binary files ') && line.endsWith(' differ')) {
+      const middle = line.slice('Binary files '.length, -' differ'.length)
+      const sep = middle.indexOf(' and ')
+      if (sep > 0) {
+        pushPath(normalizeUnifiedDiffHeaderPath(middle.slice(0, sep), true))
+        pushPath(normalizeUnifiedDiffHeaderPath(middle.slice(sep + 5), true))
+      }
+      continue
+    }
+
+    if (line.startsWith('--- ') || line.startsWith('+++ ')) {
+      const raw = line.slice(4)
+      const tabIdx = raw.indexOf('\t')
+      const pathPart = tabIdx >= 0 ? raw.slice(0, tabIdx) : raw
+      pushPath(normalizeUnifiedDiffHeaderPath(pathPart, true))
+    }
+  }
+
+  return paths
+}
+
+/**
+ * Extracts all target file paths from Codex `item/fileChange/patchUpdated` or legacy patch payloads.
+ */
+export function extractCodexPatchPaths(rawParams: unknown): string[] {
+  const params = asRecord(rawParams)
+  const paths: string[] = []
+  const seen = new Set<string>()
+  const add = (val: unknown) => {
+    if (typeof val !== 'string') return
+    const cleaned = val.trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/')
+    const normalized = /^\/[A-Za-z]:\//.test(cleaned) ? cleaned.slice(1) : cleaned
+    if (!normalized || seen.has(normalized) || paths.length >= MAX_EXTRACTED_DIFF_PATHS) return
+    seen.add(normalized)
+    paths.push(normalized)
+  }
+
+  if (Array.isArray(params.changes)) {
+    for (const entry of params.changes) {
+      const rec = asRecord(entry)
+      add(rec.path ?? rec.filePath ?? rec.file_path)
+      const kindRec = asRecord(rec.kind)
+      add(kindRec.move_path ?? kindRec.movePath ?? rec.newPath)
+    }
+  } else if (params.fileChanges && typeof params.fileChanges === 'object' && !Array.isArray(params.fileChanges)) {
+    for (const [filePath, rawChange] of Object.entries(params.fileChanges as Record<string, unknown>)) {
+      add(filePath)
+      const rec = asRecord(rawChange)
+      add(rec.move_path ?? rec.movePath ?? rec.newPath)
+      const kindRec = asRecord(rec.kind)
+      add(kindRec.move_path ?? kindRec.movePath)
+    }
+  }
+
+  return paths
+}
+
 const MAX_APPROVAL_EVAL_COMMAND_CHARS = 8192
 const MAX_APPROVAL_EVAL_PATHS = 64
 const MAX_APPROVAL_EVAL_PATH_CHARS = 2048

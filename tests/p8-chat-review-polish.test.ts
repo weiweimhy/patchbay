@@ -14,7 +14,7 @@ import type {
   JsonRpcStdioChildProcess,
   JsonRpcStdioClientOptions
 } from '@core/adapters/JsonRpcStdioClient'
-import type { IAgentAdapter } from '@core/adapters/types'
+import type { AgentAdapterCallbacks, IAgentAdapter } from '@core/adapters/types'
 import { BaselineManager } from '@core/diff/BaselineManager'
 import { TurnBaselineTracker } from '@core/diff/TurnBaselineTracker'
 import { PatchbayDatabase } from '@core/db/Database'
@@ -960,10 +960,12 @@ describe('P8.6a Item 3: Process detail collapse, failed/rate-limit auto-fold & C
 })
 
 describe('P8.6a Item 4: Abort & rate-limit baseline preservation under async discover races', () => {
-  it('preserves disk edits written before tool.call arrives when TurnBaselineTracker is interrupted under requireToolEvidence=true', async () => {
+  it('never attributes unverified external edits on interrupt under requireToolEvidence=true, while preserving protocol-reported paths', async () => {
     const repoDir = initGitRepo()
     const fileA = path.join(repoDir, 'a.ts')
+    const fileExternal = path.join(repoDir, 'ext.ts')
     fs.writeFileSync(fileA, 'export const v = 1\n', 'utf8')
+    fs.writeFileSync(fileExternal, 'export const ext = 1\n', 'utf8')
     execFileSync('git', ['add', '.'], { cwd: repoDir })
     execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
 
@@ -983,15 +985,17 @@ describe('P8.6a Item 4: Abort & rate-limit baseline preservation under async dis
     const sess = repo.createSession({ projectId: proj.id, engine: 'codex', mode: 'turbo' })
 
     await tracker.begin(sess.id, proj, () => false, { requireToolEvidence: true })
-    // Disk edit lands BEFORE any tool.call event is emitted
-    fs.writeFileSync(fileA, 'export const v = 2\n', 'utf8')
+    // External edit without any protocol file-mutation evidence
+    fs.writeFileSync(fileExternal, 'export const ext = 2\n', 'utf8')
 
-    // Normal discovery without tool evidence ignores it
-    await tracker.discover(sess.id)
+    // Interrupted / aborted discovery with NO protocol path evidence MUST NOT sweep external workspace edits
+    tracker.markInterrupted(sess.id)
+    await tracker.discover(sess.id, { allowUnverifiedFallback: true })
     expect(baselines.listBaselines(sess.id)).toHaveLength(0)
 
-    // Interrupted / aborted discovery MUST preserve the edit with a full writable baseline
-    tracker.markInterrupted(sess.id)
+    // Once protocol reports explicit file path (e.g. fileChange / turn/diff/updated), interrupted discovery preserves ONLY that file
+    fs.writeFileSync(fileA, 'export const v = 2\n', 'utf8')
+    tracker.recordToolActivity(sess.id, { kind: 'paths', paths: [fileA] })
     await tracker.discover(sess.id, { allowUnverifiedFallback: true })
     tracker.end(sess.id)
 
@@ -1003,19 +1007,23 @@ describe('P8.6a Item 4: Abort & rate-limit baseline preservation under async dis
     expect(fs.readFileSync(records[0]!.baselineBlobPath!, 'utf8')).toBe('export const v = 1\n')
   })
 
-  it('survives async discoverAsync race and preserves files flushed right before/during abortTurn and non-fatal rate-limit errors', async () => {
+  it('survives async discoverAsync race and preserves protocol-reported files flushed right before/during abortTurn and non-fatal rate-limit errors', async () => {
     const repoDir = initGitRepo()
     const fileA = path.join(repoDir, 'a.ts')
     const fileB = path.join(repoDir, 'b.ts')
     const fileC = path.join(repoDir, 'c.ts')
+    const fileExternal = path.join(repoDir, 'external.ts')
     fs.writeFileSync(fileA, 'export const a = 1\n', 'utf8')
     fs.writeFileSync(fileB, 'export const b = 1\n', 'utf8')
     fs.writeFileSync(fileC, 'export const c = 1\n', 'utf8')
+    fs.writeFileSync(fileExternal, 'export const ext = 1\n', 'utf8')
     execFileSync('git', ['add', '.'], { cwd: repoDir })
     execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
 
     let releaseAbortTurn!: () => void
     let abortTurnReady = false
+    let activeAbortCallbacks: AgentAdapterCallbacks | null = null
+    let activeAbortSessionId = ''
 
     const adapter: IAgentAdapter = {
       engine: 'codex',
@@ -1025,17 +1033,19 @@ describe('P8.6a Item 4: Abort & rate-limit baseline preservation under async dis
       async sendPrompt(params, callbacks) {
         callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: `t-${params.text}` })
         if (params.text === 'abort-race') {
-          // Only read_file arrived (sawToolActivity = true, no mutating path!)
+          activeAbortCallbacks = callbacks
+          activeAbortSessionId = params.sessionId
           callbacks.onEvent(params.sessionId, {
             type: 'tool.call',
-            callId: 'read-1',
-            name: 'read_file',
-            argsPreview: JSON.stringify({ Path: fileA }),
+            callId: 'edit-a',
+            name: 'fileChange',
+            argsPreview: JSON.stringify([{ path: 'a.ts' }]),
             status: 'done',
-            mutation: { kind: 'none' }
+            mutation: { kind: 'paths', paths: [fileA] }
           })
-          // Disk write happens before mutating tool.call arrives
           fs.writeFileSync(fileA, 'export const a = 2\n', 'utf8')
+          // External file edited concurrently must NOT be swept in on abort
+          fs.writeFileSync(fileExternal, 'export const ext = 2\n', 'utf8')
           abortTurnReady = true
           await new Promise<void>((resolve) => {
             releaseAbortTurn = resolve
@@ -1043,14 +1053,7 @@ describe('P8.6a Item 4: Abort & rate-limit baseline preservation under async dis
           return
         }
         if (params.text === 'rate-limit-mid-turn') {
-          callbacks.onEvent(params.sessionId, {
-            type: 'tool.call',
-            callId: 'read-c',
-            name: 'read_file',
-            argsPreview: JSON.stringify({ Path: fileC }),
-            status: 'done',
-            mutation: { kind: 'none' }
-          })
+          callbacks.onTurnDiffPaths?.(params.sessionId, ['c.ts'])
           fs.writeFileSync(fileC, 'export const c = 2\n', 'utf8')
           callbacks.onEvent(params.sessionId, {
             type: 'error',
@@ -1068,8 +1071,9 @@ describe('P8.6a Item 4: Abort & rate-limit baseline preservation under async dis
       async setMode() {},
       async respondApproval() {},
       async abortTurn() {
-        // Simulate second file write flushing right as abort is delivered to CLI
+        // Simulate second file write + turn/diff/updated flushing right as abort is delivered to CLI
         fs.writeFileSync(fileB, 'export const b = 2\n', 'utf8')
+        activeAbortCallbacks?.onTurnDiffPaths?.(activeAbortSessionId, ['b.ts'])
         releaseAbortTurn?.()
       },
       async compactSession() {

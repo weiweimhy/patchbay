@@ -46,6 +46,7 @@ export interface PendingAgyApproval {
   rpcId: string | number
   allowOptionId: string | null
   denyOptionId: string | null
+  filePaths?: string[]
 }
 
 export interface AgySessionRuntime {
@@ -524,6 +525,13 @@ export function handleAgyPermissionRequest(
     const allowOptionId =
       typeof turboAllowOpt?.optionId === 'string' ? turboAllowOpt.optionId : null
     if (allowOptionId) {
+      if (kind === 'file' && !hostMcpCall) {
+        const turboPreviews = extractAgyApprovalDiffPreviews(params)
+        const turboTargets = extractAgyApprovalTargets(toolCall, turboPreviews)
+        if (turboTargets.paths.length > 0) {
+          runtime.callbacks.onTurnDiffPaths?.(runtime.sessionId, turboTargets.paths)
+        }
+      }
       runtime.client.respond(rpcId, {
         outcome: { outcome: 'selected', optionId: allowOptionId }
       })
@@ -546,7 +554,8 @@ export function handleAgyPermissionRequest(
   runtime.approvals.set(requestId, {
     rpcId,
     allowOptionId: typeof allowOpt?.optionId === 'string' ? allowOpt.optionId : null,
-    denyOptionId: typeof denyOpt?.optionId === 'string' ? denyOpt.optionId : null
+    denyOptionId: typeof denyOpt?.optionId === 'string' ? denyOpt.optionId : null,
+    ...(kind === 'file' && evalTargets.paths.length > 0 ? { filePaths: evalTargets.paths } : {})
   })
 
   // Invariant #4: Never pass raw protocol payload across adapter boundary
