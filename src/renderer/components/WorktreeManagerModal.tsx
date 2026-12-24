@@ -150,6 +150,7 @@ export const WorktreeManagerModal: React.FC<WorktreeManagerModalProps> = ({
   }, [])
 
   const isGitProject = shouldShowWorktreeEntriesForProject(project)
+  const canCreateWorktrees = isGitProject && caps.canCreateWorktree && !project?.rootPathMissing
   const canMutateWorktrees = isGitProject && !caps.isRemote && !project?.rootPathMissing
   const list = worktrees ?? EMPTY_WORKTREES
   const linkedCount = useMemo(() => countLinkedWorktrees(list), [list])
@@ -299,7 +300,7 @@ export const WorktreeManagerModal: React.FC<WorktreeManagerModalProps> = ({
   const handleStartSessionInWorktree = useCallback(
     async (wt: WorktreeInfo) => {
       if (!project || creatingSessionForPath) return
-      if (!wt.isMain && caps.isRemote) return
+      if (!wt.isMain && !caps.canCreateWorktree) return
       setCreatingSessionForPath(wt.path)
       setActionError(null)
       try {
@@ -335,7 +336,7 @@ export const WorktreeManagerModal: React.FC<WorktreeManagerModalProps> = ({
     [
       caps.canUseAutoMode,
       caps.canUseTurboMode,
-      caps.isRemote,
+      caps.canCreateWorktree,
       createSession,
       creatingSessionForPath,
       onClose,
@@ -587,8 +588,9 @@ export const WorktreeManagerModal: React.FC<WorktreeManagerModalProps> = ({
                     <div className="wt-banner is-info" role="status">
                       <Lock size={14} />
                       <span>
-                        当前为远程连接模式：可只读查看主机 Worktree 状态与复制合入命令，新建、清理与
-                        Prune 写操作已禁用。
+                        {caps.canCreateWorktree
+                          ? '当前为远程连接模式（主机已开启托管 Worktree 创建与绑定）：可新建 Worktree 并在指定 Worktree 中启动会话；删除与 Prune 清理操作保留在主机端执行。'
+                          : '当前为远程连接模式：可只读查看主机 Worktree 状态与复制合入命令；如需新建或绑定 Worktree，请在主机「设置 → 远程访问」勾选「允许远端托管 Worktree」。'}
                       </span>
                     </div>
                   )}
@@ -659,8 +661,8 @@ export const WorktreeManagerModal: React.FC<WorktreeManagerModalProps> = ({
                         <button
                           type="submit"
                           className="ghost"
-                          disabled={!canMutateWorktrees || creating}
-                          title={caps.isRemote ? REMOTE_WORKTREE_WRITE_REASON : '仅创建 Worktree 目录'}
+                          disabled={!canCreateWorktrees || creating}
+                          title={!caps.canCreateWorktree ? (caps.createWorktreeReason ?? REMOTE_WORKTREE_WRITE_REASON) : '仅创建 Worktree 目录'}
                         >
                           {creating ? <Loader2 size={12} className="spin" /> : <Plus size={12} />}
                           <span>新建 Worktree</span>
@@ -668,10 +670,10 @@ export const WorktreeManagerModal: React.FC<WorktreeManagerModalProps> = ({
                         <button
                           type="button"
                           className="primary"
-                          disabled={!canMutateWorktrees || creating}
+                          disabled={!canCreateWorktrees || creating}
                           title={
-                            caps.isRemote
-                              ? REMOTE_WORKTREE_WRITE_REASON
+                            !caps.canCreateWorktree
+                              ? (caps.createWorktreeReason ?? REMOTE_WORKTREE_WRITE_REASON)
                               : '创建 Worktree 并立即在该目录启动新会话'
                           }
                           onClick={() => void handleCreateWorktree(true)}
@@ -710,7 +712,7 @@ export const WorktreeManagerModal: React.FC<WorktreeManagerModalProps> = ({
                         const startSessionDisabled =
                           wt.missing ||
                           creatingSessionForPath !== null ||
-                          (!wt.isMain && caps.isRemote)
+                          (!wt.isMain && !caps.canCreateWorktree)
 
                         return (
                           <div
@@ -803,8 +805,8 @@ export const WorktreeManagerModal: React.FC<WorktreeManagerModalProps> = ({
                                 title={
                                   wt.missing
                                     ? '目录已缺失，无法启动会话'
-                                    : !wt.isMain && caps.isRemote
-                                      ? REMOTE_WORKTREE_WRITE_REASON
+                                    : !wt.isMain && !caps.canCreateWorktree
+                                      ? (caps.createWorktreeReason ?? REMOTE_WORKTREE_WRITE_REASON)
                                       : '在此工作树中新建会话'
                                 }
                                 onClick={() => void handleStartSessionInWorktree(wt)}

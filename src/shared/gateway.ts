@@ -42,7 +42,15 @@ export interface RemoteGatewayConfig {
   publicBaseUrl: string | null
   allowRemoteDiscard: boolean
   forceApprovalForRemote: boolean
+  /** Allow remote clients to run Agent turns in full-access `turbo` mode (requires `forceApprovalForRemote === false`). */
+  allowRemoteTurbo?: boolean
   allowRemoteTerminal: boolean
+  /** Allow mobile devices (`mobile-pwa` / `mobile-android`) to access remote PTY terminals (separate from desktop `allowRemoteTerminal`). */
+  allowRemoteMobileTerminal?: boolean
+  /** Allow remote clients to perform Quick Edit (`writeProjectFile`) on eligible project text files. */
+  allowRemoteQuickEdit?: boolean
+  /** Allow remote clients to create, bind, and fork into managed Git worktrees (excludes remove/prune). */
+  allowRemoteWorktree?: boolean
   allowRemoteExternalIde: boolean
   maxActiveConnections: number
   keepAwakeWhileRunning?: boolean
@@ -53,7 +61,11 @@ export interface RemoteGatewayConfig {
 export interface RemoteEffectivePolicy {
   allowRemoteDiscard: boolean
   forceApprovalForRemote: boolean
+  allowRemoteTurbo?: boolean
   allowRemoteTerminal: boolean
+  allowRemoteMobileTerminal?: boolean
+  allowRemoteQuickEdit?: boolean
+  allowRemoteWorktree?: boolean
   allowRemoteExternalIde: boolean
   deviceKind: RemoteDeviceKind
 }
@@ -176,6 +188,8 @@ export type GatewayClientFrame =
       token: string
       clientVersion?: string
       clientKind: RemoteDeviceKind
+      /** Client supports receiving asynchronous `policy.updated` server push frames. */
+      supportsPolicyUpdates?: boolean
     }
   | { type: 'rpc.req'; id: string; method: string; args: unknown[] }
   | { type: 'sub.sessions'; subscribe: boolean }
@@ -215,6 +229,7 @@ export type GatewayServerFrame =
       reason?: 'epoch-mismatch' | 'window-evicted' | 'seq-ahead'
     }
   | { type: 'pong'; ts: number; serverTs: number }
+  | { type: 'policy.updated'; policy: RemoteEffectivePolicy }
   | { type: 'session.revoked'; reason: string }
 
 export type TunnelProviderId = 'tailscale' | 'cloudflared' | 'frp'

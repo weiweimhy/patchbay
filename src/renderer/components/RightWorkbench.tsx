@@ -56,6 +56,7 @@ const WorkbenchActivityView = lazy(() =>
   import('./WorkbenchActivityView').then((m) => ({ default: m.WorkbenchActivityView }))
 )
 import { ImageFilePreview } from './workbench/ImageFilePreview'
+import { RichFilePreview } from './workbench/RichFilePreview'
 import type { OpenFileMenuFn } from './workbench/types'
 import {
   buildWorkbenchDiffMutationHandlers,
@@ -934,6 +935,37 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             />
           )
         }
+        if (file.richPreview) {
+          return (
+            <RichFilePreview
+              key={`${selectedProject.id}:${activeTab.id}`}
+              projectId={selectedProject.id}
+              worktreePath={effectivePreviewWorktreePath}
+              file={file}
+              tab={activeTab}
+              onRefresh={() =>
+                refreshFilePreview(selectedProject.id, file.relPath, {
+                  isExternal: Boolean(activeTab.isExternal || file.isExternal),
+                  worktreePath: effectivePreviewWorktreePath
+                })
+              }
+              onOpenFileMenu={openFileIdeContextMenu}
+              onOpenLocalPath={
+                typeof transport.openLocalPath === 'function' ? handleOpenLocalPath : undefined
+              }
+              onRevealInTree={() => handleRevealFile(file.relPath)}
+              onOpenBlame={() =>
+                void loadFileHistoryAndBlame(selectedProject.id, file.relPath).catch((err) => {
+                  pushToast({
+                    message: `加载文件历史 / Blame 失败：${err instanceof Error ? err.message : String(err)}`,
+                    tone: 'error',
+                    durationMs: 3400
+                  })
+                })
+              }
+            />
+          )
+        }
         const canOpenNative = Boolean(file.absPath && typeof transport.openLocalPath === 'function')
         return (
           <div
@@ -1017,6 +1049,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             externalIdeReason={caps.externalIdeReason}
             isDetachedWindow={isDetachedWindow}
             isRemote={caps.isRemote}
+            canQuickEditRemote={caps.canQuickEdit}
             onOpenDiff={() =>
               void safeOpenDiffTab(selectedProject.id, file.relPath, {
                 sessionId: alignedSessionId,

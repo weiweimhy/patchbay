@@ -55,6 +55,8 @@ import type {
   FileDiffSummary,
   FileDiffView,
   FileSearchMatch,
+  FileTransferTicketRequest,
+  FileTransferTicketResult,
   FileTreeEntry,
   OpenLocalPathResult,
   ForkSessionInput,
@@ -329,7 +331,12 @@ export interface IPatchbayTransport {
     startLine?: number
     endLine?: number
     externalUrl?: string
+    candidates?: string[]
+    incomplete?: boolean
   }>
+  createFileTransferTicket?(input: FileTransferTicketRequest): Promise<FileTransferTicketResult>
+  /** Resolves a gateway-relative streamPath (e.g. `/api/files/stream/<ticket>`) to an absolute URL on remote transports. */
+  resolveRemoteStreamUrl?(streamPath: string): string | null
   /** Host-only local desktop helper: opens a safe http/https URL in the OS default browser. */
   openExternalUrl?(url: string): Promise<void>
   /** Host-only local desktop helper: reads a non-workspace local file for read-only preview. */

@@ -4,6 +4,16 @@ export interface WorkspaceLinkResolutionResult {
   startLine?: number
   endLine?: number
   externalUrl?: string
+  candidates?: string[]
+  incomplete?: boolean
+}
+
+export interface MarkdownLinkCandidateSelection {
+  target: string
+  candidates: string[]
+  incomplete?: boolean
+  startLine?: number
+  endLine?: number
 }
 
 export interface SessionHandoffCandidate {
@@ -17,6 +27,7 @@ export type MarkdownLinkResolution =
   | { kind: 'anchor'; target: string }
   | { kind: 'handoff'; target: string }
   | { kind: 'workspace'; target: string }
+  | { kind: 'ambiguous'; target: string }
   | { kind: 'external-file'; target: string }
 
 export type MarkdownLinkHandledKind = MarkdownLinkResolution['kind'] | null
@@ -36,11 +47,25 @@ export interface MarkdownLinkRouteDeps {
   openExternal: (url: string) => void
   resolveWorkspaceLink: (projectId: string, href: string) => Promise<WorkspaceLinkResolutionResult>
   openFile: (rel: string, range: { startLine?: number; endLine?: number }) => void | Promise<void>
+  selectCandidate?: (selection: MarkdownLinkCandidateSelection) => void | Promise<void>
   openExternalFile?: (href: string) => void | Promise<void>
   resolveSessionHandoff?: (href: string) => string | null
   openSessionHandoff?: (fileName: string) => void | Promise<void>
   anchorContainer?: AnchorContainerLike | null
   baseFileRelPath?: string
+}
+
+/**
+ * Strips the synthetic `./` prefix added by `resolveInlineCodeFileRef` strictly for
+ * bare `filename:line` inline-code links (e.g. `./ChatPane.tsx:42` -> `ChatPane.tsx:42`),
+ * while leaving genuine explicit relative Markdown links (`./sibling.md`) untouched.
+ */
+export function normalizeCodespanLookupHref(href: string, isCodespanRef: boolean): string {
+  if (!isCodespanRef) return href
+  if (/^\.\/[^/\\]+:\d+(?::\d+)?(?:-\d+(?::\d+)?)?$/.test(href)) {
+    return href.slice(2)
+  }
+  return href
 }
 
 /**
@@ -391,12 +416,30 @@ export async function routeMarkdownHref(
     throw new Error('请先选择文件所属项目')
   }
 
+  const stripLocationSuffix = (rawPath: string): string => {
+    let cleaned = rawPath.trim()
+    const hashIdx = cleaned.indexOf('#')
+    if (hashIdx >= 0) cleaned = cleaned.slice(0, hashIdx)
+    cleaned = cleaned.replace(/:\d+(?::\d+)?(?:-\d+(?::\d+)?)?$/, '')
+    return cleaned.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase()
+  }
+
   let resolved: WorkspaceLinkResolutionResult | null = null
   if (relCandidate) {
     try {
       const candidateRes = await deps.resolveWorkspaceLink(projectId, relCandidate.resolvedHref)
       if (candidateRes.isWorkspaceFile && candidateRes.relPath) {
-        resolved = candidateRes
+        if (
+          !relCandidate.explicitRelative ||
+          stripLocationSuffix(candidateRes.relPath) === stripLocationSuffix(relCandidate.resolvedHref)
+        ) {
+          resolved = candidateRes
+        }
+      } else if (relCandidate.explicitRelative) {
+        resolved = {
+          isWorkspaceFile: false,
+          ...(candidateRes.incomplete ? { incomplete: true } : {})
+        }
       }
     } catch {
       // Fall back to project-root resolution below when not explicitly relative
@@ -404,6 +447,30 @@ export async function routeMarkdownHref(
   }
   if (!resolved && !relCandidate?.explicitRelative) {
     resolved = await deps.resolveWorkspaceLink(projectId, classified.target)
+  }
+  if (
+    resolved &&
+    !resolved.isWorkspaceFile &&
+    Array.isArray(resolved.candidates) &&
+    resolved.candidates.length > 0
+  ) {
+    if (deps.selectCandidate) {
+      await deps.selectCandidate({
+        target: classified.target,
+        candidates: resolved.candidates,
+        incomplete: resolved.incomplete,
+        startLine: resolved.startLine,
+        endLine: resolved.endLine
+      })
+      return 'ambiguous'
+    }
+    const previewList = resolved.candidates.slice(0, 3).join('、')
+    const moreSuffix = resolved.candidates.length > 3 ? ` 等 ${resolved.candidates.length} 个文件` : ''
+    throw new Error(
+      resolved.incomplete
+        ? `搜索范围受限，发现候选文件但无法确认唯一目标（${classified.target}）：${previewList}${moreSuffix}`
+        : `找到多个同名文件，请使用明确路径（${classified.target}）：${previewList}${moreSuffix}`
+    )
   }
   if (!resolved || !resolved.isWorkspaceFile || !resolved.relPath) {
     const externalCandidate =
@@ -416,7 +483,11 @@ export async function routeMarkdownHref(
       await deps.openExternalFile(externalCandidate)
       return 'external-file'
     }
-    throw new Error('链接不是可打开的工作区文件')
+    throw new Error(
+      resolved?.incomplete
+        ? `搜索范围受限，未找到可打开的文件：${classified.target}`
+        : `未在工作区找到可打开的文件：${classified.target}`
+    )
   }
   await deps.openFile(resolved.relPath, {
     startLine: resolved.startLine,

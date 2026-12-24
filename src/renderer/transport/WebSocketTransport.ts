@@ -563,6 +563,7 @@ export class WebSocketTransport implements IPatchbayTransport {
           type: 'auth.hello',
           token: this.token,
           clientKind: this.clientKind,
+          supportsPolicyUpdates: true,
           ...(this.clientVersion ? { clientVersion: this.clientVersion } : {})
         })
       ) {
@@ -796,6 +797,15 @@ export class WebSocketTransport implements IPatchbayTransport {
         }
         this.missedPongs = 0
         this.updateState({ lastPongAt: Date.now() })
+        return
+      }
+      case 'policy.updated': {
+        const prevAllowTerm = this.state.policy?.allowRemoteTerminal === true
+        const nextAllowTerm = frame.policy.allowRemoteTerminal === true
+        this.updateState({ policy: frame.policy })
+        if (this.terminalListeners.size > 0 && prevAllowTerm !== nextAllowTerm) {
+          this.trySendFrame({ type: 'sub.terminal', subscribe: nextAllowTerm })
+        }
         return
       }
       case 'rpc.res': {
@@ -1440,12 +1450,31 @@ export class WebSocketTransport implements IPatchbayTransport {
       relPath,
       worktreePath
     )
-  writeProjectFile = (_input: WriteProjectFileInput): Promise<WriteProjectFileResult> =>
-    Promise.resolve({
-      ok: false,
-      code: 'PERMISSION_DENIED',
-      message: '远端客户端不支持快速编辑保存，仅本地主窗口允许直接写回文件'
-    })
+  writeProjectFile = async (input: WriteProjectFileInput): Promise<WriteProjectFileResult> => {
+    if (this.state.policy?.allowRemoteQuickEdit !== true) {
+      return {
+        ok: false,
+        code: 'PERMISSION_DENIED',
+        message: '主机未开启「允许远端文件轻编辑」，仅本地主窗口或经授权远端允许直接写回文件'
+      }
+    }
+    try {
+      return await this.invokeRpc<WriteProjectFileResult>('writeProjectFile', input)
+    } catch (err) {
+      if (err instanceof WebSocketRpcError && err.code === 'REMOTE_POLICY_DENIED') {
+        return {
+          ok: false,
+          code: 'PERMISSION_DENIED',
+          message: '主机未开启「允许远端文件轻编辑」，请在主机「设置 → 远程访问」中启用后再试'
+        }
+      }
+      return {
+        ok: false,
+        code: 'WRITE_FAILED',
+        message: err instanceof Error ? err.message : '远端保存文件失败'
+      }
+    }
+  }
   searchProjectFiles = (
     projectId: string,
     query: string,
@@ -1466,6 +1495,19 @@ export class WebSocketTransport implements IPatchbayTransport {
       rawHref,
       worktreePath
     )
+
+  createFileTransferTicket = (
+    input: Parameters<NonNullable<IPatchbayTransport['createFileTransferTicket']>>[0]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<NonNullable<IPatchbayTransport['createFileTransferTicket']>>>>(
+      'createFileTransferTicket',
+      input
+    )
+
+  resolveRemoteStreamUrl = (streamPath: string): string | null => {
+    if (!streamPath || !streamPath.startsWith('/')) return null
+    return `${this.state.baseUrl}${streamPath}`
+  }
 
   listSessionDiffs = (sessionId: string) => {
     this.trackSession(sessionId)

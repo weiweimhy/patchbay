@@ -638,7 +638,11 @@ export function useSidebarContextMenu(params: UseSidebarContextMenuParams) {
       })
       const canOpenInExplorer = !caps.isRemote && typeof transport.openLocalPath === 'function'
       const showWorktreeEntries = shouldShowWorktreeEntriesForProject(project)
-      const worktreeCreateDisabledReason = getWorktreeActionDisabledReason(project, caps.isRemote)
+      const worktreeCreateDisabledReason = getWorktreeActionDisabledReason(
+        project,
+        caps.isRemote,
+        caps.canCreateWorktree
+      )
       const linkedWorktreeCount = showWorktreeEntries
         ? countLinkedWorktrees(cur.worktreesByProject[project.id])
         : 0
@@ -1117,7 +1121,7 @@ export function useSidebarContextMenu(params: UseSidebarContextMenuParams) {
       const parentProject = cur.projectById.get(session.projectId) ?? null
       const showForkWorktree = shouldShowWorktreeEntriesForProject(parentProject)
       const forkWorktreeDisabledReason = parentProject
-        ? getWorktreeActionDisabledReason(parentProject, caps.isRemote)
+        ? getWorktreeActionDisabledReason(parentProject, caps.isRemote, caps.canCreateWorktree)
         : '未找到所属项目'
 
       const items: ContextMenuItem[] = [

@@ -73,6 +73,10 @@ export interface RemoteCapabilityFlags {
   commitVcsReason: string | null
   canUseTerminal: boolean
   terminalReason: string | null
+  canQuickEdit: boolean
+  quickEditReason: string | null
+  canCreateWorktree: boolean
+  createWorktreeReason: string | null
   canOpenExternalIde: boolean
   externalIdeReason: string | null
   canModifyHostSettings: boolean
@@ -352,6 +356,10 @@ export function deriveRemoteCapabilities(
       commitVcsReason: null,
       canUseTerminal: true,
       terminalReason: null,
+      canQuickEdit: true,
+      quickEditReason: null,
+      canCreateWorktree: true,
+      createWorktreeReason: null,
       canOpenExternalIde: true,
       externalIdeReason: null,
       canModifyHostSettings: true,
@@ -368,11 +376,17 @@ export function deriveRemoteCapabilities(
   }
 
   const canUseAutoMode = Boolean(policy && !policy.forceApprovalForRemote)
+  const canUseTurboMode = Boolean(
+    policy && !policy.forceApprovalForRemote && policy.allowRemoteTurbo === true
+  )
   const canDiscardOrRevert = Boolean(policy?.allowRemoteDiscard)
   const canCommitVcs = Boolean(policy?.allowRemoteDiscard)
   const canUseTerminal = Boolean(
-    policy?.allowRemoteTerminal && policy?.deviceKind === 'remote-desktop'
+    policy?.allowRemoteTerminal &&
+      (policy.deviceKind === 'remote-desktop' || policy.allowRemoteMobileTerminal === true)
   )
+  const canQuickEdit = Boolean(policy?.allowRemoteQuickEdit)
+  const canCreateWorktree = Boolean(policy?.allowRemoteWorktree)
   const canOpenExternalIde = Boolean(policy?.allowRemoteExternalIde)
 
   return {
@@ -381,8 +395,12 @@ export function deriveRemoteCapabilities(
     autoModeReason: canUseAutoMode
       ? null
       : '主机已开启「远端强制审批」，禁止在远端切换至自动执行模式',
-    canUseTurboMode: false,
-    turboModeReason: '远端连接模式下禁止开启完全权限模式，请在主机端操作',
+    canUseTurboMode,
+    turboModeReason: canUseTurboMode
+      ? null
+      : policy?.forceApprovalForRemote
+        ? '主机已开启「远端强制审批」，禁止在远端开启完全权限模式'
+        : '主机未开启「允许远端完全权限（turbo）」，请在主机「设置 → 远程访问」勾选开启',
     canDiscardOrRevert,
     discardReason: canDiscardOrRevert
       ? null
@@ -394,7 +412,15 @@ export function deriveRemoteCapabilities(
     canUseTerminal,
     terminalReason: canUseTerminal
       ? null
-      : '主机远端安全策略未开放远程终端（需在主机「设置 → 远程访问」勾选允许远端终端）',
+      : '主机远端安全策略未开放远程终端（需在主机「设置 → 远程访问」勾选允许对应设备使用终端）',
+    canQuickEdit,
+    quickEditReason: canQuickEdit
+      ? null
+      : '主机未开启「允许远端文件轻编辑」，请在主机「设置 → 远程访问」勾选开启',
+    canCreateWorktree,
+    createWorktreeReason: canCreateWorktree
+      ? null
+      : '主机未开启「允许远端托管 Worktree」，请在主机「设置 → 远程访问」勾选开启',
     canOpenExternalIde,
     externalIdeReason: canOpenExternalIde
       ? null
@@ -421,13 +447,24 @@ export function summarizePolicyBadges(policy: RemoteEffectivePolicy | null | und
   if (!policy) {
     return [{ label: '策略同步中', allowed: false, title: '等待主机 auth.ok 策略握手' }]
   }
-  return [
+  const allowTurbo = !policy.forceApprovalForRemote && policy.allowRemoteTurbo === true
+  const allowTerminal = Boolean(
+    policy.allowRemoteTerminal &&
+      (policy.deviceKind === 'remote-desktop' || policy.allowRemoteMobileTerminal === true)
+  )
+  const badges: Array<{ label: string; allowed: boolean; title: string }> = [
     {
-      label: policy.forceApprovalForRemote ? '🔒 强制审批' : '⚡ 允许自动',
+      label: policy.forceApprovalForRemote
+        ? '🔒 强制审批'
+        : allowTurbo
+          ? '🚀 完全权限'
+          : '⚡ 允许自动',
       allowed: !policy.forceApprovalForRemote,
       title: policy.forceApprovalForRemote
-        ? '主机强制远端会话走审批，禁切 auto'
-        : '主机允许远端切换 auto 模式'
+        ? '主机强制远端会话走审批，禁切 auto / turbo'
+        : allowTurbo
+          ? '主机已授权远端使用完全权限（turbo）与自动执行模式'
+          : '主机允许远端切换 auto 模式（未开启完全权限 turbo）'
     },
     {
       label: policy.allowRemoteDiscard ? '✓ 允许回撤' : '禁 Discard',
@@ -437,15 +474,11 @@ export function summarizePolicyBadges(policy: RemoteEffectivePolicy | null | und
         : '主机禁用远端高危 Discard / 回撤操作'
     },
     {
-      label:
-        policy.allowRemoteTerminal && policy.deviceKind === 'remote-desktop'
-          ? '✓ 远程终端'
-          : '禁终端',
-      allowed: policy.allowRemoteTerminal && policy.deviceKind === 'remote-desktop',
-      title:
-        policy.allowRemoteTerminal && policy.deviceKind === 'remote-desktop'
-          ? '主机已向远端桌面开放持久化终端'
-          : '主机已禁用远端终端访问'
+      label: allowTerminal ? '✓ 远程终端' : '禁终端',
+      allowed: allowTerminal,
+      title: allowTerminal
+        ? '主机已向当前设备开放持久化终端'
+        : '主机已禁用当前设备的远端终端访问'
     },
     {
       label: policy.allowRemoteExternalIde ? '✓ 外部 IDE' : '禁外部 IDE',
@@ -455,6 +488,21 @@ export function summarizePolicyBadges(policy: RemoteEffectivePolicy | null | und
         : '主机已禁用远端唤起外部 IDE'
     }
   ]
+  if (policy.allowRemoteQuickEdit) {
+    badges.push({
+      label: '✓ 轻编辑',
+      allowed: true,
+      title: '主机允许远端对项目文本文件执行快速编辑保存'
+    })
+  }
+  if (policy.allowRemoteWorktree) {
+    badges.push({
+      label: '✓ Worktree',
+      allowed: true,
+      title: '主机允许远端创建、绑定及 Fork 到托管 Git Worktree（删除与清理仅限主机端）'
+    })
+  }
+  return badges
 }
 
 export function formatSnapshotSyncReason(reason?: WsSnapshotSyncEvent['reason']): string {

@@ -19,15 +19,16 @@ export const SettingsFooter: React.FC = () => {
   } = useSettingsDraft()
 
   const showSaveFooter =
-    settingsTab === 'general' ||
-    settingsTab === 'shortcuts' ||
-    settingsTab === 'prompts' ||
-    settingsTab === 'agent' ||
-    settingsTab === 'workbench' ||
-    settingsTab === 'context' ||
-    settingsTab === 'cache' ||
-    isDirty ||
-    promptEditorDirty
+    settingsTab !== 'remote' &&
+    (settingsTab === 'general' ||
+      settingsTab === 'shortcuts' ||
+      settingsTab === 'prompts' ||
+      settingsTab === 'agent' ||
+      settingsTab === 'workbench' ||
+      settingsTab === 'context' ||
+      settingsTab === 'cache' ||
+      isDirty ||
+      promptEditorDirty)
 
   if (!showSaveFooter) return null
 

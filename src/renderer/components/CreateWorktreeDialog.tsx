@@ -96,7 +96,9 @@ export const CreateWorktreeDialog: React.FC<CreateWorktreeDialogProps> = ({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const disabledReason = project ? getWorktreeActionDisabledReason(project, caps.isRemote) : '未找到目标项目'
+  const disabledReason = project
+    ? getWorktreeActionDisabledReason(project, caps.isRemote, caps.canCreateWorktree)
+    : '未找到目标项目'
   const isFork = request?.mode === 'fork-session'
   const isActionAllowed = disabledReason === null && (!isFork || Boolean(sourceSession))
 

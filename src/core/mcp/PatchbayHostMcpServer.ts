@@ -54,6 +54,9 @@ export interface HostMcpEndpoint {
 export interface HostMcpTurnSecurityContext {
   isRemoteTriggered: boolean
   forceApproval: boolean
+  allowRemoteTurbo?: boolean
+  allowRemoteWorktree?: boolean
+  remoteDeviceId?: string
 }
 
 export interface PatchbayHostMcpCore {
@@ -99,7 +102,12 @@ export interface PatchbayHostMcpCore {
       mode?: UnifiedMode
       model?: string | null
     },
-    opts?: { isRemoteTriggered?: boolean; forceApproval?: boolean }
+    opts?: {
+      isRemoteTriggered?: boolean
+      forceApproval?: boolean
+      allowRemoteTurbo?: boolean
+      remoteDeviceId?: string
+    }
   ): Promise<void>
   notifySessionWorkspaceMeta(session: Session): void
 }
@@ -127,7 +135,8 @@ export const PATCHBAY_HOST_SYSTEM_INSTRUCTION = [
   '  - `update_session`: update a session\'s title, pinned state, tags, groupId, or archived state.',
   '  - `list_projects`: list available Patchbay projects to locate a `projectId`.',
   '  - `list_worktrees`: list Git worktrees and their bound sessions for a Git project (read-only; worktree deletion is only available in the Patchbay desktop UI).',
-  '- Keep using in-turn subagent tools (`invoke_subagent`) for subagents inside the current turn; use `patchbay` `create_session` when the user wants a separate top-level session.'
+  '- Keep using in-turn subagent tools (`invoke_subagent`) for subagents inside the current turn; use `patchbay` `create_session` when the user wants a separate top-level session.',
+  '- When citing an existing workspace file in Markdown, prefer an explicit Markdown link using its exact workspace-relative path with forward slashes, the filename as label, and `#L10-L20` when referencing lines (e.g. `[foo.ts](src/utils/foo.ts#L10)`). If the exact path is unknown, use plain text or inline code without inventing a path.'
 ].join('\n')
 
 interface JsonRpcRequest {
@@ -1135,6 +1144,9 @@ export class PatchbayHostMcpServer {
     }
 
     const security = this.core.getTurnSecurityContext(callingSessionId)
+    if (worktree && security.isRemoteTriggered && security.allowRemoteWorktree !== true) {
+      throw new Error('主机远端策略未开启「允许远端托管 Worktree」，禁止通过宿主 MCP 创建或绑定 Worktree。')
+    }
     let requestedMode = normalizeNullableUnifiedMode(args.mode) ?? undefined
     if (args.mode !== undefined && args.mode !== null && args.mode !== '' && !requestedMode) {
       throw new Error(`Unsupported mode: ${String(args.mode)}`)
@@ -1161,6 +1173,13 @@ export class PatchbayHostMcpServer {
     } else if (effectiveCandidate === 'turbo' && callingSession.mode !== 'turbo') {
       requestedMode = 'approve-edits'
       modeClampedReason = '为防止权限提升，非完全权限会话不可创建 turbo 会话，已降级为 approve-edits。'
+    } else if (
+      effectiveCandidate === 'turbo' &&
+      security.isRemoteTriggered &&
+      security.allowRemoteTurbo !== true
+    ) {
+      requestedMode = 'auto'
+      modeClampedReason = '主机未授权远端完全权限（turbo），新会话已钳制为 auto。'
     }
 
     const effectiveEngineForModel: EngineId = engine ?? targetProject.defaultEngine ?? callingSession.engine
@@ -1206,7 +1225,9 @@ export class PatchbayHostMcpServer {
           security.isRemoteTriggered || security.forceApproval
             ? {
                 isRemoteTriggered: security.isRemoteTriggered,
-                forceApproval: security.forceApproval
+                forceApproval: security.forceApproval,
+                allowRemoteTurbo: security.allowRemoteTurbo === true,
+                ...(security.remoteDeviceId ? { remoteDeviceId: security.remoteDeviceId } : {})
               }
             : undefined
         )

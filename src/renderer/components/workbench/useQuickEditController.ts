@@ -80,6 +80,7 @@ export interface UseQuickEditControllerParams {
   tab: WorkbenchTab
   isDetachedWindow: boolean
   isRemote: boolean
+  canQuickEditRemote?: boolean
   onAfterSave?: (file: FileContentResult, changed: boolean) => void
 }
 
@@ -143,6 +144,7 @@ export function formatQuickEditBlockReason(reason?: FileEditBlockReason | null):
 export function resolveQuickEditCapability(input: {
   isDetachedWindow?: boolean
   isRemote?: boolean
+  canQuickEditRemote?: boolean
   isExternal?: boolean
   file: Pick<FileContentResult, 'editability' | 'sha256' | 'isBinary' | 'truncated' | 'isExternal'>
 }): QuickEditCapability {
@@ -153,11 +155,11 @@ export function resolveQuickEditCapability(input: {
       disabledReason: '独立审阅副窗仅支持只读预览，请在主窗口进行快速编辑'
     }
   }
-  if (input.isRemote) {
+  if (input.isRemote && !input.canQuickEditRemote) {
     return {
       visible: false,
       allowed: false,
-      disabledReason: '远程连接模式下主机文件仅支持只读预览'
+      disabledReason: '主机未开启「允许远端文件轻编辑」，远程连接模式下主机文件仅支持只读预览'
     }
   }
   if (input.isExternal || input.file.isExternal) {
@@ -324,6 +326,7 @@ export function useQuickEditController({
   tab,
   isDetachedWindow,
   isRemote,
+  canQuickEditRemote = false,
   onAfterSave
 }: UseQuickEditControllerParams): QuickEditController {
   const isExternalFile = Boolean(tab.isExternal || file.isExternal)
@@ -357,10 +360,11 @@ export function useQuickEditController({
       resolveQuickEditCapability({
         isDetachedWindow,
         isRemote,
+        canQuickEditRemote,
         isExternal: isExternalFile,
         file
       }),
-    [isDetachedWindow, isRemote, isExternalFile, file]
+    [isDetachedWindow, isRemote, canQuickEditRemote, isExternalFile, file]
   )
 
   const isEditing = Boolean(draft) && capability.visible

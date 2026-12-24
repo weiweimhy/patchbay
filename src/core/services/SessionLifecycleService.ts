@@ -1597,7 +1597,12 @@ export class SessionLifecycleService {
 
   async switchSessionEngine(
     input: SwitchSessionEngineInput,
-    opts?: { isRemoteTriggered?: boolean; forceApproval?: boolean }
+    opts?: {
+      isRemoteTriggered?: boolean
+      forceApproval?: boolean
+      allowRemoteTurbo?: boolean
+      remoteDeviceId?: string
+    }
   ): Promise<SwitchSessionEngineResult> {
     this.assertSessionAvailable(input.sourceSessionId)
     const created = this.deps.handoffPack.createSwitchedSession(input)

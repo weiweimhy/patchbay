@@ -11,6 +11,7 @@ export const PRODUCTION_RENDERER_CSP_DIRECTIVES: readonly string[] = [
   "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
   "media-src 'self' data: blob:",
+  "frame-src 'self' blob:",
   "connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*",
   "object-src 'none'",
   "base-uri 'self'",

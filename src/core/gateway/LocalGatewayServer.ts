@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
@@ -9,9 +10,10 @@ import type {
   GatewayAuthErrorCode, GatewayClientFrame, GatewayServerFrame, PairedDeviceInfo,
   RemoteAuditEntry, RemoteDeviceSecurityEvent, RemoteGatewayStatus
 } from '@shared/gateway'
-import type { SwitchSessionEngineInput } from '@shared/types'
+import type { FileTransferTicketRequest, FileTransferTicketResult, SwitchSessionEngineInput } from '@shared/types'
 import { DEFAULT_REMOTE_GATEWAY, type SettingsStore } from '../config/SettingsStore'
 import { resolveProjectFile, resolveSafeProjectPath } from '../files/FileTreeService'
+import { isSafeInlineStreamMimeType } from '../files/RichFilePreviewService'
 import {
   getSessionMessagesAsync,
   getWorkspaceAsync,
@@ -29,6 +31,86 @@ import {
 } from './LanTlsCertService'
 import type { RemotePolicyGuard } from './RemotePolicyGuard'
 
+interface RemoteTransferTarget {
+  absPath: string
+  relPath: string
+  fileName: string
+  mimeType: string
+  size: number
+  mtimeMs: number
+}
+
+interface FileTransferTicketRecord extends RemoteTransferTarget {
+  ticket: string
+  deviceId: string
+  purpose: 'download' | 'stream'
+  expiresAt: number
+  usesRemaining: number
+}
+
+const FILE_TICKET_TTL_MS = 120_000
+const MAX_FILE_TICKETS_PER_DEVICE = 32
+const MAX_FILE_TICKETS_TOTAL = 256
+const FILE_STREAM_ROUTE_PREFIX = '/api/files/stream/'
+const FILE_TICKET_RE = /^[a-f0-9]{64}$/
+
+function buildSafeContentDisposition(fileName: string): string {
+  const cleaned = fileName.replace(/[\x00-\x1f\x7f"\\]/g, '_').trim() || 'download'
+  const asciiFallback = cleaned.replace(/[^\x20-\x7e]/g, '_') || 'download'
+  const encodedUtf8 = encodeURIComponent(cleaned).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
+  )
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedUtf8}`
+}
+
+function parseSingleByteRange(
+  rangeHeader: string,
+  totalSize: number
+): { ok: true; start: number; end: number } | { ok: false } {
+  const trimmed = rangeHeader.trim()
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(trimmed)
+  if (!match) return { ok: false }
+  const [, rawStart, rawEnd] = match
+  if (!rawStart && !rawEnd) return { ok: false }
+  if (totalSize <= 0) return { ok: false }
+  if (!rawStart) {
+    const suffixLen = Number.parseInt(rawEnd!, 10)
+    if (!Number.isSafeInteger(suffixLen) || suffixLen <= 0) return { ok: false }
+    const start = Math.max(0, totalSize - suffixLen)
+    return { ok: true, start, end: totalSize - 1 }
+  }
+  const start = Number.parseInt(rawStart, 10)
+  const end = rawEnd ? Number.parseInt(rawEnd, 10) : totalSize - 1
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 0 ||
+    start >= totalSize ||
+    end < start
+  ) {
+    return { ok: false }
+  }
+  return { ok: true, start, end: Math.min(end, totalSize - 1) }
+}
+
+interface RemoteFileHandlers {
+  listDirectory: (projectId: string, relDir?: string, worktreePath?: string | null) => Promise<unknown>
+  readProjectFile: (projectId: string, relPath: string, worktreePath?: string | null) => Promise<unknown>
+  searchProjectFiles: (
+    projectId: string,
+    query: string,
+    limit?: number,
+    options?: { includeDirectories?: boolean; worktreePath?: string | null }
+  ) => Promise<unknown>
+  resolveWorkspaceLink: (projectId: string, rawHref: string, worktreePath?: string | null) => Promise<unknown>
+  resolveTransferTarget?: (
+    projectId: string,
+    relPath: string,
+    worktreePath?: string | null
+  ) => Promise<RemoteTransferTarget>
+}
+
 interface GatewayOptions {
   core: PatchbayCore
   pairing: DevicePairingService
@@ -40,6 +122,7 @@ interface GatewayOptions {
   staticDir?: string | null
   authTimeoutMs?: number
   diagnostics?: DiagnosticLogger
+  remoteFiles?: RemoteFileHandlers
   onStatusChanged?: (status: RemoteGatewayStatus) => void
   onDeviceSecurityEvent?: (event: RemoteDeviceSecurityEvent) => void
 }
@@ -47,6 +130,7 @@ interface Connection {
   ws: WebSocket
   remoteAddr: string | null
   isLanTls?: boolean
+  supportsPolicyUpdates?: boolean
   device?: PairedDeviceInfo
   timer?: NodeJS.Timeout
   authenticating?: boolean
@@ -162,6 +246,8 @@ export class LocalGatewayServer {
   private removeProjectRelocatedListener?: () => void
   private readonly connections = new Map<WebSocket, Connection>()
   private readonly devices = new Map<string, Set<Connection>>()
+  private readonly fileTickets = new Map<string, FileTransferTicketRecord>()
+  private readonly activeFileStreamsByDevice = new Map<string, Set<fs.ReadStream>>()
   private startedAt: number | null = null
   private lastError: string | null = null
 
@@ -213,6 +299,25 @@ export class LocalGatewayServer {
 
   activeConnectionCounts(): Map<string, number> {
     return new Map(Array.from(this.devices, ([id, conns]) => [id, conns.size]))
+  }
+
+  /**
+   * Pushes updated effective remote policies to all currently authenticated remote connections
+   * and immediately tears down unauthorized terminal subscriptions.
+   */
+  broadcastPolicyUpdated(): void {
+    const cfg = this.config
+    for (const conn of this.connections.values()) {
+      if (!conn.device) continue
+      const policy = this.options.policyGuard.effectivePolicy(cfg, conn.device.deviceKind)
+      if (!policy.allowRemoteTerminal && conn.unsubTerminal) {
+        conn.unsubTerminal()
+        conn.unsubTerminal = undefined
+      }
+      if (conn.supportsPolicyUpdates) {
+        send(conn.ws, { type: 'policy.updated', policy })
+      }
+    }
   }
 
   private runLanExclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -627,6 +732,13 @@ export class LocalGatewayServer {
       return json(res, 200, { deviceId, token, hostEpochId: this.options.hostEpochId,
         policy: this.options.policyGuard.effectivePolicy(this.config, deviceKind) })
     }
+    if (
+      route.startsWith(FILE_STREAM_ROUTE_PREFIX) &&
+      (req.method === 'GET' || req.method === 'HEAD')
+    ) {
+      await this.handleFileStreamHttp(req, res, route.slice(FILE_STREAM_ROUTE_PREFIX.length))
+      return
+    }
     if (isLanTls) {
       return json(res, 404, { error: 'Not Found' })
     }
@@ -663,7 +775,7 @@ export class LocalGatewayServer {
       'Content-Type': mime[ext] ?? 'application/octet-stream',
       'Cache-Control': cacheControl,
       'Content-Security-Policy':
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' data: blob:; frame-src 'self' blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
       'X-Content-Type-Options': 'nosniff'
     })
     if (req.method === 'HEAD') res.end()
@@ -719,6 +831,7 @@ export class LocalGatewayServer {
               return this.authError(conn, auth.code, auth.code === 'REVOKED' ? 4003 : 4001, auth.deviceId)
             }
             conn.device = auth.device
+            conn.supportsPolicyUpdates = frame.supportsPolicyUpdates === true
             clearTimeout(conn.timer)
             const { id, name, deviceKind } = auth.device
             let group = this.devices.get(id)
@@ -848,6 +961,9 @@ export class LocalGatewayServer {
     let inheritedMode
     let activeTurnContext
     if (method === 'sendPrompt' && typeof rawInput.sessionId === 'string') inheritedMode = core.repo.getSession(rawInput.sessionId)?.mode
+    if ((method === 'resumeSession' || method === 'triggerCompact') && typeof frame.args[0] === 'string') {
+      inheritedMode = core.repo.getSession(frame.args[0])?.mode
+    }
     if (method === 'steerSession' && typeof rawInput.sessionId === 'string') {
       const ctx = core.getActiveTurnPolicyContext(rawInput.sessionId)
       inheritedMode = ctx.sessionMode
@@ -915,10 +1031,52 @@ export class LocalGatewayServer {
         if (method === 'sendPrompt') {
           data = await core.startPromptAsync(
             input as Parameters<PatchbayCore['sendPrompt']>[0],
-            { isRemoteTriggered: true, forceApproval: this.config.forceApprovalForRemote }
+            {
+              isRemoteTriggered: true,
+              forceApproval: this.config.forceApprovalForRemote,
+              allowRemoteTurbo: policyGuard.isRemoteTurboEnabled(this.config),
+              remoteDeviceId: conn.device!.id
+            }
           )
+        } else if (method === 'setSessionMode') {
+          data = await core.setSessionMode(args[0] as string, args[1] as UnifiedMode, {
+            isRemoteTriggered: true
+          })
         } else if (method === 'switchSessionEngine') {
-          data = await core.switchSessionEngineFromRemote(parseSwitchSessionEngineInput(input))
+          data = await core.switchSessionEngineFromRemote(
+            parseSwitchSessionEngineInput(input),
+            conn.device!.id
+          )
+        } else if (method === 'listDirectory' && this.options.remoteFiles) {
+          data = await this.options.remoteFiles.listDirectory(
+            args[0] as string,
+            args[1] as string | undefined,
+            args[2] as string | null | undefined
+          )
+        } else if (method === 'readProjectFile' && this.options.remoteFiles) {
+          data = await this.options.remoteFiles.readProjectFile(
+            args[0] as string,
+            args[1] as string,
+            args[2] as string | null | undefined
+          )
+        } else if (method === 'searchProjectFiles' && this.options.remoteFiles) {
+          data = await this.options.remoteFiles.searchProjectFiles(
+            args[0] as string,
+            args[1] as string,
+            args[2] as number | undefined,
+            args[3] as { includeDirectories?: boolean; worktreePath?: string | null } | undefined
+          )
+        } else if (method === 'resolveWorkspaceLink' && this.options.remoteFiles) {
+          data = await this.options.remoteFiles.resolveWorkspaceLink(
+            args[0] as string,
+            args[1] as string,
+            args[2] as string | null | undefined
+          )
+        } else if (method === 'createFileTransferTicket') {
+          data = await this.issueFileTransferTicket(
+            conn.device!.id,
+            args[0] as FileTransferTicketRequest
+          )
         } else if (method === 'searchSessionMessages') {
           data = await searchSessionMessagesAsync(
             core,
@@ -982,7 +1140,192 @@ export class LocalGatewayServer {
     }
   }
 
+  private pruneExpiredFileTickets(now = Date.now()): void {
+    for (const [key, rec] of this.fileTickets) {
+      if (rec.expiresAt <= now || rec.usesRemaining <= 0) {
+        this.fileTickets.delete(key)
+      }
+    }
+  }
+
+  private revokeDeviceFileTransfers(deviceId: string): void {
+    for (const [key, rec] of this.fileTickets) {
+      if (rec.deviceId === deviceId) {
+        this.fileTickets.delete(key)
+      }
+    }
+    const streams = this.activeFileStreamsByDevice.get(deviceId)
+    if (streams) {
+      for (const stream of streams) {
+        try {
+          stream.destroy()
+        } catch {
+          // ignore stream destruction race
+        }
+      }
+      this.activeFileStreamsByDevice.delete(deviceId)
+    }
+  }
+
+  private async issueFileTransferTicket(
+    deviceId: string,
+    input: FileTransferTicketRequest
+  ): Promise<FileTransferTicketResult> {
+    if (!this.options.remoteFiles?.resolveTransferTarget) {
+      throw new Error('文件传输服务未初始化')
+    }
+    const target = await this.options.remoteFiles.resolveTransferTarget(
+      input.projectId,
+      input.relPath,
+      input.worktreePath
+    )
+    const now = Date.now()
+    this.pruneExpiredFileTickets(now)
+    let deviceCount = 0
+    for (const rec of this.fileTickets.values()) {
+      if (rec.deviceId === deviceId) deviceCount += 1
+    }
+    if (deviceCount >= MAX_FILE_TICKETS_PER_DEVICE || this.fileTickets.size >= MAX_FILE_TICKETS_TOTAL) {
+      // Evict oldest ticket for this device or globally to avoid blocking legitimate retries
+      for (const [key, rec] of this.fileTickets) {
+        if (deviceCount >= MAX_FILE_TICKETS_PER_DEVICE && rec.deviceId !== deviceId) continue
+        this.fileTickets.delete(key)
+        break
+      }
+    }
+    const ticket = crypto.randomBytes(32).toString('hex')
+    const expiresAt = now + FILE_TICKET_TTL_MS
+    const rec: FileTransferTicketRecord = {
+      ...target,
+      ticket,
+      deviceId,
+      purpose: input.purpose,
+      expiresAt,
+      usesRemaining: input.purpose === 'download' ? 1 : 200
+    }
+    this.fileTickets.set(ticket, rec)
+    return {
+      ticket,
+      streamPath: `${FILE_STREAM_ROUTE_PREFIX}${ticket}`,
+      expiresAt,
+      fileName: target.fileName,
+      mimeType: target.mimeType,
+      size: target.size,
+      purpose: input.purpose
+    }
+  }
+
+  private async handleFileStreamHttp(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    rawTicket: string
+  ): Promise<void> {
+    if (!FILE_TICKET_RE.test(rawTicket)) {
+      return json(res, 404, { error: 'Not Found' })
+    }
+    const now = Date.now()
+    this.pruneExpiredFileTickets(now)
+    const rec = this.fileTickets.get(rawTicket)
+    if (!rec || rec.expiresAt <= now || rec.usesRemaining <= 0) {
+      this.fileTickets.delete(rawTicket)
+      return json(res, 404, { error: 'Transfer ticket expired or invalid' })
+    }
+    let st: fs.Stats
+    try {
+      st = await fs.promises.stat(rec.absPath)
+    } catch {
+      this.fileTickets.delete(rawTicket)
+      return json(res, 404, { error: 'File no longer available' })
+    }
+    if (!st.isFile()) {
+      this.fileTickets.delete(rawTicket)
+      return json(res, 403, { error: 'Forbidden' })
+    }
+    if (st.size !== rec.size || Math.floor(st.mtimeMs) !== Math.floor(rec.mtimeMs)) {
+      this.fileTickets.delete(rawTicket)
+      return json(res, 409, { error: 'File changed on disk; please retry' })
+    }
+
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined
+    let start = 0
+    let end = Math.max(0, rec.size - 1)
+    let isPartial = false
+    if (rangeHeader) {
+      const parsedRange = parseSingleByteRange(rangeHeader, rec.size)
+      if (!parsedRange.ok) {
+        res.writeHead(416, {
+          'Content-Range': `bytes */${rec.size}`,
+          'Cache-Control': 'private, no-store',
+          'X-Content-Type-Options': 'nosniff'
+        })
+        res.end()
+        return
+      }
+      start = parsedRange.start
+      end = parsedRange.end
+      isPartial = true
+    }
+
+    // Consume ticket use on GET (HEAD probes do not burn single-use downloads)
+    if (req.method === 'GET') {
+      rec.usesRemaining -= 1
+      if (rec.usesRemaining <= 0) {
+        this.fileTickets.delete(rawTicket)
+      }
+    }
+
+    const allowInline =
+      rec.purpose === 'stream' && isSafeInlineStreamMimeType(rec.mimeType)
+    const contentLength = rec.size === 0 ? 0 : end - start + 1
+    const headers: Record<string, string | number> = {
+      'Content-Type': allowInline ? rec.mimeType : 'application/octet-stream',
+      'Content-Length': contentLength,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'private, no-store',
+      'Referrer-Policy': 'no-referrer',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox"
+    }
+    if (!allowInline) {
+      headers['Content-Disposition'] = buildSafeContentDisposition(rec.fileName)
+    }
+    if (isPartial) {
+      headers['Content-Range'] = `bytes ${start}-${end}/${rec.size}`
+    }
+
+    res.writeHead(isPartial ? 206 : 200, headers)
+    if (req.method === 'HEAD' || rec.size === 0) {
+      res.end()
+      return
+    }
+
+    const readStream = fs.createReadStream(rec.absPath, { start, end })
+    let deviceStreams = this.activeFileStreamsByDevice.get(rec.deviceId)
+    if (!deviceStreams) {
+      deviceStreams = new Set()
+      this.activeFileStreamsByDevice.set(rec.deviceId, deviceStreams)
+    }
+    deviceStreams.add(readStream)
+    const cleanupStream = () => {
+      deviceStreams?.delete(readStream)
+      if (deviceStreams && deviceStreams.size === 0) {
+        this.activeFileStreamsByDevice.delete(rec.deviceId)
+      }
+    }
+    req.once('close', () => {
+      if (!res.writableEnded) readStream.destroy()
+    })
+    try {
+      await pipeline(readStream, res)
+    } catch {
+      // Client abort or device revocation destroys stream cleanly
+    } finally {
+      cleanupStream()
+    }
+  }
+
   disconnectDevice(deviceId: string, reason: string): void {
+    this.revokeDeviceFileTransfers(deviceId)
     for (const conn of this.devices.get(deviceId) ?? []) {
       this.release(conn)
       send(conn.ws, { type: 'session.revoked', reason })
@@ -1025,6 +1368,17 @@ export class LocalGatewayServer {
     this.removeProjectRelocatedListener = undefined
     this.stopLanTlsSync()
     this.lanLastError = null
+    this.fileTickets.clear()
+    for (const streams of this.activeFileStreamsByDevice.values()) {
+      for (const stream of streams) {
+        try {
+          stream.destroy()
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.activeFileStreamsByDevice.clear()
     for (const conn of this.connections.values()) { this.release(conn); conn.ws.terminate() }
     for (const ws of this.wsServer?.clients ?? []) ws.terminate()
     this.wsServer?.close()

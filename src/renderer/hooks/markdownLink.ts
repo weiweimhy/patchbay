@@ -1,4 +1,5 @@
 import type { MouseEvent } from 'react'
+import { useContextMenuStore } from '../stores/contextMenuStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import {
   classifyMarkdownHref,
@@ -6,9 +7,11 @@ import {
   dispatchExternalHref,
   isLikelyExternalLocalHref,
   matchSessionHandoffHref,
+  normalizeCodespanLookupHref,
   routeMarkdownHref,
   scrollToMarkdownAnchor,
   slugifyMarkdownHeading,
+  type MarkdownLinkCandidateSelection,
   type MarkdownLinkHandledKind,
   type MarkdownLinkResolution,
   type SessionHandoffCandidate
@@ -20,8 +23,10 @@ export {
   dispatchExternalHref,
   isLikelyExternalLocalHref,
   matchSessionHandoffHref,
+  normalizeCodespanLookupHref,
   scrollToMarkdownAnchor,
   slugifyMarkdownHeading,
+  type MarkdownLinkCandidateSelection,
   type MarkdownLinkHandledKind,
   type MarkdownLinkResolution,
   type SessionHandoffCandidate
@@ -51,8 +56,20 @@ export interface HandleMarkdownLinkOptions {
   resolveSessionHandoff?: (href: string) => string | null
   openSessionHandoff?: (fileName: string) => void | Promise<void>
   openExternalFile?: (href: string) => void | Promise<void>
+  selectCandidate?: (selection: MarkdownLinkCandidateSelection) => void | Promise<void>
   baseFileRelPath?: string
   worktreePath?: string | null
+}
+
+function resolveMenuAnchorPoint(event: MouseEvent, anchor: Element | null): { x: number; y: number } {
+  if (event.clientX !== 0 || event.clientY !== 0) {
+    return { x: event.clientX, y: event.clientY }
+  }
+  const rect = anchor?.getBoundingClientRect?.()
+  if (rect) {
+    return { x: Math.round(rect.left), y: Math.round(rect.bottom + 4) }
+  }
+  return { x: 24, y: 24 }
 }
 
 export async function handleMarkdownLink(
@@ -63,24 +80,49 @@ export async function handleMarkdownLink(
 ): Promise<MarkdownLinkHandledKind> {
   const targetEl = event.target as Element | null
   const anchor = targetEl?.closest?.('a') ?? null
-  const href = anchor?.getAttribute('href')
-  if (!href) return null
+  const rawHref = anchor?.getAttribute('href')
+  if (!rawHref) return null
   event.preventDefault()
 
+  const isCodespanRef = anchor?.getAttribute('data-file-ref') === 'codespan'
+  const href = normalizeCodespanLookupHref(rawHref, isCodespanRef)
+  const menuPoint = resolveMenuAnchorPoint(event, anchor)
   const anchorContainer =
     anchor?.closest('.md-body') ??
     (event.currentTarget instanceof Element ? event.currentTarget : null) ??
     (typeof document !== 'undefined' ? document : null)
 
+  const defaultSelectCandidate = (selection: MarkdownLinkCandidateSelection): void => {
+    const title = selection.incomplete
+      ? `搜索范围受限（找到 ${selection.candidates.length} 个候选）· 选择打开`
+      : `找到 ${selection.candidates.length} 个同名文件 · 选择打开`
+    useContextMenuStore.getState().openMenu({
+      x: menuPoint.x,
+      y: menuPoint.y,
+      title,
+      items: selection.candidates.map((relPath, idx) => ({
+        id: `md-candidate-${idx}-${relPath}`,
+        label: relPath,
+        onSelect: () => {
+          void openFile(relPath, {
+            startLine: selection.startLine,
+            endLine: selection.endLine
+          })
+        }
+      }))
+    })
+  }
+
   return routeMarkdownHref(href, projectId, {
     openExternal: (url) => {
       openExternalHref(url)
     },
-    resolveWorkspaceLink: (pid, rawHref) =>
+    resolveWorkspaceLink: (pid, targetHref) =>
       options?.worktreePath
-        ? transport.resolveWorkspaceLink(pid, rawHref, options.worktreePath)
-        : transport.resolveWorkspaceLink(pid, rawHref),
+        ? transport.resolveWorkspaceLink(pid, targetHref, options.worktreePath)
+        : transport.resolveWorkspaceLink(pid, targetHref),
     openFile,
+    selectCandidate: options?.selectCandidate ?? defaultSelectCandidate,
     openExternalFile: options?.openExternalFile,
     resolveSessionHandoff: options?.resolveSessionHandoff,
     openSessionHandoff: options?.openSessionHandoff,

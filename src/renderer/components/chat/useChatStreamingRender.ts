@@ -14,6 +14,7 @@ import {
   handleMarkdownLink,
   isLikelyExternalLocalHref,
   matchSessionHandoffHref,
+  normalizeCodespanLookupHref,
   openExternalHref
 } from '../../hooks/markdownLink'
 import type { StreamingTurnState } from '../../stores/chatStore'
@@ -494,7 +495,10 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
           endLine: range?.endLine,
           openTabWhenBinary: false
         })
-        if (content.isBinary && !content.imagePreview && typeof transport.openLocalPath === 'function') {
+        const hasRichInline = Boolean(
+          content.imagePreview || (content.richPreview && content.richPreview.kind !== 'binary-hex')
+        )
+        if (content.isBinary && !hasRichInline && typeof transport.openLocalPath === 'function') {
           const res = await transport.openLocalPath(content.absPath)
           pushToast({
             tone: 'info',
@@ -988,10 +992,40 @@ export function useChatStreamingRender(params: UseChatStreamingRenderParams) {
       try {
         const hasProjectSession = Boolean(activeSession && activeSession.projectId === activeProject.id)
         const wtPath = hasProjectSession ? (activeSession!.worktreePath ?? null) : null
+        const lookupHref = normalizeCodespanLookupHref(
+          href,
+          target.getAttribute('data-file-ref') === 'codespan'
+        )
         const resolved = wtPath
-          ? await transport.resolveWorkspaceLink(activeProject.id, href, wtPath)
-          : await transport.resolveWorkspaceLink(activeProject.id, href)
+          ? await transport.resolveWorkspaceLink(activeProject.id, lookupHref, wtPath)
+          : await transport.resolveWorkspaceLink(activeProject.id, lookupHref)
         if (!resolved.isWorkspaceFile || !resolved.relPath) {
+          if (Array.isArray(resolved.candidates) && resolved.candidates.length > 0) {
+            const title = resolved.incomplete
+              ? `搜索范围受限（找到 ${resolved.candidates.length} 个候选）· 选择打开`
+              : `找到 ${resolved.candidates.length} 个同名文件 · 选择打开`
+            openMenu({
+              x: clientX,
+              y: clientY,
+              title,
+              items: [
+                ...resolved.candidates.map((relPath, idx) => ({
+                  id: `md-ctx-candidate-${idx}-${relPath}`,
+                  label: relPath,
+                  onSelect: () => {
+                    void openFilePreview(activeProject.id, relPath, {
+                      startLine: resolved.startLine,
+                      endLine: resolved.endLine,
+                      ...(hasProjectSession ? { worktreePath: wtPath } : {})
+                    })
+                    if (opts?.closeHandoffOnWorkspace) closeHandoffDrawer()
+                  }
+                })),
+                ...selectionTailItems
+              ]
+            })
+            return
+          }
           if (resolved.externalUrl && /^(?:https?:\/\/|mailto:)/i.test(resolved.externalUrl)) {
             const extUrl = resolved.externalUrl
             openMenu({

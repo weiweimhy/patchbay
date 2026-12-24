@@ -6,12 +6,14 @@ import './mobile.css'
 import { useShallow } from 'zustand/react/shallow'
 import {
   FileDiff,
+  FolderTree,
   LayoutDashboard,
   LogOut,
   MessageSquare,
   Monitor,
   RefreshCw,
   ShieldAlert,
+  Terminal,
   X
 } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'
@@ -25,10 +27,12 @@ import { pushModalEscape } from '../utils/modalEscapeStack'
 import { MobileBoardTab } from './MobileBoardTab'
 import { MobileChangesTab } from './MobileChangesTab'
 import { MobileChatTab } from './MobileChatTab'
+import { MobileFilesTab } from './MobileFilesTab'
+import { MobileTerminalTab } from './MobileTerminalTab'
 import { bindMobileVisualViewportHeight } from './mobileViewport'
 import { computeRetryCountdownSeconds, detectWeakNetworkState } from './weakNetworkHelpers'
 
-export type MobileTabId = 'board' | 'chat' | 'changes'
+export type MobileTabId = 'board' | 'chat' | 'changes' | 'files' | 'terminal'
 
 interface MobilePwaShellProps {
   connectionState: WsConnectionState | null
@@ -92,8 +96,21 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
   const [visitedTabs, setVisitedTabs] = useState<Record<MobileTabId, boolean>>({
     board: true,
     chat: false,
-    changes: false
+    changes: false,
+    files: false,
+    terminal: false
   })
+  const canUseMobileTerminal = Boolean(
+    connectionState?.policy?.allowRemoteTerminal &&
+      (connectionState.policy.deviceKind === 'remote-desktop' ||
+        connectionState.policy.allowRemoteMobileTerminal === true)
+  )
+
+  useEffect(() => {
+    if (!canUseMobileTerminal && activeTab === 'terminal') {
+      setActiveTab('board')
+    }
+  }, [canUseMobileTerminal, activeTab])
   const [manualDataSaver, setManualDataSaver] = useState(false)
   const [netInfo, setNetInfo] = useState(readNavigatorNetwork)
   const [signOutSheetOpen, setSignOutSheetOpen] = useState(false)
@@ -414,9 +431,27 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
             />
           </div>
         )}
+        {visitedTabs.files && (
+          <div
+            className="mobile-tab-pane"
+            hidden={activeTab !== 'files'}
+            aria-hidden={activeTab !== 'files'}
+          >
+            <MobileFilesTab readOnlyDegraded={weakNet.readOnlyHint} />
+          </div>
+        )}
+        {visitedTabs.terminal && canUseMobileTerminal && (
+          <div
+            className="mobile-tab-pane"
+            hidden={activeTab !== 'terminal'}
+            aria-hidden={activeTab !== 'terminal'}
+          >
+            <MobileTerminalTab readOnlyDegraded={weakNet.readOnlyHint} />
+          </div>
+        )}
       </main>
 
-      {/* Bottom 3-Tab Navigation (hidden while composer textarea is focused on mobile) */}
+      {/* Bottom Tab Navigation (hidden while composer textarea is focused on mobile) */}
       {!hideBottomTabbar && (
         <nav className="mobile-tabbar" aria-label="移动端主导航">
           <button
@@ -444,7 +479,18 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
                 </span>
               )}
             </span>
-            <span>对话与审批</span>
+            <span>对话</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-tab-btn ${activeTab === 'files' ? 'active' : ''}`}
+            aria-current={activeTab === 'files' ? 'page' : undefined}
+            onClick={() => setActiveTab('files')}
+          >
+            <span className="mobile-tab-icon-wrap">
+              <FolderTree size={18} className="mobile-tab-icon" />
+            </span>
+            <span>文件</span>
           </button>
           <button
             type="button"
@@ -455,8 +501,21 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
             <span className="mobile-tab-icon-wrap">
               <FileDiff size={18} className="mobile-tab-icon" />
             </span>
-            <span>{activeSessionId ? '改动概览' : '项目改动'}</span>
+            <span>改动</span>
           </button>
+          {canUseMobileTerminal && (
+            <button
+              type="button"
+              className={`mobile-tab-btn ${activeTab === 'terminal' ? 'active' : ''}`}
+              aria-current={activeTab === 'terminal' ? 'page' : undefined}
+              onClick={() => setActiveTab('terminal')}
+            >
+              <span className="mobile-tab-icon-wrap">
+                <Terminal size={18} className="mobile-tab-icon" />
+              </span>
+              <span>终端</span>
+            </button>
+          )}
         </nav>
       )}
 

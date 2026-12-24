@@ -20,7 +20,8 @@ const readOnly = new Set([
   'getVcsBranch', 'getVcsStatus', 'getVcsLog', 'getVcsCommitDiff', 'getVcsBlame', 'listWorktrees', 'getCacheStats',
   'listSessionHandoffs', 'readSessionHandoff', 'getSessionLineage', 'getSessionSubagents',
   'listGlobalPlugins', 'getPluginRuntimeStates', 'getUsageReport', 'getEngineQuotas', 'listExternalIdePresets',
-  'exportSessionMarkdown', 'exportUsageReport', 'readSessionAttachment', 'getAppUpdateStatus'
+  'exportSessionMarkdown', 'exportUsageReport', 'readSessionAttachment', 'getAppUpdateStatus',
+  'createFileTransferTicket'
 ])
 const controlled = new Set([
   'createSession', 'updateSession', 'switchEmptySessionEngine', 'setMessageFeedback', 'forkSessionFromMessage', 'sendPrompt', 'steerSession', 'setSessionMode', 'respondApproval', 'respondUserInput', 'abortTurn', 'forceStopSession',
@@ -40,11 +41,11 @@ const hostWrites = new Set([
   'deleteProjectGroup', 'deleteProject', 'deleteSessionGroup', 'deleteSession', 'runTtlCleanup',
   'updateSettings', 'createProject', 'updateProject', 'relocateProject', 'createGlobalPlugin',
   'updateGlobalPlugin', 'deleteGlobalPlugin', 'reorderGlobalPlugins', 'setPluginRuntimeStatus',
-  'addApprovalRule', 'removeApprovalRule', 'createWorktree', 'removeWorktree', 'pruneWorktrees'
+  'addApprovalRule', 'removeApprovalRule', 'removeWorktree', 'pruneWorktrees'
 ])
 const hostOnly = new Set([
   'pickDirectory', 'pickExecutable', 'pickPluginHtmlFile', 'pickCliHistoryFile', 'openExternalUrl',
-  'readExternalFile', 'openLocalPath', 'writeProjectFile',
+  'readExternalFile', 'openLocalPath',
   'runDoctorDiagnostics', 'exportDiagnosticsZip', 'getSearchIndexStatus', 'rebuildSearchIndex',
   'checkAppUpdates', 'checkCliUpdates',
   'getGatewayStatus', 'startGateway', 'stopGateway', 'createPairingCode', 'listPairedDevices',
@@ -53,7 +54,9 @@ const hostOnly = new Set([
   'scanCliHistory', 'importCliHistory', 'scanLocalGlobalUsage', 'openDetachedWindow', 'focusPrimaryWindow',
   'dispatchDiffReviewAction'
 ])
-const knownMethods = new Set([...readOnly, ...controlled, ...discard, ...terminals, ...ide, ...hostWrites, ...hostOnly, 'sub.terminal', 'sub.sessions'])
+const quickEditMethods = new Set(['writeProjectFile'])
+const worktreeCreateMethods = new Set(['createWorktree'])
+const knownMethods = new Set([...readOnly, ...controlled, ...discard, ...terminals, ...ide, ...quickEditMethods, ...worktreeCreateMethods, ...hostWrites, ...hostOnly, 'sub.terminal', 'sub.sessions'])
 const sessionPatch = new Set([
   'title',
   'groupId',
@@ -71,8 +74,54 @@ const sessionPatch = new Set([
 ])
 const sessionGroupPatch = new Set(['name', 'sortOrder', 'collapsed', 'archivedAt'])
 const reasoningSummaryLevels = new Set<unknown>(['auto', 'concise', 'detailed', 'none'])
-const sessionCreate = new Set(['projectId', 'groupId', 'title', 'engine', 'model', 'mode'])
-const modes = new Set<unknown>(['auto', 'approve-edits', 'read-only'])
+const sessionCreate = new Set(['projectId', 'groupId', 'title', 'engine', 'model', 'mode', 'worktree'])
+const standardModes = new Set<unknown>(['auto', 'approve-edits', 'read-only'])
+const allModes = new Set<unknown>(['auto', 'approve-edits', 'read-only', 'turbo'])
+const REMOTE_QUICK_EDIT_MAX_CONTENT_CHARS = 2 * 1024 * 1024
+
+function isValidRemoteWorktreeCreateOptions(value: unknown): boolean {
+  if (!record(value)) return false
+  const allowedKeys = new Set(['branchName', 'baseRef', 'dirName'])
+  if (Object.keys(value).some((k) => !allowedKeys.has(k))) return false
+  for (const key of ['branchName', 'baseRef', 'dirName'] as const) {
+    const v = value[key]
+    if (v !== undefined) {
+      if (typeof v !== 'string' || v.length > 256 || REMOTE_CONTROL_OR_NEWLINE_RE.test(v)) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+function isValidRemoteWorktreeBinding(value: unknown): boolean {
+  if (value === null) return true
+  if (!record(value)) return false
+  if (value.mode === 'existing') {
+    const allowedKeys = new Set(['mode', 'worktreePath'])
+    if (Object.keys(value).some((k) => !allowedKeys.has(k))) return false
+    return (
+      typeof value.worktreePath === 'string' &&
+      value.worktreePath.trim().length > 0 &&
+      value.worktreePath.length <= 1024 &&
+      !REMOTE_CONTROL_OR_NEWLINE_RE.test(value.worktreePath)
+    )
+  }
+  if (value.mode === 'new') {
+    const allowedKeys = new Set(['mode', 'branchName', 'baseRef', 'dirName'])
+    if (Object.keys(value).some((k) => !allowedKeys.has(k))) return false
+    for (const key of ['branchName', 'baseRef', 'dirName'] as const) {
+      const v = value[key]
+      if (v !== undefined) {
+        if (typeof v !== 'string' || v.length > 256 || REMOTE_CONTROL_OR_NEWLINE_RE.test(v)) {
+          return false
+        }
+      }
+    }
+    return true
+  }
+  return false
+}
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -86,6 +135,7 @@ interface Verdict {
 }
 const REMOTE_SEARCH_MAX_QUERY_LENGTH = 500
 const REMOTE_SEARCH_MAX_LIMIT = 50
+const REMOTE_LINK_MAX_HREF_LENGTH = 2048
 const REMOTE_SEARCH_DEFAULT_RATE_LIMIT_MAX = 20
 const REMOTE_SEARCH_DEFAULT_RATE_LIMIT_WINDOW_MS = 10_000
 const REMOTE_VCS_LOG_MAX_LIMIT = 500
@@ -193,14 +243,30 @@ export class RemotePolicyGuard {
     return true
   }
 
+  isRemoteTurboEnabled(config: RemoteGatewayConfig): boolean {
+    return config.forceApprovalForRemote !== true && config.allowRemoteTurbo === true
+  }
+
   canSubscribeTerminal(config: RemoteGatewayConfig, deviceKind: RemoteDeviceKind): boolean {
-    return config.allowRemoteTerminal === true && deviceKind === 'remote-desktop'
+    if (deviceKind === 'remote-desktop') {
+      return config.allowRemoteTerminal === true
+    }
+    return config.allowRemoteMobileTerminal === true
   }
 
   effectivePolicy(config: RemoteGatewayConfig, deviceKind: RemoteDeviceKind): RemoteEffectivePolicy {
     const { allowRemoteDiscard, forceApprovalForRemote, allowRemoteExternalIde } = config
-    return { allowRemoteDiscard, forceApprovalForRemote, allowRemoteExternalIde, deviceKind,
-      allowRemoteTerminal: this.canSubscribeTerminal(config, deviceKind) }
+    return {
+      allowRemoteDiscard,
+      forceApprovalForRemote,
+      allowRemoteTurbo: this.isRemoteTurboEnabled(config),
+      allowRemoteTerminal: this.canSubscribeTerminal(config, deviceKind),
+      allowRemoteMobileTerminal: config.allowRemoteMobileTerminal === true,
+      allowRemoteQuickEdit: config.allowRemoteQuickEdit === true,
+      allowRemoteWorktree: config.allowRemoteWorktree === true,
+      allowRemoteExternalIde,
+      deviceKind
+    }
   }
 
   evaluateRpc(
@@ -302,6 +368,37 @@ export class RemotePolicyGuard {
           return deny('L0')
         }
       }
+      // Guard workspace link resolution input lengths, control characters, extra args & rate limits.
+      if (method === 'resolveWorkspaceLink') {
+        if (typeof args[0] !== 'string' || !args[0].trim() || args[0].length > 128) {
+          return deny('L0')
+        }
+        if (
+          typeof args[1] !== 'string' ||
+          !args[1].trim() ||
+          args[1].length > REMOTE_LINK_MAX_HREF_LENGTH ||
+          REMOTE_CONTROL_OR_NEWLINE_RE.test(args[1])
+        ) {
+          return deny('L0')
+        }
+        const worktreeArg = args[2]
+        if (
+          worktreeArg !== undefined &&
+          worktreeArg !== null &&
+          (typeof worktreeArg !== 'string' ||
+            worktreeArg.length > 1024 ||
+            REMOTE_CONTROL_OR_NEWLINE_RE.test(worktreeArg))
+        ) {
+          return deny('L0')
+        }
+        if (!this.allowSearchRate()) {
+          return deny('L0')
+        }
+        return allow(
+          'L0',
+          worktreeArg !== undefined ? [args[0], args[1], worktreeArg] : [args[0], args[1]]
+        )
+      }
       // Guard cross-session search query length, schema & rate limits on remote clients.
       if (method === 'searchSessionMessages') {
         if (!record(input) || typeof input.query !== 'string') return deny('L0')
@@ -348,23 +445,146 @@ export class RemotePolicyGuard {
       }
       // Enforce host TTL cache for remote quota queries to prevent forced CLI probe spam.
       if (method === 'getEngineQuotas') return allow('L0', [])
+      if (method === 'createFileTransferTicket') {
+        if (!record(input)) return deny('L0')
+        const allowedKeys = new Set(['projectId', 'relPath', 'worktreePath', 'purpose'])
+        if (Object.keys(input).some((k) => !allowedKeys.has(k))) return deny('L0')
+        if (
+          typeof input.projectId !== 'string' ||
+          !input.projectId.trim() ||
+          input.projectId.length > 128 ||
+          REMOTE_CONTROL_OR_NEWLINE_RE.test(input.projectId)
+        ) {
+          return deny('L0')
+        }
+        if (
+          typeof input.relPath !== 'string' ||
+          !input.relPath.trim() ||
+          input.relPath.length > 1024 ||
+          REMOTE_CONTROL_OR_NEWLINE_RE.test(input.relPath)
+        ) {
+          return deny('L0')
+        }
+        if (
+          input.worktreePath !== undefined &&
+          input.worktreePath !== null &&
+          (typeof input.worktreePath !== 'string' ||
+            input.worktreePath.length > 1024 ||
+            REMOTE_CONTROL_OR_NEWLINE_RE.test(input.worktreePath))
+        ) {
+          return deny('L0')
+        }
+        if (input.purpose !== 'download' && input.purpose !== 'stream') {
+          return deny('L0')
+        }
+        return allow('L0', [
+          {
+            projectId: input.projectId,
+            relPath: input.relPath,
+            worktreePath: typeof input.worktreePath === 'string' ? input.worktreePath : null,
+            purpose: input.purpose
+          }
+        ])
+      }
       return allow('L0')
     }
     if (discard.has(method)) return config.allowRemoteDiscard ? allow('L2') : deny('L2')
     if (terminals.has(method)) return this.canSubscribeTerminal(config, kind) ? allow('L2') : deny('L2')
     // Only the host's configured executable/arguments may be tested.
     if (ide.has(method)) return config.allowRemoteExternalIde ? allow('L2', method === 'testExternalIde' ? [] : args) : deny('L2')
+    if (quickEditMethods.has(method)) {
+      if (config.allowRemoteQuickEdit !== true) return deny('L3')
+      if (!record(input)) return deny('L2')
+      const allowedKeys = new Set(['projectId', 'worktreePath', 'relPath', 'expectedSha256', 'content'])
+      if (Object.keys(input).some((k) => !allowedKeys.has(k))) return deny('L2')
+      if (
+        typeof input.projectId !== 'string' ||
+        !input.projectId.trim() ||
+        input.projectId.length > 128 ||
+        REMOTE_CONTROL_OR_NEWLINE_RE.test(input.projectId)
+      ) {
+        return deny('L2')
+      }
+      if (
+        input.worktreePath !== null &&
+        input.worktreePath !== undefined &&
+        (typeof input.worktreePath !== 'string' ||
+          input.worktreePath.length > 1024 ||
+          REMOTE_CONTROL_OR_NEWLINE_RE.test(input.worktreePath))
+      ) {
+        return deny('L2')
+      }
+      if (
+        typeof input.relPath !== 'string' ||
+        !input.relPath.trim() ||
+        input.relPath.length > 1024 ||
+        REMOTE_CONTROL_OR_NEWLINE_RE.test(input.relPath)
+      ) {
+        return deny('L2')
+      }
+      if (
+        typeof input.expectedSha256 !== 'string' ||
+        !/^[0-9a-f]{64}$/i.test(input.expectedSha256)
+      ) {
+        return deny('L2')
+      }
+      if (
+        typeof input.content !== 'string' ||
+        input.content.length > REMOTE_QUICK_EDIT_MAX_CONTENT_CHARS
+      ) {
+        return deny('L2')
+      }
+      return allow('L2', [
+        {
+          projectId: input.projectId,
+          worktreePath: typeof input.worktreePath === 'string' ? input.worktreePath : null,
+          relPath: input.relPath,
+          expectedSha256: input.expectedSha256,
+          content: input.content
+        }
+      ])
+    }
+    if (worktreeCreateMethods.has(method)) {
+      if (config.allowRemoteWorktree !== true) return deny('L2')
+      if (
+        typeof args[0] !== 'string' ||
+        !args[0].trim() ||
+        args[0].length > 128 ||
+        REMOTE_CONTROL_OR_NEWLINE_RE.test(args[0])
+      ) {
+        return deny('L2')
+      }
+      const rawCreateOpts = args[1]
+      if (rawCreateOpts !== undefined && !isValidRemoteWorktreeCreateOptions(rawCreateOpts)) {
+        return deny('L2')
+      }
+      return allow('L2', rawCreateOpts !== undefined ? [args[0], rawCreateOpts] : [args[0]])
+    }
     if (hostWrites.has(method)) return deny('L2')
     if (!controlled.has(method)) return deny('L3')
+
+    const turboAllowed = this.isRemoteTurboEnabled(config)
+    const allowedModes = turboAllowed ? allModes : standardModes
 
     switch (method) {
       case 'createSession':
       case 'sendPrompt':
       case 'switchSessionEngine':
       case 'forkSessionFromMessage': {
-        if (!record(input) || (input.mode != null && !modes.has(input.mode))) return deny('L1')
-        if (method === 'createSession' && (Object.keys(input).some(key => !sessionCreate.has(key)) ||
-            (input.engine != null && input.engine !== 'codex' && input.engine !== 'agy'))) return deny('L1')
+        if (!record(input) || (input.mode != null && !allowedModes.has(input.mode))) return deny('L1')
+        if (method === 'createSession') {
+          if (
+            Object.keys(input).some((key) => !sessionCreate.has(key)) ||
+            (input.engine != null && input.engine !== 'codex' && input.engine !== 'agy')
+          ) {
+            return deny('L1')
+          }
+          if (input.worktree !== undefined) {
+            if (config.allowRemoteWorktree !== true || !isValidRemoteWorktreeBinding(input.worktree)) {
+              return deny('L1')
+            }
+          }
+        }
         if (
           method === 'sendPrompt' &&
           input.rewindFromMessageId != null &&
@@ -417,19 +637,20 @@ export class RemotePolicyGuard {
           method === 'forkSessionFromMessage' &&
           (typeof input.sourceSessionId !== 'string' ||
             typeof input.upToMessageId !== 'string' ||
-            input.worktree !== undefined ||
+            (input.worktree !== undefined &&
+              (config.allowRemoteWorktree !== true || !isValidRemoteWorktreeBinding(input.worktree))) ||
             (input.targetEngine != null &&
               input.targetEngine !== 'codex' &&
               input.targetEngine !== 'agy'))
         ) {
           return deny('L1')
         }
-        // Omitting mode must not inherit an automatic or unsandboxed turbo host/session default.
+        // Omitting mode must not inherit an automatic or unsandboxed turbo host/session default unless authorized.
         if (config.forceApprovalForRemote) {
           const mode = method === 'sendPrompt' && inheritedMode === 'read-only' ? inheritedMode : input.mode ?? inheritedMode
           return allow('L1', [{ ...input, mode: mode === 'read-only' ? 'read-only' : 'approve-edits' }])
         }
-        if (input.mode == null && inheritedMode === 'turbo') {
+        if (input.mode == null && inheritedMode === 'turbo' && !turboAllowed) {
           return allow('L1', [{ ...input, mode: 'auto' }])
         }
         break
@@ -444,8 +665,8 @@ export class RemotePolicyGuard {
           return deny('L1')
         }
         const turnMode = activeTurnContext?.turnMode
-        // Remote clients must NEVER steer into an unsandboxed turbo turn or session.
-        if (turnMode === 'turbo' || inheritedMode === 'turbo') {
+        // Remote clients may only steer into a turbo turn/session when host explicitly authorized remote turbo.
+        if ((turnMode === 'turbo' || inheritedMode === 'turbo') && !turboAllowed) {
           return deny('L1')
         }
         // When forceApprovalForRemote is active, refuse steering into any non-read-only turn
@@ -480,7 +701,12 @@ export class RemotePolicyGuard {
         break
       }
       case 'setSessionMode':
-        if (!modes.has(args[1]) || (config.forceApprovalForRemote && args[1] === 'auto')) return deny('L1')
+        if (
+          !allowedModes.has(args[1]) ||
+          (config.forceApprovalForRemote && (args[1] === 'auto' || args[1] === 'turbo'))
+        ) {
+          return deny('L1')
+        }
         break
       case 'updateSessionGroup': {
         if (typeof args[0] !== 'string' || !args[0].trim()) return deny('L1')
@@ -683,7 +909,7 @@ export class RemotePolicyGuard {
         ) {
           return deny('L1')
         }
-        if (inheritedMode === 'turbo') {
+        if (inheritedMode === 'turbo' && !turboAllowed) {
           return deny('L1')
         }
         return allow('L1', [args[0]])
@@ -699,7 +925,7 @@ export class RemotePolicyGuard {
         ) {
           return deny('L1')
         }
-        if (inheritedMode === 'turbo') {
+        if (inheritedMode === 'turbo' && !turboAllowed) {
           return deny('L1')
         }
         const rawReason = args[1]

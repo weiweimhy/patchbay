@@ -72,6 +72,31 @@ export function normalizeCompactReason(raw: unknown): string {
   return cleaned.slice(0, MAX_COMPACT_REASON_LENGTH)
 }
 
+export interface TurnSecurityContext {
+  isRemoteTriggered: boolean
+  forceApproval: boolean
+  /** Present and true only when the host explicitly authorized remote turbo for this turn (omitted when false). */
+  allowRemoteTurbo?: boolean
+  /** Remote device ID that triggered this turn (for accurate audit attribution). */
+  remoteDeviceId?: string
+}
+
+/**
+ * Single source of truth for whether an active turn's approvals must be forcibly routed to
+ * human approval rather than auto-approved in turbo mode.
+ * - Host-local turns: forced only when `forceApproval` is true (e.g. compacting).
+ * - Remote-triggered turns: forced when `forceApproval` is true OR remote turbo was not authorized.
+ */
+export function isTurnApprovalForced(ctx: {
+  isRemoteTriggered?: boolean
+  forceApproval?: boolean
+  allowRemoteTurbo?: boolean
+}): boolean {
+  if (ctx.forceApproval === true) return true
+  if (ctx.isRemoteTriggered === true) return ctx.allowRemoteTurbo !== true
+  return false
+}
+
 export function clampRemoteTurnMode(
   mode: UnifiedMode,
   opts?: SendPromptOptions
@@ -82,7 +107,10 @@ export function clampRemoteTurnMode(
   if (opts.forceApproval) {
     return mode === 'read-only' ? 'read-only' : 'approve-edits'
   }
-  return mode === 'turbo' ? 'auto' : mode
+  if (mode === 'turbo') {
+    return opts.allowRemoteTurbo === true ? 'turbo' : 'auto'
+  }
+  return mode
 }
 
 export type SendPromptInput = {
@@ -102,6 +130,8 @@ export type SendPromptInput = {
 export interface SendPromptOptions {
   isRemoteTriggered?: boolean
   forceApproval?: boolean
+  allowRemoteTurbo?: boolean
+  remoteDeviceId?: string
 }
 
 export interface ActiveTurnBuffer {
@@ -113,6 +143,8 @@ export interface ActiveTurnBuffer {
   errorEmitted?: boolean
   isRemoteTriggered?: boolean
   forceApproval?: boolean
+  allowRemoteTurbo?: boolean
+  remoteDeviceId?: string
   mode: UnifiedMode
   requestedModel: string | null
   actualModel?: string
@@ -291,16 +323,18 @@ export class TurnExecutionService {
     return items
   }
 
-  getTurnSecurityContext(sessionId: string): {
-    isRemoteTriggered: boolean
-    forceApproval: boolean
-  } {
+  getTurnSecurityContext(sessionId: string): TurnSecurityContext {
     const turn = this.activeTurns.get(sessionId)
     const compacting =
       this.compactingSessions.has(sessionId) || this.compactingTokens.has(sessionId)
+    const isRemoteTriggered = turn?.isRemoteTriggered === true
+    const forceApproval = turn?.forceApproval === true || compacting
+    const allowRemoteTurbo = !forceApproval && isRemoteTriggered && turn?.allowRemoteTurbo === true
     return {
-      isRemoteTriggered: turn?.isRemoteTriggered === true,
-      forceApproval: turn?.forceApproval === true || compacting
+      isRemoteTriggered,
+      forceApproval,
+      ...(allowRemoteTurbo ? { allowRemoteTurbo: true } : {}),
+      ...(turn?.remoteDeviceId ? { remoteDeviceId: turn.remoteDeviceId } : {})
     }
   }
 
@@ -593,7 +627,11 @@ export class TurnExecutionService {
 
   // ---------------- Serialized Session Mode Updates ----------------
 
-  async setSessionMode(sessionId: string, mode: UnifiedMode): Promise<Session> {
+  async setSessionMode(
+    sessionId: string,
+    mode: UnifiedMode,
+    opts?: { isRemoteTriggered?: boolean }
+  ): Promise<Session> {
     this.deps.assertNotClosing()
     this.deps.assertSessionAvailable(sessionId)
     if (this.deps.isSwitchingEngine(sessionId)) {
@@ -602,7 +640,7 @@ export class TurnExecutionService {
     const prev = this.pendingModeUpdates.get(sessionId) ?? Promise.resolve()
     const run = prev
       .catch(() => {})
-      .then(() => this.runSetSessionMode(sessionId, mode))
+      .then(() => this.runSetSessionMode(sessionId, mode, opts))
     this.pendingModeUpdates.set(sessionId, run)
     try {
       return await run
@@ -613,7 +651,11 @@ export class TurnExecutionService {
     }
   }
 
-  private async runSetSessionMode(sessionId: string, mode: UnifiedMode): Promise<Session> {
+  private async runSetSessionMode(
+    sessionId: string,
+    mode: UnifiedMode,
+    opts?: { isRemoteTriggered?: boolean }
+  ): Promise<Session> {
     this.deps.assertNotClosing()
     this.deps.assertSessionAvailable(sessionId)
     if (this.deps.isSwitchingEngine(sessionId)) {
@@ -661,7 +703,9 @@ export class TurnExecutionService {
     ) {
       activeTurn.mode = mode
     }
-    if (mode === 'turbo') {
+    // Only host-local mode switches may auto-allow already-pending approvals when escalating to turbo.
+    // Remote mode switches must NEVER implicitly approve pre-existing pending approvals.
+    if (mode === 'turbo' && opts?.isRemoteTriggered !== true) {
       const idled = await this.deps.approvalPolicy.autoAllowPendingApprovalsForTurbo(sessionId)
       if (idled) {
         updated = idled
@@ -954,12 +998,18 @@ export class TurnExecutionService {
     const effectiveModel = input.model !== undefined ? input.model : session.model
     const assistantMessageId = crypto.randomUUID()
     // Register active turn synchronously BEFORE any await to close race window with concurrent send/compact
+    const turnForceApproval = opts?.forceApproval === true
+    const turnIsRemote = opts?.isRemoteTriggered === true
+    const turnAllowRemoteTurbo =
+      turnIsRemote && !turnForceApproval && opts?.allowRemoteTurbo === true
     const turnBuffer: ActiveTurnBuffer = {
       baselineToken: crypto.randomUUID(),
       operationId: assistantMessageId,
       aborted: false,
-      isRemoteTriggered: opts?.isRemoteTriggered === true,
-      forceApproval: opts?.forceApproval === true,
+      isRemoteTriggered: turnIsRemote,
+      forceApproval: turnForceApproval,
+      allowRemoteTurbo: turnAllowRemoteTurbo,
+      ...(opts?.remoteDeviceId ? { remoteDeviceId: opts.remoteDeviceId } : {}),
       mode: clampRemoteTurnMode(input.mode ?? session.mode, opts),
       requestedModel: effectiveModel,
       assistantMessageId,
@@ -1277,7 +1327,7 @@ export class TurnExecutionService {
           reasoningSummary: effectiveReasoningSummary,
           attachments: input.attachments,
           externalSessionId: updatedSession.externalSessionId,
-          forceApproval: turnBuffer.isRemoteTriggered || turnBuffer.forceApproval
+          forceApproval: isTurnApprovalForced(turnBuffer)
         },
         callbacks
       )

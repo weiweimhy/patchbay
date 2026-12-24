@@ -59,7 +59,11 @@ const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf
 const androidPolicy = {
   allowRemoteDiscard: false,
   forceApprovalForRemote: true,
+  allowRemoteTurbo: false,
   allowRemoteTerminal: false,
+  allowRemoteMobileTerminal: false,
+  allowRemoteQuickEdit: false,
+  allowRemoteWorktree: false,
   allowRemoteExternalIde: false,
   deviceKind: 'mobile-android'
 }
@@ -67,7 +71,11 @@ const androidPolicy = {
 const pwaPolicy = {
   allowRemoteDiscard: false,
   forceApprovalForRemote: true,
+  allowRemoteTurbo: false,
   allowRemoteTerminal: false,
+  allowRemoteMobileTerminal: false,
+  allowRemoteQuickEdit: false,
+  allowRemoteWorktree: false,
   allowRemoteExternalIde: false,
   deviceKind: 'mobile-pwa'
 }
@@ -75,7 +83,11 @@ const pwaPolicy = {
 const desktopPolicy = {
   allowRemoteDiscard: true,
   forceApprovalForRemote: false,
+  allowRemoteTurbo: false,
   allowRemoteTerminal: true,
+  allowRemoteMobileTerminal: false,
+  allowRemoteQuickEdit: false,
+  allowRemoteWorktree: false,
   allowRemoteExternalIde: false,
   deviceKind: 'remote-desktop'
 }

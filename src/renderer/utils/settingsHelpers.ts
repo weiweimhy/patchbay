@@ -110,14 +110,65 @@ export interface GatewayDraftSnapshot {
   portInput: string
   publicBaseUrlInput: string
   forceApproval: boolean
+  allowTurbo?: boolean
   allowDiscard: boolean
   allowTerminal: boolean
+  allowMobileTerminal?: boolean
+  allowQuickEdit?: boolean
+  allowWorktree?: boolean
   allowIde: boolean
   keepAwakeWhileRunning?: boolean
   notifyOnNewDevice?: boolean
   lanTlsEnabled?: boolean
   lanTlsPortInput?: string
   lanTlsBindHost?: string
+}
+
+export const DEFAULT_REMOTE_GATEWAY_UI_CONFIG: RemoteGatewayConfig = {
+  enabled: false,
+  host: '127.0.0.1',
+  port: 39281,
+  publicBaseUrl: null,
+  allowRemoteDiscard: false,
+  forceApprovalForRemote: true,
+  allowRemoteTurbo: false,
+  allowRemoteTerminal: false,
+  allowRemoteMobileTerminal: false,
+  allowRemoteQuickEdit: false,
+  allowRemoteWorktree: false,
+  allowRemoteExternalIde: false,
+  maxActiveConnections: 8,
+  keepAwakeWhileRunning: false,
+  notifyOnNewDevice: true,
+  lanTls: {
+    enabled: false,
+    port: 39282,
+    bindHost: ''
+  }
+}
+
+export function buildGatewayDraftFromConfig(
+  cfg?: RemoteGatewayConfig | null
+): Required<GatewayDraftSnapshot> {
+  const effective = cfg ?? DEFAULT_REMOTE_GATEWAY_UI_CONFIG
+  const forceApproval = effective.forceApprovalForRemote !== false
+  return {
+    portInput: String(effective.port),
+    publicBaseUrlInput: effective.publicBaseUrl ?? '',
+    forceApproval,
+    allowTurbo: forceApproval ? false : effective.allowRemoteTurbo === true,
+    allowDiscard: effective.allowRemoteDiscard === true,
+    allowTerminal: effective.allowRemoteTerminal === true,
+    allowMobileTerminal: effective.allowRemoteMobileTerminal === true,
+    allowQuickEdit: effective.allowRemoteQuickEdit === true,
+    allowWorktree: effective.allowRemoteWorktree === true,
+    allowIde: effective.allowRemoteExternalIde === true,
+    keepAwakeWhileRunning: effective.keepAwakeWhileRunning === true,
+    notifyOnNewDevice: effective.notifyOnNewDevice !== false,
+    lanTlsEnabled: effective.lanTls?.enabled === true,
+    lanTlsPortInput: String(effective.lanTls?.port ?? 39282),
+    lanTlsBindHost: effective.lanTls?.bindHost ?? ''
+  }
 }
 
 export interface ContextOverrideRow {
@@ -835,49 +886,77 @@ export function filterAuditLogs(
   return [...logs]
 }
 
-export function isGatewayDraftDirty(
+export function countGatewayDraftChanges(
   baseline: RemoteGatewayConfig,
   draft: GatewayDraftSnapshot
-): boolean {
-  if (draft.portInput.trim() !== String(baseline.port)) return true
+): number {
+  let changes = 0
+  if (draft.portInput.trim() !== String(baseline.port)) changes += 1
   const baseUrl = (baseline.publicBaseUrl ?? '').trim().replace(/\/+$/, '')
   const curUrl = draft.publicBaseUrlInput.trim().replace(/\/+$/, '')
-  if (baseUrl !== curUrl) return true
-  if (draft.forceApproval !== baseline.forceApprovalForRemote) return true
-  if (draft.allowDiscard !== baseline.allowRemoteDiscard) return true
-  if (draft.allowTerminal !== baseline.allowRemoteTerminal) return true
-  if (draft.allowIde !== baseline.allowRemoteExternalIde) return true
+  if (baseUrl !== curUrl) changes += 1
+  if (draft.forceApproval !== baseline.forceApprovalForRemote) changes += 1
+  const baseTurbo = baseline.forceApprovalForRemote ? false : baseline.allowRemoteTurbo === true
+  if (draft.allowTurbo !== undefined && draft.allowTurbo !== baseTurbo) changes += 1
+  if (draft.allowDiscard !== baseline.allowRemoteDiscard) changes += 1
+  if (draft.allowTerminal !== baseline.allowRemoteTerminal) changes += 1
+  if (
+    draft.allowMobileTerminal !== undefined &&
+    draft.allowMobileTerminal !== (baseline.allowRemoteMobileTerminal === true)
+  ) {
+    changes += 1
+  }
+  if (
+    draft.allowQuickEdit !== undefined &&
+    draft.allowQuickEdit !== (baseline.allowRemoteQuickEdit === true)
+  ) {
+    changes += 1
+  }
+  if (
+    draft.allowWorktree !== undefined &&
+    draft.allowWorktree !== (baseline.allowRemoteWorktree === true)
+  ) {
+    changes += 1
+  }
+  if (draft.allowIde !== baseline.allowRemoteExternalIde) changes += 1
   if (
     draft.keepAwakeWhileRunning !== undefined &&
     draft.keepAwakeWhileRunning !== (baseline.keepAwakeWhileRunning === true)
   ) {
-    return true
+    changes += 1
   }
   if (
     draft.notifyOnNewDevice !== undefined &&
     draft.notifyOnNewDevice !== (baseline.notifyOnNewDevice !== false)
   ) {
-    return true
+    changes += 1
   }
   if (
     draft.lanTlsEnabled !== undefined &&
     draft.lanTlsEnabled !== (baseline.lanTls?.enabled === true)
   ) {
-    return true
+    changes += 1
   }
   if (
     draft.lanTlsPortInput !== undefined &&
     draft.lanTlsPortInput.trim() !== String(baseline.lanTls?.port ?? 39282)
   ) {
-    return true
+    changes += 1
   }
   if (
     draft.lanTlsBindHost !== undefined &&
     draft.lanTlsBindHost.trim() !== (baseline.lanTls?.bindHost ?? '').trim()
   ) {
-    return true
+    changes += 1
   }
-  return false
+  return changes
+}
+
+export function isGatewayDraftDirty(
+  baseline: RemoteGatewayConfig,
+  draft: GatewayDraftSnapshot
+): boolean {
+  return countGatewayDraftChanges(baseline, draft) > 0
 }
 
 export function isLoopbackUrl(rawUrl: string): boolean {
@@ -1269,7 +1348,7 @@ export const SETTINGS_SEARCH_CATALOG: ReadonlyArray<SettingsSearchEntry> = [
     sectionId: 'section-remote',
     title: '本地安全网关与零信任隧道',
     description: '回环网关端口、防休眠守护、新设备安全告警、设备配对码与吊销、远端安全护栏与审计日志',
-    keywords: ['remote', 'gateway', 'tunnel', 'mobile', 'pwa', 'pair', 'audit', 'awake', 'sleep', 'security', 'alert', '远程', '网关', '隧道', '手机', '配对', '审计', '防休眠', '休眠', '安全告警']
+    keywords: ['remote', 'gateway', 'tunnel', 'mobile', 'pwa', 'pair', 'audit', 'awake', 'sleep', 'security', 'alert', 'turbo', 'quick edit', 'worktree', 'terminal', 'pty', '远程', '网关', '隧道', '手机', '配对', '审计', '防休眠', '休眠', '安全告警', '完全权限', '轻编辑', '工作树', '终端']
   }
 ]
 

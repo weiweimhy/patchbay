@@ -148,6 +148,7 @@ export interface ReadOnlyCodePreviewProps {
   externalIdeReason: string | null
   isDetachedWindow?: boolean
   isRemote?: boolean
+  canQuickEditRemote?: boolean
   onAfterSave?: (file: FileContentResult, changed: boolean) => void
   onOpenDiff: () => void
   onOpenBlame: () => void
@@ -179,6 +180,7 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   externalIdeReason,
   isDetachedWindow = false,
   isRemote = false,
+  canQuickEditRemote = false,
   onAfterSave,
   onOpenDiff,
   onOpenBlame
@@ -190,6 +192,7 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
     tab,
     isDetachedWindow,
     isRemote,
+    canQuickEditRemote,
     onAfterSave
   })
 

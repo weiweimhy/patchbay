@@ -47,7 +47,11 @@ export const DEFAULT_REMOTE_GATEWAY: RemoteGatewayConfig = {
   publicBaseUrl: null,
   allowRemoteDiscard: false,
   forceApprovalForRemote: true,
+  allowRemoteTurbo: false,
   allowRemoteTerminal: false,
+  allowRemoteMobileTerminal: false,
+  allowRemoteQuickEdit: false,
+  allowRemoteWorktree: false,
   allowRemoteExternalIde: false,
   maxActiveConnections: 8,
   keepAwakeWhileRunning: false,
@@ -93,12 +97,17 @@ function gatewayConfig(raw: Partial<RemoteGatewayConfig> = {}): RemoteGatewayCon
       console.warn('[Patchbay] Dropped invalid remoteGateway.lanTls.bindHost (must be a private IPv4; 0.0.0.0 is not allowed)')
     }
   }
+  const forceApprovalForRemote = raw.forceApprovalForRemote !== false
   return {
     host: '127.0.0.1', publicBaseUrl,
     enabled: raw.enabled === true,
     allowRemoteDiscard: raw.allowRemoteDiscard === true,
-    forceApprovalForRemote: raw.forceApprovalForRemote !== false,
+    forceApprovalForRemote,
+    allowRemoteTurbo: forceApprovalForRemote ? false : raw.allowRemoteTurbo === true,
     allowRemoteTerminal: raw.allowRemoteTerminal === true,
+    allowRemoteMobileTerminal: raw.allowRemoteMobileTerminal === true,
+    allowRemoteQuickEdit: raw.allowRemoteQuickEdit === true,
+    allowRemoteWorktree: raw.allowRemoteWorktree === true,
     allowRemoteExternalIde: raw.allowRemoteExternalIde === true,
     port: resolvedPort,
     maxActiveConnections: typeof maxActiveConnections === 'number' && Number.isFinite(maxActiveConnections)

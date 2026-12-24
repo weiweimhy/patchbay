@@ -306,10 +306,11 @@ export function buildDirtyForkWarning(
 
 export function getWorktreeActionDisabledReason(
   project: Pick<Project, 'vcsType' | 'rootPathMissing'>,
-  isRemote: boolean
+  isRemote: boolean,
+  canCreateWorktreeRemote = false
 ): string | null {
   if (project.vcsType !== 'git') return '仅 Git 仓库支持 Worktree'
-  if (isRemote) return REMOTE_WORKTREE_WRITE_REASON
+  if (isRemote && !canCreateWorktreeRemote) return REMOTE_WORKTREE_WRITE_REASON
   if (project.rootPathMissing) return PROJECT_PATH_MISSING_REASON
   return null
 }

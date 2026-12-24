@@ -71,7 +71,8 @@ import { collectDatabaseTableCounts, DiagnosticBundleService } from '../diagnost
 import { DiffService } from '../diff/DiffService'
 import { TurnBaselineTracker } from '../diff/TurnBaselineTracker'
 import { formatSessionMarkdown } from '../export/MarkdownExportService'
-import { FileTreeService } from '../files/FileTreeService'
+import { FileTreeService, isSensitiveProjectTargetAsync, resolveProjectFileAsync } from '../files/FileTreeService'
+import { resolveRemoteTransferTargetAsync } from '../files/RichFilePreviewService'
 import { QuickEditService } from '../files/QuickEditService'
 import { HandoffPackService } from '../handoff/HandoffPackService'
 import { HandoffStore } from '../handoff/HandoffStore'
@@ -116,6 +117,7 @@ import { SessionFtsIndexService } from '../search/SessionFtsIndexService'
 import { SessionSearchService } from './SessionSearchService'
 import { SubagentInspectorService } from './SubagentInspectorService'
 import {
+  isTurnApprovalForced,
   normalizeSessionReasoningSummary,
   normalizeSessionServiceTier,
   type SendPromptInput,
@@ -300,6 +302,21 @@ export class PatchbayCore {
       staticDir: options?.gatewayStaticDir,
       authTimeoutMs: options?.gatewayAuthTimeoutMs,
       diagnostics: this.diagnostics,
+      remoteFiles: {
+        listDirectory: async (projectId, relDir = '', worktreePath) =>
+          this.files.listDirectory(await this.resolveProjectRootById(projectId, worktreePath), relDir, PatchbayCore.REMOTE_FILE_ACCESS),
+        readProjectFile: async (projectId, relPath, worktreePath) =>
+          this.files.readFile(await this.resolveProjectRootById(projectId, worktreePath), relPath, PatchbayCore.REMOTE_FILE_ACCESS),
+        searchProjectFiles: async (projectId, query, limit = 40, opts) =>
+          this.files.searchFiles(await this.resolveProjectRootById(projectId, opts?.worktreePath), query, limit, { ...opts, blockSensitivePaths: true }),
+        resolveWorkspaceLink: async (projectId, rawHref, worktreePath) =>
+          this.files.resolveLink(await this.resolveProjectRootById(projectId, worktreePath), rawHref, this.settings.get().previousRootPathsByProject?.[projectId], PatchbayCore.REMOTE_FILE_ACCESS),
+        resolveTransferTarget: async (projectId, relPath, worktreePath) =>
+          resolveRemoteTransferTargetAsync(await this.resolveProjectRootById(projectId, worktreePath), relPath, {
+            resolveProjectFileAsync,
+            isSensitiveProjectTargetAsync
+          })
+      },
       onStatusChanged: (status) => {
         const enriched = this.enrichGatewayStatus(status)
         for (const listener of this.gatewayStatusListeners) {
@@ -356,7 +373,9 @@ export class PatchbayCore {
     this.codexQuota = options?.codexQuotaService ?? new CodexQuotaService()
     this.composerCatalog = new ComposerCatalogService()
     this.tunnelProbe = options?.tunnelProbeService ?? new TunnelProbeService(); this.tailscaleServe = options?.tailscaleServeService ?? new TailscaleServeService()
-    this.files = new FileTreeService(this.paths)
+    this.files = new FileTreeService(this.paths, {
+      getSvnExecutable: () => this.settings.get().svnPath || 'svn'
+    })
     this.fileLock = new WorkspaceFileLock()
     this.quickEdit = new QuickEditService({ fileLock: this.fileLock })
     this.vcs = new VcsService(this.paths, this.settings, undefined, undefined, this.fileLock)
@@ -422,7 +441,10 @@ export class PatchbayCore {
         },
         readSessionMessages: (sessionId) => this.messageStore.readMessagesAsync(sessionId),
         getCachedEngineModels: (engine) => this.modelsByEngine.get(engine) ?? [],
-        getTurnSecurityContext: (sessionId) => this.turnExecution.getTurnSecurityContext(sessionId),
+        getTurnSecurityContext: (sessionId) => ({
+          ...this.turnExecution.getTurnSecurityContext(sessionId),
+          allowRemoteWorktree: this.settings.get().remoteGateway?.allowRemoteWorktree === true
+        }),
         resolveProjectDefaultMode: (projectId) => {
           const project = this.repo.getProject(projectId)
           if (!project) return this.settings.get().defaultMode ?? 'approve-edits'
@@ -446,7 +468,7 @@ export class PatchbayCore {
     const resolveHostMcp = (sessionId: string) => this.hostMcp.issueSessionEndpoint(sessionId)
     const isApprovalForced = (sessionId: string): boolean => {
       const ctx = this.turnExecution.getTurnSecurityContext(sessionId)
-      return ctx.isRemoteTriggered || ctx.forceApproval
+      return isTurnApprovalForced(ctx)
     }
 
     this.adapters = {
@@ -826,6 +848,9 @@ export class PatchbayCore {
   updateSettings(patch: Partial<PatchbaySettings>): PatchbaySettings {
     const updated = this.settings.update(patch)
     this.turnWatchdog.syncConfig()
+    if (patch.remoteGateway !== undefined) {
+      this.gateway.broadcastPolicyUpdated()
+    }
     for (const listener of this.settingsListeners) {
       try {
         listener(structuredClone(updated))
@@ -1003,8 +1028,12 @@ export class PatchbayCore {
     return this.repo.listUsageRecords(sessionId)
   }
 
-  async setSessionMode(sessionId: string, mode: UnifiedMode): Promise<Session> {
-    return this.turnExecution.setSessionMode(sessionId, mode)
+  async setSessionMode(
+    sessionId: string,
+    mode: UnifiedMode,
+    opts?: { isRemoteTriggered?: boolean }
+  ): Promise<Session> {
+    return this.turnExecution.setSessionMode(sessionId, mode, opts)
   }
 
   getActiveTurnPolicyContext(sessionId: string): {
@@ -1121,32 +1150,26 @@ export class PatchbayCore {
   }
 
   // ---------------- Files & Link Interception ----------------
-
+  private static readonly REMOTE_FILE_ACCESS = { blockSensitivePaths: true, allowEnclosingVcsRoot: false } as const
   private resolveProjectRootById(projectId: string, worktreePath?: string | null): Promise<string> {
     return this.worktreeRoots.resolveProjectWorkRoot(this.sessionLifecycle.requireProject(projectId), worktreePath)
   }
-
   async listDirectory(projectId: string, relDir = '', worktreePath?: string | null): Promise<FileTreeEntry[]> {
     return this.files.listDirectory(await this.resolveProjectRootById(projectId, worktreePath), relDir)
   }
-
   async readProjectFile(projectId: string, relPath: string, worktreePath?: string | null): Promise<FileContentResult> {
     return this.files.readFile(await this.resolveProjectRootById(projectId, worktreePath), relPath)
   }
-
   async writeProjectFile(input: WriteProjectFileInput): Promise<WriteProjectFileResult> {
     this.assertNotClosing()
     return this.quickEdit.writeProjectFile(input, {
       getProject: (id) => this.repo.getProject(id),
-      resolveProjectWorkRoot: (project, worktreePath) =>
-        this.worktreeRoots.resolveProjectWorkRoot(project, worktreePath)
+      resolveProjectWorkRoot: (project, worktreePath) => this.worktreeRoots.resolveProjectWorkRoot(project, worktreePath)
     })
   }
-
   async searchProjectFiles(projectId: string, query: string, limit = 40, options?: { includeDirectories?: boolean; worktreePath?: string | null }): Promise<FileSearchMatch[]> {
     return this.files.searchFiles(await this.resolveProjectRootById(projectId, options?.worktreePath), query, limit, options)
   }
-
   async resolveWorkspaceLink(projectId: string, rawHref: string, worktreePath?: string | null) {
     return this.files.resolveLink(await this.resolveProjectRootById(projectId, worktreePath), rawHref, this.settings.get().previousRootPathsByProject?.[projectId])
   }
@@ -1321,17 +1344,28 @@ export class PatchbayCore {
 
   async switchSessionEngine(
     input: SwitchSessionEngineInput,
-    opts?: { isRemoteTriggered?: boolean; forceApproval?: boolean }
+    opts?: {
+      isRemoteTriggered?: boolean
+      forceApproval?: boolean
+      allowRemoteTurbo?: boolean
+      remoteDeviceId?: string
+    }
   ): Promise<SwitchSessionEngineResult> {
     return this.sessionLifecycle.switchSessionEngine(input, opts)
   }
 
   switchSessionEngineFromRemote(
-    input: SwitchSessionEngineInput
+    input: SwitchSessionEngineInput,
+    remoteDeviceId?: string
   ): Promise<SwitchSessionEngineResult> {
+    const gw = this.settings.get().remoteGateway
+    const forceApproval = gw?.forceApprovalForRemote !== false
+    const allowRemoteTurbo = !forceApproval && gw?.allowRemoteTurbo === true
     return this.switchSessionEngine(input, {
       isRemoteTriggered: true,
-      forceApproval: this.settings.get().remoteGateway?.forceApprovalForRemote ?? true
+      forceApproval,
+      allowRemoteTurbo,
+      ...(remoteDeviceId ? { remoteDeviceId } : {})
     })
   }
 

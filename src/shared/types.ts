@@ -742,6 +742,92 @@ export interface FileImagePreview {
   isSvg?: boolean
 }
 
+export interface ArchivePreviewEntry {
+  name: string
+  isDirectory: boolean
+  compressedSize: number
+  uncompressedSize: number
+}
+
+export interface OfficeSheetPreview {
+  name: string
+  rows: string[][]
+  truncated?: boolean
+}
+
+export interface OfficeSlidePreview {
+  index: number
+  texts: string[]
+}
+
+export interface HexDumpLine {
+  offset: string
+  hex: string
+  ascii: string
+}
+
+export type FileRichPreview =
+  | {
+      kind: 'pdf'
+      mimeType: 'application/pdf'
+      bytes: number
+      dataUrl: string | null
+      tooLarge?: boolean
+      maxBytes?: number
+    }
+  | {
+      kind: 'audio' | 'video'
+      mimeType: string
+      bytes: number
+      dataUrl: string | null
+      tooLarge?: boolean
+      maxBytes?: number
+    }
+  | {
+      kind: 'archive'
+      format: 'zip'
+      bytes: number
+      totalEntries: number
+      truncated: boolean
+      entries: ArchivePreviewEntry[]
+      error?: string
+    }
+  | {
+      kind: 'office'
+      format: 'docx' | 'xlsx' | 'pptx'
+      bytes: number
+      truncated: boolean
+      paragraphs?: string[]
+      sheets?: OfficeSheetPreview[]
+      slides?: OfficeSlidePreview[]
+      error?: string
+    }
+  | {
+      kind: 'binary-hex'
+      mimeType: string
+      bytes: number
+      inspectedBytes: number
+      hexLines: HexDumpLine[]
+    }
+
+export interface FileTransferTicketRequest {
+  projectId: string
+  relPath: string
+  worktreePath?: string | null
+  purpose: 'download' | 'stream'
+}
+
+export interface FileTransferTicketResult {
+  ticket: string
+  /** Relative gateway path (e.g. `/api/files/stream/<ticket>`), resolved against gateway baseUrl. */
+  streamPath: string
+  expiresAt: number
+  fileName: string
+  mimeType: string
+  size: number
+  purpose: 'download' | 'stream'
+}
+
 export type FileEditBlockReason =
   | 'external'
   | 'outside-project'
@@ -772,9 +858,13 @@ export interface FileContentResult {
   truncated: boolean
   lineCount: number
   mtimeMs: number
+  /** Raw disk byte size when available. */
+  fileSize?: number
   isExternal?: boolean
   /** Bounded image preview payload for supported raster/SVG image files. */
   imagePreview?: FileImagePreview
+  /** Built-in rich preview payload for PDF, audio/video, ZIP, Office (.docx/.xlsx/.pptx), or binary hex dump. */
+  richPreview?: FileRichPreview
   /** 完整原始磁盘字节（含 BOM 与原始行尾）的小写 64 位 SHA-256 摘要；截断/二进制/不可读时省略 */
   sha256?: string
   /** 精确原始行尾分类（供编辑资格判定与无损写回使用） */

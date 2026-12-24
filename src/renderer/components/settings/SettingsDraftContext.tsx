@@ -36,12 +36,15 @@ export {
   resetSettingsDraftTabToDefaults
 }
 import {
+  buildGatewayDraftFromConfig,
   buildSettingsDraftFromSettings,
   canSwitchOverrideMode,
   createEmptyOverrideRow,
   DEFAULT_MAX_MANAGED_WORKTREES,
+  DEFAULT_REMOTE_GATEWAY_UI_CONFIG,
   getDirtySettingsAreas,
   getDirtySettingsTabs,
+  isGatewayDraftDirty,
   isSettingsDraftDirty,
   overridesRecordToRows,
   parseOverridesJsonText,
@@ -55,6 +58,7 @@ import {
   validateWatchdogStallSeconds,
   validateWorktreeRootDirInput,
   type ContextOverrideRow,
+  type GatewayDraftSnapshot,
   type SettingsDraftSnapshot
 } from '../../utils/settingsHelpers'
 
@@ -157,6 +161,15 @@ export interface SettingsDraftContextValue {
   setProjectDefaultTargetId: (id: string) => void
   patchProjectDefaultsDraft: (patch: Partial<Omit<ProjectDefaultsDraftState, 'targetId'>>) => void
   isProjectDefaultsDirty: boolean
+
+  // Remote gateway draft (preserved across tab switches)
+  remoteGatewayDraft: Required<GatewayDraftSnapshot>
+  patchRemoteGatewayDraft: (
+    patch:
+      | Partial<Required<GatewayDraftSnapshot>>
+      | ((prev: Required<GatewayDraftSnapshot>) => Required<GatewayDraftSnapshot>)
+  ) => void
+  resetRemoteGatewayDraft: () => void
 
   // Cross-tab dirty & coordination
   isDirty: boolean
@@ -283,8 +296,14 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
     mode: 'inherit'
   })
 
-  const [remoteGatewayDirty, setRemoteGatewayDirty] = useState(false)
+  const [remoteGatewayDraft, setRemoteGatewayDraft] = useState<Required<GatewayDraftSnapshot>>(() =>
+    buildGatewayDraftFromConfig(settings?.remoteGateway)
+  )
+  const [remoteGatewayDirtyOverride, setRemoteGatewayDirtyOverride] = useState(false)
   const [promptEditorDirty, setPromptEditorDirty] = useState(false)
+  const prevRemoteGatewayBaselineRef = useRef(
+    settings?.remoteGateway ?? DEFAULT_REMOTE_GATEWAY_UI_CONFIG
+  )
   const [recordingShortcutId, setRecordingShortcutId] = useState<ShortcutActionId | null>(null)
   const [expandSectionSignal, setExpandSectionSignal] = useState<ExpandSectionSignal | null>(null)
   const [resetRevision, setResetRevision] = useState(0)
@@ -365,10 +384,67 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
     })
     setOverrideRows(overridesRecordToRows(src.autoCompact.overrides ?? {}))
     setOverrideMode('visual')
+    const nextGwCfg = src.remoteGateway ?? DEFAULT_REMOTE_GATEWAY_UI_CONFIG
+    prevRemoteGatewayBaselineRef.current = nextGwCfg
+    setRemoteGatewayDraft(buildGatewayDraftFromConfig(nextGwCfg))
+    setRemoteGatewayDirtyOverride(false)
     setPromptEditorDirty(false)
     setRecordingShortcutId(null)
     setError(null)
     setResetRevision((v) => v + 1)
+  }, [])
+
+  // Field-level sync for remote gateway config updates while SettingsModal stays open
+  // (preserves user-modified fields across tab switches and external background updates)
+  const persistedGatewayCfg = settings?.remoteGateway ?? DEFAULT_REMOTE_GATEWAY_UI_CONFIG
+  useEffect(() => {
+    const prev = prevRemoteGatewayBaselineRef.current
+    prevRemoteGatewayBaselineRef.current = persistedGatewayCfg
+    if (!settingsOpen || prev === persistedGatewayCfg) return
+    const prevSnap = buildGatewayDraftFromConfig(prev)
+    const nextSnap = buildGatewayDraftFromConfig(persistedGatewayCfg)
+    setRemoteGatewayDraft((cur) => {
+      let changed = false
+      const merged: Required<GatewayDraftSnapshot> = { ...cur }
+      const keys = Object.keys(nextSnap) as Array<keyof Required<GatewayDraftSnapshot>>
+      for (const k of keys) {
+        if (prevSnap[k] !== nextSnap[k] && cur[k] === prevSnap[k]) {
+          ;(merged as Record<string, unknown>)[k] = nextSnap[k]
+          changed = true
+        }
+      }
+      return changed ? merged : cur
+    })
+  }, [settingsOpen, persistedGatewayCfg])
+
+  const patchRemoteGatewayDraft = useCallback(
+    (
+      patch:
+        | Partial<Required<GatewayDraftSnapshot>>
+        | ((prev: Required<GatewayDraftSnapshot>) => Required<GatewayDraftSnapshot>)
+    ) => {
+      setRemoteGatewayDraft((prev) => (typeof patch === 'function' ? patch(prev) : { ...prev, ...patch }))
+    },
+    []
+  )
+
+  const resetRemoteGatewayDraft = useCallback(() => {
+    const cfg = settings?.remoteGateway ?? DEFAULT_REMOTE_GATEWAY_UI_CONFIG
+    prevRemoteGatewayBaselineRef.current = cfg
+    setRemoteGatewayDraft(buildGatewayDraftFromConfig(cfg))
+    setRemoteGatewayDirtyOverride(false)
+  }, [settings?.remoteGateway])
+
+  const remoteGatewayDirty = useMemo(() => {
+    if (isReadOnlyRemote) return false
+    return (
+      remoteGatewayDirtyOverride ||
+      isGatewayDraftDirty(persistedGatewayCfg, remoteGatewayDraft)
+    )
+  }, [isReadOnlyRemote, remoteGatewayDirtyOverride, persistedGatewayCfg, remoteGatewayDraft])
+
+  const setRemoteGatewayDirty = useCallback((dirty: boolean) => {
+    setRemoteGatewayDirtyOverride(dirty)
   }, [])
 
   // Live preview appearance changes while modal is open (reverts cleanly on cancel/reset)
@@ -424,7 +500,7 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
       setRemoteGatewayDirty(false)
       setSaveMessage(null)
     }
-  }, [settingsOpen, settings, hydrateFromSettings, onResetSearch])
+  }, [settingsOpen, settings, hydrateFromSettings, onResetSearch, setRemoteGatewayDirty])
 
   // Project defaults selection & sync
   const effectiveProjectDefaultId = useMemo(() => {
@@ -888,6 +964,7 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
     isProjectDefaultsDirty,
     isReadOnlyRemote,
     restorePersistedAppearancePreview,
+    setRemoteGatewayDirty,
     setSettingsOpen
   ])
 
@@ -895,22 +972,6 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
     async (tab: SettingsTabId): Promise<boolean> => {
       if (tab === settingsTab) return true
       if (navConfirmInFlightRef.current) return false
-      if (settingsTab === 'remote' && remoteGatewayDirty && !isReadOnlyRemote) {
-        navConfirmInFlightRef.current = true
-        try {
-          const discard = await confirmAction({
-            title: '放弃未保存的远程网关更改？',
-            message: '远程访问网关配置有尚未保存的修改，切换分类后将丢失这些更改。',
-            confirmLabel: '放弃并切换',
-            cancelLabel: '留在远程访问',
-            tone: 'danger'
-          })
-          if (!discard || !mountedRef.current) return false
-          setRemoteGatewayDirty(false)
-        } finally {
-          navConfirmInFlightRef.current = false
-        }
-      }
       if (settingsTab === 'prompts' && promptEditorDirty && !isReadOnlyRemote) {
         const flushRes = promptEditorFlushRef.current?.()
         if (flushRes && !flushRes.ok) {
@@ -936,7 +997,7 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
       setSettingsTab(tab)
       return true
     },
-    [settingsTab, remoteGatewayDirty, promptEditorDirty, isReadOnlyRemote, setSettingsTab]
+    [settingsTab, promptEditorDirty, isReadOnlyRemote, setSettingsTab]
   )
 
   const notifyExpandSection = useCallback((sectionId: string) => {
@@ -1005,6 +1066,7 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
       hasAnyDirty,
       isReadOnlyRemote,
       restorePersistedAppearancePreview,
+      setRemoteGatewayDirty,
       setSettingsOpen,
       selectSession
     ]
@@ -1036,6 +1098,7 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
     saving,
     hasAnyDirty,
     restorePersistedAppearancePreview,
+    setRemoteGatewayDirty,
     setSettingsOpen,
     setOnboardingOpen
   ])
@@ -1114,6 +1177,9 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
       setProjectDefaultTargetId,
       patchProjectDefaultsDraft,
       isProjectDefaultsDirty,
+      remoteGatewayDraft,
+      patchRemoteGatewayDraft,
+      resetRemoteGatewayDraft,
       isDirty,
       dirtyTabs,
       hasAnyDirty,
@@ -1198,10 +1264,14 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
       setProjectDefaultTargetId,
       patchProjectDefaultsDraft,
       isProjectDefaultsDirty,
+      remoteGatewayDraft,
+      patchRemoteGatewayDraft,
+      resetRemoteGatewayDraft,
       isDirty,
       dirtyTabs,
       hasAnyDirty,
       remoteGatewayDirty,
+      setRemoteGatewayDirty,
       promptEditorDirty,
       registerPromptEditorFlush,
       recordingShortcutId,
@@ -1237,4 +1307,8 @@ export function useSettingsDraft(): SettingsDraftContextValue {
     throw new Error('useSettingsDraft must be used within a SettingsDraftProvider')
   }
   return ctx
+}
+
+export function useOptionalSettingsDraft(): SettingsDraftContextValue | null {
+  return useContext(SettingsDraftContext)
 }

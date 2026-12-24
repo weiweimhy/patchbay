@@ -50,6 +50,8 @@ export interface ApprovalPolicyServiceDeps {
   getTurnSecurityContext: (sessionId: string) => {
     isRemoteTriggered: boolean
     forceApproval: boolean
+    allowRemoteTurbo?: boolean
+    remoteDeviceId?: string
   }
   resolveSessionWorkRootSync?: (
     session: { worktreePath?: string | null },
@@ -329,8 +331,14 @@ export class ApprovalPolicyService {
       return true
     }
 
-    if (session?.mode === 'turbo' && !security.isRemoteTriggered && !security.forceApproval) {
+    if (
+      session?.mode === 'turbo' &&
+      !security.forceApproval &&
+      (!security.isRemoteTriggered || security.allowRemoteTurbo === true)
+    ) {
       const resolvedAt = Date.now()
+      const resolvedBy: 'local' | 'remote' = security.isRemoteTriggered ? 'remote' : 'local'
+      const deviceId = security.isRemoteTriggered ? security.remoteDeviceId : undefined
       const key = JSON.stringify([sessionId, event.requestId])
       const completion = Promise.resolve()
         .then(() =>
@@ -347,7 +355,8 @@ export class ApprovalPolicyService {
       this.recordResolvedApproval(key, {
         sessionId,
         decision: 'allow',
-        resolvedBy: 'local',
+        resolvedBy,
+        ...(deviceId ? { deviceId } : {}),
         resolvedAt,
         completion
       })
@@ -355,7 +364,8 @@ export class ApprovalPolicyService {
         type: 'approval.resolved',
         requestId: event.requestId,
         decision: 'allow',
-        resolvedBy: 'local',
+        resolvedBy,
+        ...(deviceId ? { deviceId } : {}),
         resolvedAt
       })
       return true

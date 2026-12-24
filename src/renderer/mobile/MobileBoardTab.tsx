@@ -177,7 +177,7 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
       const defaults = resolveProjectSessionDefaults(targetProject, settings, {
         targetEngine: newEngine,
         canUseAutoMode: allowedModes.includes('auto'),
-        canUseTurboMode: false
+        canUseTurboMode: allowedModes.includes('turbo')
       })
       const safeMode = allowedModes.includes(newMode) ? newMode : 'approve-edits'
       const created = await createSession({
@@ -228,7 +228,7 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
               const targetProject = projects.find((p) => p.id === targetProjectId)
               const defaults = resolveProjectSessionDefaults(targetProject, settings, {
                 canUseAutoMode: allowedModes.includes('auto'),
-                canUseTurboMode: false
+                canUseTurboMode: allowedModes.includes('turbo')
               })
               setNewProjectId(targetProjectId)
               setNewEngine(defaults.engine)

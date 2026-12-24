@@ -454,6 +454,9 @@ export function detectWeakNetworkState(input: WeakNetworkInput): WeakNetworkBann
 
 export function getAllowedMobileModes(policy: RemoteEffectivePolicy | null | undefined): UnifiedMode[] {
   if (policy && policy.forceApprovalForRemote === false) {
+    if (policy.allowRemoteTurbo === true) {
+      return ['read-only', 'approve-edits', 'auto', 'turbo']
+    }
     return ['read-only', 'approve-edits', 'auto']
   }
   return ['read-only', 'approve-edits']

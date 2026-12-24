@@ -3,16 +3,16 @@
   "generatorVersion": "1.2.0",
   "packageName": "patchbay",
   "version": "0.2.3",
-  "gitCommit": "a12c73e72dd90412301cdfdfd6f54742558ccb71",
-  "dirty": false,
+  "gitCommit": "83a74b3b9bd1ffd489208763c59285da923b44e4",
+  "dirty": true,
   "contractHash": {
     "algorithm": "sha256",
-    "sha256": "3cc4fd46ac10cb4695496868b87e432749c52d776abdf14fdfe8bc49d85a40c2"
+    "sha256": "84d5b6b0969b9f2c71988cd707a11ac1fe9b38454bd9aeffeac7eed451c1207d"
   },
   "sourceFiles": {
     "src/shared/gateway.ts": {
-      "sha256": "2df6bb8948038fdaf7d49cb9fb492f718d1a89f72e7830e819966fd0abb4fcd5",
-      "bytes": 7903
+      "sha256": "f5f0de6a42af0f8e07c94406573534a18aa1a868ecb064c9e7c878669e26615e",
+      "bytes": 8835
     },
     "src/shared/gatewayUrl.ts": {
       "sha256": "aa737eb8ea088cd926a8656b15b4357e4736e5ca985001c7a86b403624cc3a77",
@@ -27,8 +27,8 @@
       "bytes": 7030
     },
     "src/shared/transport.ts": {
-      "sha256": "fa7e1ede5de4f49cc833c40c55b0672a844dffa9bdab897324b086310cb2c2b6",
-      "bytes": 19042
+      "sha256": "6f428ddca4fcf2c92a710256df22afc33f8edbca3626de3d0f45a0eaff0441b5",
+      "bytes": 19433
     }
   },
   "fixtures": [

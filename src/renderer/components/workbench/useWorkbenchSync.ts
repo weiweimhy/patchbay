@@ -376,7 +376,10 @@ export function useWorkbenchSync({
       const content = await openExternalFilePreview(projectId, rawHref, {
         openTabWhenBinary: false
       })
-      if (content.isBinary && !content.imagePreview && typeof transport.openLocalPath === 'function') {
+      const hasRichInline = Boolean(
+        content.imagePreview || (content.richPreview && content.richPreview.kind !== 'binary-hex')
+      )
+      if (content.isBinary && !hasRichInline && typeof transport.openLocalPath === 'function') {
         const res = await transport.openLocalPath(content.absPath)
         pushToast({
           message:

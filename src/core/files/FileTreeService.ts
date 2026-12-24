@@ -17,14 +17,27 @@ import { mapWithConcurrency, pathExists, safeLstat, safeStat } from '../utils/as
 import {
   analyzeQuickEditBuffer,
   decodeTextBuffer,
+  hasSensitiveAbsoluteDirSegment,
   hasUtf8Bom,
   inspectQuickEditFsEntryAsync,
   isFileWritableForQuickEditAsync,
   isLikelyBinary,
+  isQuickEditSensitiveRelPath,
   stripUtf8Bom,
   type DecodedTextBuffer,
   type DetectedFileEncoding
 } from './QuickEditCodec'
+import {
+  buildBinaryHexPreviewAsync,
+  buildRichPreviewPayloadAsync,
+  getRichPreviewCategory,
+  tryDecodeUtf16BomText
+} from './RichFilePreviewService'
+import {
+  findWorkspaceSuffixCandidates,
+  WORKSPACE_SEARCH_IGNORED_DIRS_LOWER,
+  type WorkspaceSuffixLookupOptions
+} from './WorkspaceFileDiscovery'
 
 export {
   decodeTextBuffer,
@@ -35,22 +48,64 @@ export {
   type DetectedFileEncoding
 }
 
-const SEARCH_IGNORED_DIRS = new Set([
-  '.git',
-  '.svn',
-  'node_modules',
-  'dist',
-  'out',
-  'build',
-  '.next',
-  '.turbo',
-  'coverage',
-  '__pycache__',
-  '.venv',
-  'target',
-  'bin',
-  'obj'
-])
+const FILE_TREE_SEARCH_MAX_VISITED = 6000
+
+export interface FileTreeServiceOptions {
+  getSvnExecutable?: () => string
+  suffixLookup?: Omit<WorkspaceSuffixLookupOptions, 'getSvnExecutable'>
+}
+
+export interface ProjectFileAccessOptions {
+  /** Block sensitive VCS/credential paths (lexical + realpath) for remote file browsing/preview/download. */
+  blockSensitivePaths?: boolean
+  /** Whether to allow enclosing VCS root fallback outside projectRoot (defaults to true for local, false for remote). */
+  allowEnclosingVcsRoot?: boolean
+}
+
+/**
+ * Checks whether a project-relative target is sensitive for remote file browsing/preview/download.
+ * Blocks VCS metadata dirs, credential dirs/files, NTFS ADS, trailing dot/space evasions,
+ * and symlinks/junctions escaping the root or targeting sensitive files.
+ * Explicitly exempts `.env.example`, `.env.sample`, and `.env.template` outside sensitive directories.
+ */
+export async function isSensitiveProjectTargetAsync(
+  projectRoot: string,
+  relPath: string,
+  absPath: string
+): Promise<boolean> {
+  const normalizedRel = normalizeRelPath(relPath)
+  if (!normalizedRel || escapesRoot(normalizedRel)) {
+    return true
+  }
+  if (isQuickEditSensitiveRelPath(normalizedRel)) {
+    return true
+  }
+
+  const resolvedRoot = path.resolve(stripLocalNamespace(projectRoot))
+  try {
+    const [realRoot, realTarget] = await Promise.all([
+      fs.promises.realpath(resolvedRoot),
+      fs.promises.realpath(absPath)
+    ])
+    const realRel = normalizeRelPath(path.relative(realRoot, realTarget))
+    if (!realRel || escapesRoot(realRel)) {
+      return true
+    }
+    if (isQuickEditSensitiveRelPath(realRel) || hasSensitiveAbsoluteDirSegment(realTarget)) {
+      return true
+    }
+    const baseLower = path.basename(realTarget).replace(/[.\s]+$/g, '').toLowerCase()
+    const isExemptEnvTemplate = /^\.env\.(?:example|sample|template)$/i.test(baseLower)
+    if (!isExemptEnvTemplate && isCredentialBlacklistedPath(realTarget)) {
+      return true
+    }
+  } catch {
+    // Conservatively treat unresolvable / dangling symlinks as sensitive for remote access
+    return true
+  }
+
+  return false
+}
 
 const MAX_PREVIEW_BYTES = 2 * 1024 * 1024 // 2MB
 export const MAX_IMAGE_PREVIEW_BYTES = 10 * 1024 * 1024 // 10MB
@@ -453,6 +508,8 @@ export interface ResolvedWorkspaceLink {
   startLine?: number
   endLine?: number
   externalUrl?: string
+  candidates?: string[]
+  incomplete?: boolean
 }
 
 type ExtractedLinkTarget =
@@ -464,6 +521,7 @@ type ExtractedLinkTarget =
       startLine?: number
       endLine?: number
       isAbsoluteInput: boolean
+      isExplicitRelative: boolean
     }
 
 function extractNormalizedLinkTarget(rawHref: string): ExtractedLinkTarget {
@@ -528,8 +586,9 @@ function extractNormalizedLinkTarget(rawHref: string): ExtractedLinkTarget {
   if (/^(?:\/|[a-z]:[\\/])/i.test(pathPart)) {
     isAbsoluteInput = true
   }
+  const isExplicitRelative = !isAbsoluteInput && /^(?:\.\.?[\\/])/.test(pathPart)
 
-  return { kind: 'path', pathPart, startLine, endLine, isAbsoluteInput }
+  return { kind: 'path', pathPart, startLine, endLine, isAbsoluteInput, isExplicitRelative }
 }
 
 export interface ParsedExternalLocalFileTarget {
@@ -1019,6 +1078,7 @@ async function buildPreviewContentPayloadAsync(
         truncated: false,
         lineCount: 0,
         mtimeMs: st.mtimeMs,
+        fileSize: st.size,
         editability: rasterEditability,
         imagePreview: {
           dataUrl: null,
@@ -1041,6 +1101,7 @@ async function buildPreviewContentPayloadAsync(
         truncated: false,
         lineCount: 0,
         mtimeMs: st.mtimeMs,
+        fileSize: 0,
         editability: rasterEditability,
         imagePreview: {
           dataUrl: null,
@@ -1064,6 +1125,7 @@ async function buildPreviewContentPayloadAsync(
         truncated: false,
         lineCount: 0,
         mtimeMs: st.mtimeMs,
+        fileSize: Math.max(st.size, readRes.actualBytes),
         editability: rasterEditability,
         imagePreview: {
           dataUrl: null,
@@ -1096,8 +1158,30 @@ async function buildPreviewContentPayloadAsync(
       truncated: false,
       lineCount: 0,
       mtimeMs: st.mtimeMs,
+      fileSize: readRes.actualBytes,
       editability: rasterEditability,
       imagePreview
+    }
+  }
+
+  // Dedicated rich binary previews (PDF / audio / video / ZIP / OOXML) before generic text sniffing
+  if (getRichPreviewCategory(absPath)) {
+    const richPreview = await buildRichPreviewPayloadAsync(absPath, st.size)
+    if (richPreview) {
+      return {
+        relPath,
+        absPath,
+        content: '',
+        encoding: 'binary',
+        lineEnding: 'LF',
+        isBinary: true,
+        truncated: false,
+        lineCount: 0,
+        mtimeMs: st.mtimeMs,
+        fileSize: st.size,
+        editability: preContentEditability ?? { allowed: false, reason: 'binary' },
+        richPreview
+      }
     }
   }
 
@@ -1106,11 +1190,33 @@ async function buildPreviewContentPayloadAsync(
   const truncated = snapshot.truncated
   const buf = snapshot.buf
 
+  // Check explicit UTF-16 LE/BE BOM before binary classification (read-only preview; keeps QuickEdit UTF-8 only)
+  const utf16Decoded = tryDecodeUtf16BomText(buf, truncated)
+  if (utf16Decoded) {
+    const lineEnding = detectLineEnding(utf16Decoded.content)
+    const lineCount =
+      utf16Decoded.content.length === 0 ? 0 : utf16Decoded.content.split(/\r\n|\n/).length
+    return {
+      relPath,
+      absPath,
+      content: utf16Decoded.content,
+      encoding: utf16Decoded.encoding,
+      lineEnding,
+      isBinary: false,
+      truncated,
+      lineCount,
+      mtimeMs: effectiveStat.mtimeMs,
+      fileSize: effectiveStat.size,
+      editability: preContentEditability ?? { allowed: false, reason: 'unsupported-encoding' }
+    }
+  }
+
   const analyzed = analyzeQuickEditBuffer(buf, {
     truncated,
     fileSize: effectiveStat.size
   })
   if (analyzed.isBinary) {
+    const hexPreview = await buildBinaryHexPreviewAsync(absPath, effectiveStat.size, buf)
     return {
       relPath,
       absPath,
@@ -1121,7 +1227,9 @@ async function buildPreviewContentPayloadAsync(
       truncated,
       lineCount: 0,
       mtimeMs: effectiveStat.mtimeMs,
-      editability: preContentEditability ?? { allowed: false, reason: 'binary' }
+      fileSize: effectiveStat.size,
+      editability: preContentEditability ?? { allowed: false, reason: 'binary' },
+      richPreview: hexPreview
     }
   }
 
@@ -1206,6 +1314,7 @@ async function buildPreviewContentPayloadAsync(
     truncated,
     lineCount,
     mtimeMs: effectiveStat.mtimeMs,
+    fileSize: effectiveStat.size,
     ...(analyzed.sha256 !== undefined ? { sha256: analyzed.sha256 } : {}),
     ...(analyzed.eolKind !== undefined ? { eolKind: analyzed.eolKind } : {}),
     editability,
@@ -1214,12 +1323,56 @@ async function buildPreviewContentPayloadAsync(
 }
 
 export class FileTreeService {
-  constructor(private readonly paths: PatchbayPaths) {}
+  constructor(
+    private readonly paths: PatchbayPaths,
+    private readonly options: FileTreeServiceOptions = {}
+  ) {}
 
-  async listDirectory(projectRoot: string, relDir = ''): Promise<FileTreeEntry[]> {
+  private async resolveValidatedSuffixCandidates(
+    rootPath: string,
+    needle: string,
+    extraCheck?: (absPath: string) => Promise<boolean>
+  ): Promise<{ candidates: Array<{ relPath: string; absPath: string }>; complete: boolean }> {
+    const lookup = await findWorkspaceSuffixCandidates(rootPath, needle, {
+      ...(this.options.suffixLookup ?? {}),
+      getSvnExecutable: this.options.getSvnExecutable
+    })
+
+    const valid: Array<{ relPath: string; absPath: string }> = []
+    for (const relPath of lookup.candidates) {
+      try {
+        const absPath = await resolveSafeProjectPathAsync(rootPath, relPath)
+        if (extraCheck && !(await extraCheck(absPath))) continue
+        if ((await safeStat(absPath))?.isFile()) {
+          valid.push({ relPath, absPath })
+        }
+      } catch {
+        // Ignore symlink/containment failures and inspect remaining candidates
+      }
+    }
+
+    return { candidates: valid, complete: lookup.complete }
+  }
+
+  async listDirectory(
+    projectRoot: string,
+    relDir = '',
+    accessOptions?: ProjectFileAccessOptions
+  ): Promise<FileTreeEntry[]> {
+    const blockSensitive = accessOptions?.blockSensitivePaths === true
     const absDir = relDir
       ? await resolveSafeProjectPathAsync(projectRoot, relDir)
       : path.resolve(projectRoot)
+    const resolvedRoot = path.resolve(projectRoot)
+    if (blockSensitive && relDir) {
+      const normalizedRelDir = normalizeRelPath(path.relative(resolvedRoot, absDir))
+      if (
+        normalizedRelDir &&
+        (await isSensitiveProjectTargetAsync(projectRoot, normalizedRelDir, absDir))
+      ) {
+        throw new Error('安全策略已拦截敏感目录访问')
+      }
+    }
     let entries: fs.Dirent[]
     try {
       entries = await fs.promises.readdir(absDir, { withFileTypes: true })
@@ -1227,13 +1380,15 @@ export class FileTreeService {
       return []
     }
 
-    const resolvedRoot = path.resolve(projectRoot)
-    const result = await mapWithConcurrency(
+    const mapped = await mapWithConcurrency(
       entries,
       FILE_TREE_STAT_CONCURRENCY,
-      async (entry): Promise<FileTreeEntry> => {
+      async (entry): Promise<FileTreeEntry | null> => {
         const fullPath = path.join(absDir, entry.name)
         const relPath = normalizeRelPath(path.relative(resolvedRoot, fullPath))
+        if (blockSensitive && (await isSensitiveProjectTargetAsync(projectRoot, relPath, fullPath))) {
+          return null
+        }
         let size = 0
         let mtimeMs = 0
         const st = await safeStat(fullPath)
@@ -1251,6 +1406,7 @@ export class FileTreeService {
       }
     )
 
+    const result = mapped.filter((item): item is FileTreeEntry => item !== null)
     result.sort((a, b) => {
       if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1
       return a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true, sensitivity: 'base' })
@@ -1258,11 +1414,19 @@ export class FileTreeService {
     return result
   }
 
-  async readFile(projectRoot: string, relPath: string): Promise<FileContentResult> {
-    const { absPath, relPath: safeRelPath, scope } = await resolveSafeReadableProjectPathAsync(
-      projectRoot,
-      relPath
-    )
+  async readFile(
+    projectRoot: string,
+    relPath: string,
+    accessOptions?: ProjectFileAccessOptions
+  ): Promise<FileContentResult> {
+    const blockSensitive = accessOptions?.blockSensitivePaths === true
+    const allowEnclosingVcsRoot = accessOptions?.allowEnclosingVcsRoot !== false
+    const { absPath, relPath: safeRelPath, scope } = allowEnclosingVcsRoot
+      ? await resolveSafeReadableProjectPathAsync(projectRoot, relPath)
+      : { ...(await resolveProjectFileAsync(projectRoot, relPath)), scope: 'project' as const }
+    if (blockSensitive && (await isSensitiveProjectTargetAsync(projectRoot, safeRelPath, absPath))) {
+      throw new Error('安全策略已拦截敏感文件读取')
+    }
     const st = await fs.promises.stat(absPath)
     return buildPreviewContentPayloadAsync(absPath, safeRelPath, st, {
       kind: 'project',
@@ -1325,21 +1489,24 @@ export class FileTreeService {
     projectRoot: string,
     query: string,
     limit = 40,
-    options?: { includeDirectories?: boolean }
+    options?: { includeDirectories?: boolean; blockSensitivePaths?: boolean }
   ): Promise<FileSearchMatch[]> {
     const resolvedRoot = path.resolve(projectRoot)
     if (!(await pathExists(resolvedRoot))) return []
     const needle = query.trim().toLowerCase().replace(/\\/g, '/')
     const includeDirectories = options?.includeDirectories === true
-    const matches: Array<FileSearchMatch & { score: number; depth: number }> = []
-    let currentLevel: Array<{ dir: string; depth: number }> = [{ dir: resolvedRoot, depth: 0 }]
+    const blockSensitive = options?.blockSensitivePaths === true
+    const matches: Array<FileSearchMatch & { score: number; depth: number; absPath: string }> = []
+    let currentLevel: Array<{ dir: string; relPrefix: string; depth: number }> = [
+      { dir: resolvedRoot, relPrefix: '', depth: 0 }
+    ]
     let visited = 0
-    const maxVisited = 6000
+    const maxVisited = FILE_TREE_SEARCH_MAX_VISITED
 
     while (currentLevel.length > 0 && visited < maxVisited) {
       const batch = currentLevel.slice(0, FILE_TREE_SEARCH_DIR_CONCURRENCY)
       const remaining = currentLevel.slice(FILE_TREE_SEARCH_DIR_CONCURRENCY)
-      const nextLevel: Array<{ dir: string; depth: number }> = []
+      const nextLevel: Array<{ dir: string; relPrefix: string; depth: number }> = []
 
       const batchResults = await mapWithConcurrency(
         batch,
@@ -1360,24 +1527,29 @@ export class FileTreeService {
         for (const d of dirents) {
           if (visited >= maxVisited) break
           visited++
+          const relPath = item.relPrefix ? `${item.relPrefix}/${d.name}` : d.name
+          const fullPath = path.join(item.dir, d.name)
+          if (blockSensitive && isQuickEditSensitiveRelPath(relPath)) continue
+          const isSym = d.isSymbolicLink()
           if (d.isDirectory()) {
-            if (SEARCH_IGNORED_DIRS.has(d.name)) continue
-            const fullDir = path.join(item.dir, d.name)
-            nextLevel.push({ dir: fullDir, depth: item.depth + 1 })
+            if (WORKSPACE_SEARCH_IGNORED_DIRS_LOWER.has(d.name.toLowerCase())) continue
+            nextLevel.push({ dir: fullPath, relPrefix: relPath, depth: item.depth + 1 })
             if (includeDirectories) {
-              const relPath = normalizeRelPath(path.relative(resolvedRoot, fullDir))
               const score = scoreFileSearchCandidate(d.name, relPath, needle, true, item.depth)
               if (score > 0) {
-                matches.push({ relPath, name: d.name, isDirectory: true, score, depth: item.depth })
+                matches.push({ relPath, name: d.name, isDirectory: true, score, depth: item.depth, absPath: fullPath })
               }
             }
             continue
           }
-          const fullPath = path.join(item.dir, d.name)
-          const relPath = normalizeRelPath(path.relative(resolvedRoot, fullPath))
+          if (blockSensitive && isSym) {
+            if (await isSensitiveProjectTargetAsync(projectRoot, relPath, fullPath)) continue
+            const targetStat = await safeStat(fullPath)
+            if (targetStat?.isDirectory()) continue
+          }
           const score = scoreFileSearchCandidate(d.name, relPath, needle, false, item.depth)
           if (score > 0) {
-            matches.push({ relPath, name: d.name, score, depth: item.depth })
+            matches.push({ relPath, name: d.name, score, depth: item.depth, absPath: fullPath })
           }
         }
       }
@@ -1392,18 +1564,34 @@ export class FileTreeService {
         a.relPath.length - b.relPath.length ||
         a.relPath.localeCompare(b.relPath)
     )
-    return matches
-      .slice(0, limit)
-      .map(({ relPath, name, isDirectory }) =>
-        isDirectory ? { relPath, name, isDirectory: true } : { relPath, name }
+    if (!blockSensitive) {
+      return matches
+        .slice(0, limit)
+        .map(({ relPath, name, isDirectory }) =>
+          isDirectory ? { relPath, name, isDirectory: true } : { relPath, name }
+        )
+    }
+    const safeMatches: FileSearchMatch[] = []
+    for (const item of matches) {
+      if (safeMatches.length >= limit) break
+      if (await isSensitiveProjectTargetAsync(projectRoot, item.relPath, item.absPath)) continue
+      safeMatches.push(
+        item.isDirectory
+          ? { relPath: item.relPath, name: item.name, isDirectory: true }
+          : { relPath: item.relPath, name: item.name }
       )
+    }
+    return safeMatches
   }
 
   async resolveLink(
     projectRoot: string,
     rawHref: string,
-    previousRootPaths?: readonly string[]
+    previousRootPaths?: readonly string[],
+    accessOptions?: ProjectFileAccessOptions
   ): Promise<ResolvedWorkspaceLink> {
+    const blockSensitive = accessOptions?.blockSensitivePaths === true
+    const allowEnclosingVcsRoot = accessOptions?.allowEnclosingVcsRoot !== false
     const extracted = extractNormalizedLinkTarget(rawHref)
     if (extracted.kind === 'denied') {
       return { isWorkspaceFile: false }
@@ -1414,36 +1602,53 @@ export class FileTreeService {
 
     const resolvedProjectRoot = path.resolve(stripLocalNamespace(projectRoot))
     const parsed = await parseWorkspaceLinkAsync(projectRoot, rawHref)
+    let anyIncomplete = false
 
-    // Step 1: Strict match inside projectRoot (exact file, then bare/partial suffix search)
+    const isAllowedTarget = async (rel: string, abs: string): Promise<boolean> => {
+      if (!blockSensitive) return true
+      return !(await isSensitiveProjectTargetAsync(projectRoot, rel, abs))
+    }
+
+    // Step 1: Strict match inside projectRoot (exact file, then bare/partial suffix discovery)
     if (parsed.isWorkspaceFile && parsed.relPath) {
       try {
         const exactAbs = await resolveSafeProjectPathAsync(projectRoot, parsed.relPath)
         if ((await safeStat(exactAbs))?.isFile()) {
+          if (!(await isAllowedTarget(parsed.relPath, exactAbs))) {
+            return { isWorkspaceFile: false }
+          }
           return parsed
         }
       } catch {
         return { isWorkspaceFile: false }
       }
 
-      if (!extracted.isAbsoluteInput) {
+      if (!extracted.isAbsoluteInput && !extracted.isExplicitRelative) {
         const needle = parsed.relPath.toLowerCase().replace(/\\/g, '/')
-        const candidates = await this.searchFiles(projectRoot, needle, 40)
-        const exactMatch = candidates.find((c) => {
-          const lowerRel = c.relPath.toLowerCase()
-          return lowerRel === needle || lowerRel.endsWith(`/${needle}`)
-        })
-        if (exactMatch) {
-          try {
-            const matchedAbs = await resolveSafeProjectPathAsync(projectRoot, exactMatch.relPath)
-            if ((await safeStat(matchedAbs))?.isFile()) {
-              return {
-                ...parsed,
-                relPath: exactMatch.relPath
+        const lookup = await this.resolveValidatedSuffixCandidates(
+          projectRoot,
+          needle,
+          blockSensitive
+            ? async (absPath) => {
+                const rel = normalizeRelPath(path.relative(resolvedProjectRoot, absPath))
+                return isAllowedTarget(rel, absPath)
               }
-            }
-          } catch {
-            // Ignore symlink/containment failures and fall through
+            : undefined
+        )
+        if (!lookup.complete) anyIncomplete = true
+        if (lookup.candidates.length === 1 && lookup.complete) {
+          return {
+            ...parsed,
+            relPath: lookup.candidates[0]!.relPath
+          }
+        }
+        if (lookup.candidates.length > 0) {
+          return {
+            isWorkspaceFile: false,
+            candidates: lookup.candidates.map((c) => c.relPath),
+            ...(lookup.complete ? {} : { incomplete: true }),
+            startLine: parsed.startLine,
+            endLine: parsed.endLine
           }
         }
       }
@@ -1477,7 +1682,10 @@ export class FileTreeService {
           if (!normalizedRel) continue
           try {
             const remappedAbs = await resolveSafeProjectPathAsync(projectRoot, normalizedRel)
-            if ((await safeStat(remappedAbs))?.isFile()) {
+            if (
+              (await safeStat(remappedAbs))?.isFile() &&
+              (await isAllowedTarget(normalizedRel, remappedAbs))
+            ) {
               return {
                 isWorkspaceFile: true,
                 relPath: normalizedRel,
@@ -1490,6 +1698,10 @@ export class FileTreeService {
           }
         }
       }
+    }
+
+    if (!allowEnclosingVcsRoot) {
+      return anyIncomplete ? { isWorkspaceFile: false, incomplete: true } : { isWorkspaceFile: false }
     }
 
     // Step 2: Enclosing VCS repository root fallback (e.g. Unity `Y:\repo\Assets` under `Y:\repo\.svn`
@@ -1565,34 +1777,32 @@ export class FileTreeService {
             // Ignore paths escaping vcsRoot
           }
 
-          if (parsed.isWorkspaceFile && parsed.relPath) {
+          if (!extracted.isExplicitRelative && parsed.isWorkspaceFile && parsed.relPath) {
             const needle = parsed.relPath.toLowerCase().replace(/\\/g, '/')
-            const vcsCandidates = await this.searchFiles(vcsRoot, needle, 40)
-            const vcsExactMatch = vcsCandidates.find((c) => {
-              const lowerRel = c.relPath.toLowerCase()
-              return lowerRel === needle || lowerRel.endsWith(`/${needle}`)
-            })
-            if (vcsExactMatch) {
-              try {
-                const matchedAbs = await resolveSafeProjectPathAsync(vcsRoot, vcsExactMatch.relPath)
-                if (
-                  !(await isSensitiveEnclosingVcsPathAsync(vcsRoot, matchedAbs)) &&
-                  (await safeStat(matchedAbs))?.isFile()
-                ) {
-                  const relFromProject = normalizeRelPath(
-                    path.relative(resolvedProjectRoot, matchedAbs)
-                  )
-                  if (relFromProject) {
-                    return {
-                      isWorkspaceFile: true,
-                      relPath: relFromProject,
-                      startLine: extracted.startLine,
-                      endLine: extracted.endLine
-                    }
-                  }
-                }
-              } catch {
-                // Ignore symlink/containment failures
+            const lookup = await this.resolveValidatedSuffixCandidates(
+              vcsRoot,
+              needle,
+              async (absPath) => !(await isSensitiveEnclosingVcsPathAsync(vcsRoot, absPath))
+            )
+            if (!lookup.complete) anyIncomplete = true
+            const mappedCandidates = lookup.candidates
+              .map((c) => normalizeRelPath(path.relative(resolvedProjectRoot, c.absPath)))
+              .filter(Boolean)
+            if (mappedCandidates.length === 1 && lookup.complete) {
+              return {
+                isWorkspaceFile: true,
+                relPath: mappedCandidates[0]!,
+                startLine: extracted.startLine,
+                endLine: extracted.endLine
+              }
+            }
+            if (mappedCandidates.length > 0) {
+              return {
+                isWorkspaceFile: false,
+                candidates: mappedCandidates,
+                ...(lookup.complete ? {} : { incomplete: true }),
+                startLine: extracted.startLine,
+                endLine: extracted.endLine
               }
             }
           }
@@ -1600,7 +1810,7 @@ export class FileTreeService {
       }
     }
 
-    return parsed
+    return anyIncomplete ? { isWorkspaceFile: false, incomplete: true } : { isWorkspaceFile: false }
   }
 
   async stageImageAttachment(input: {

@@ -121,7 +121,14 @@ const DEFAULT_MAX_PREVIEW_CACHE_ESTIMATED_BYTES = 32 * 1024 * 1024
 
 function estimatePreviewEntryBytes(entry: FileContentResult | undefined): number {
   if (!entry) return 0
-  return (entry.content?.length ?? 0) + (entry.imagePreview?.dataUrl?.length ?? 0)
+  const richBytes =
+    entry.richPreview &&
+    (entry.richPreview.kind === 'pdf' ||
+      entry.richPreview.kind === 'audio' ||
+      entry.richPreview.kind === 'video')
+      ? (entry.richPreview.dataUrl?.length ?? 0)
+      : 0
+  return (entry.content?.length ?? 0) + (entry.imagePreview?.dataUrl?.length ?? 0) + richBytes
 }
 
 function putPreviewCacheWithBudget(

@@ -1224,7 +1224,11 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
 
         <div className="mobile-chat-header-sub">
           <div className="mobile-mode-segmented" role="group" aria-label="权限模式">
-            {(['read-only', 'approve-edits', 'auto'] as UnifiedMode[]).map((m) => {
+            {(
+              allowedModes.includes('turbo') || activeSession.mode === 'turbo'
+                ? (['read-only', 'approve-edits', 'auto', 'turbo'] as UnifiedMode[])
+                : (['read-only', 'approve-edits', 'auto'] as UnifiedMode[])
+            ).map((m) => {
               const disallowed = !allowedModes.includes(m)
               const active = activeSession.mode === m
               return (
@@ -1233,10 +1237,22 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
                   type="button"
                   className={active ? 'active' : ''}
                   disabled={disallowed || readOnlyDegraded}
-                  title={disallowed ? '主机策略禁用远端 auto 模式' : MODE_LABEL[m]}
+                  title={
+                    disallowed
+                      ? m === 'turbo'
+                        ? '主机未开启「允许远端完全权限（turbo）」'
+                        : '主机策略禁用远端 auto 模式'
+                      : MODE_LABEL[m]
+                  }
                   onClick={() => void handleModeChange(m)}
                 >
-                  {m === 'read-only' ? '🔒 ' : m === 'approve-edits' ? '✋ ' : '⚡ '}
+                  {m === 'read-only'
+                    ? '🔒 '
+                    : m === 'approve-edits'
+                      ? '✋ '
+                      : m === 'auto'
+                        ? '⚡ '
+                        : '🚀 '}
                   {MODE_LABEL[m]}
                 </button>
               )

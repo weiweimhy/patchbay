@@ -106,7 +106,12 @@ export function sanitizeSettingsForBackupArchive(settings: PatchbaySettings): Pa
       publicBaseUrl: null,
       allowRemoteDiscard: gw.allowRemoteDiscard === true,
       forceApprovalForRemote: gw.forceApprovalForRemote !== false,
+      allowRemoteTurbo:
+        gw.forceApprovalForRemote !== false ? false : gw.allowRemoteTurbo === true,
       allowRemoteTerminal: gw.allowRemoteTerminal === true,
+      allowRemoteMobileTerminal: gw.allowRemoteMobileTerminal === true,
+      allowRemoteQuickEdit: gw.allowRemoteQuickEdit === true,
+      allowRemoteWorktree: gw.allowRemoteWorktree === true,
       allowRemoteExternalIde: gw.allowRemoteExternalIde === true,
       lanTls: {
         enabled: false,

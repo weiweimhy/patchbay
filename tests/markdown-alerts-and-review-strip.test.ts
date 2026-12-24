@@ -1,9 +1,22 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { FileTreeService } from '@core/files/FileTreeService'
+import {
+  findWorkspaceSuffixCandidates,
+  parseSimpleIgnoreDirNames,
+  parseSvnIgnoreProplistXml
+} from '@core/files/WorkspaceFileDiscovery'
+import { RemotePolicyGuard } from '@core/gateway/RemotePolicyGuard'
+import { PATCHBAY_HOST_SYSTEM_INSTRUCTION } from '@core/mcp/PatchbayHostMcpServer'
 import { createPatchbayPaths } from '@core/paths'
+import {
+  normalizeCodespanLookupHref,
+  routeMarkdownHref,
+  type MarkdownLinkCandidateSelection
+} from '@renderer/utils/markdownLinkHelpers'
 import type { FileDiffSummary } from '@shared/types'
 import {
   splitRelPathForDisplay,
@@ -183,6 +196,300 @@ describe('Markdown workspace file link icons', () => {
       expect(await tree.resolveLink(tmpRoot, '../../secret.ts')).toEqual({
         isWorkspaceFile: false
       })
+      // Nonexistent bare filename must return isWorkspaceFile: false instead of pointing at project root
+      expect(await tree.resolveLink(tmpRoot, 'does_not_exist.png')).toEqual({
+        isWorkspaceFile: false
+      })
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('resolves deep files past >6000 entries generically, respects repo ignore rules, never guesses duplicates, and surfaces incomplete scans', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-generic-link-'))
+    try {
+      // Standard repo-owned `.gitignore` excludes build/cache dirs without any framework hardcoding
+      fs.writeFileSync(
+        path.join(tmpRoot, '.gitignore'),
+        [
+          '# Generated folders',
+          '/CacheDir/',
+          'TempOut/',
+          'KeepDir/',
+          '!KeepDir/important.txt'
+        ].join('\n')
+      )
+      fs.mkdirSync(path.join(tmpRoot, 'CacheDir', 'Artifacts'), { recursive: true })
+      fs.mkdirSync(path.join(tmpRoot, 'KeepDir'), { recursive: true })
+      fs.writeFileSync(path.join(tmpRoot, 'CacheDir', 'Artifacts', 'wenli_yellow_1.png'), 'cached-noise')
+      fs.writeFileSync(path.join(tmpRoot, 'CacheDir', 'Artifacts', 'direct.txt'), 'explicit-target')
+      fs.writeFileSync(path.join(tmpRoot, 'KeepDir', 'important.txt'), 'negated-not-pruned')
+
+      // Create >6200 plain entries (no Unity markers) to prove generic lookup exceeds the old 6000 cap
+      for (let b = 0; b < 32; b++) {
+        const dir = path.join(tmpRoot, 'data', 'buckets', `b${String(b).padStart(2, '0')}`)
+        fs.mkdirSync(dir, { recursive: true })
+        for (let f = 0; f < 200; f++) {
+          fs.writeFileSync(path.join(dir, `item_${f}.txt`), '')
+        }
+      }
+
+      const targetRel =
+        'Assets/PrestreamingAssets/Canvases/_Atlases/TimeSpaceCapture/TimeSpaceCapture/wenli_yellow_1.png'
+      const targetAbs = path.join(tmpRoot, targetRel)
+      fs.mkdirSync(path.dirname(targetAbs), { recursive: true })
+      fs.writeFileSync(targetAbs, 'png-bytes')
+      fs.writeFileSync(`${targetAbs}.meta`, 'guid: 123')
+
+      const tree = new FileTreeService(createPatchbayPaths(path.join(tmpRoot, '.appdata')))
+
+      // 1. Unique bare filename resolves past >6000 entries while honoring `.gitignore` (`/CacheDir/`)
+      expect(await tree.resolveLink(tmpRoot, 'wenli_yellow_1.png')).toEqual({
+        isWorkspaceFile: true,
+        relPath: targetRel,
+        startLine: undefined,
+        endLine: undefined
+      })
+
+      // 2. Partial suffix path & `.meta` file work via the exact same generic walker (no special cases)
+      expect(await tree.resolveLink(tmpRoot, 'TimeSpaceCapture/wenli_yellow_1.png')).toEqual({
+        isWorkspaceFile: true,
+        relPath: targetRel,
+        startLine: undefined,
+        endLine: undefined
+      })
+      expect(await tree.resolveLink(tmpRoot, 'wenli_yellow_1.png.meta')).toEqual({
+        isWorkspaceFile: true,
+        relPath: `${targetRel}.meta`,
+        startLine: undefined,
+        endLine: undefined
+      })
+
+      // 3. Explicit exact path inside ignored directory still resolves via Step 1a stat
+      expect(await tree.resolveLink(tmpRoot, 'CacheDir/Artifacts/direct.txt')).toEqual({
+        isWorkspaceFile: true,
+        relPath: 'CacheDir/Artifacts/direct.txt',
+        startLine: undefined,
+        endLine: undefined
+      })
+
+      // 4. Negated `.gitignore` directory (`!KeepDir/...`) is NOT pruned
+      expect(await tree.resolveLink(tmpRoot, 'important.txt')).toEqual({
+        isWorkspaceFile: true,
+        relPath: 'KeepDir/important.txt',
+        startLine: undefined,
+        endLine: undefined
+      })
+
+      // 5. Explicit relative `./missing.png` NEVER silently substitutes another file elsewhere in repo
+      expect(await tree.resolveLink(tmpRoot, './wenli_yellow_1.png')).toEqual({
+        isWorkspaceFile: false
+      })
+
+      // 6. Duplicate bare filename NEVER silently picks one: returns candidates and triggers picker
+      const shallowRivalRel = 'Assets/Effects/wenli_yellow_1.png'
+      const shallowRivalAbs = path.join(tmpRoot, shallowRivalRel)
+      fs.mkdirSync(path.dirname(shallowRivalAbs), { recursive: true })
+      fs.writeFileSync(shallowRivalAbs, 'other-png')
+
+      const dupRes = await tree.resolveLink(tmpRoot, 'wenli_yellow_1.png:10-20')
+      expect(dupRes).toEqual({
+        isWorkspaceFile: false,
+        candidates: [shallowRivalRel, targetRel],
+        startLine: 10,
+        endLine: 20
+      })
+
+      // Explicit path coexisting with duplicate still resolves directly
+      expect(await tree.resolveLink(tmpRoot, targetRel)).toEqual({
+        isWorkspaceFile: true,
+        relPath: targetRel,
+        startLine: undefined,
+        endLine: undefined
+      })
+
+      // routeMarkdownHref delegates ambiguous hits to selectCandidate without auto-opening
+      const opened: string[] = []
+      const selections: MarkdownLinkCandidateSelection[] = []
+      const kind = await routeMarkdownHref('wenli_yellow_1.png:10-20', 'proj-1', {
+        openExternal: vi.fn(),
+        resolveWorkspaceLink: async (_pid, href) => tree.resolveLink(tmpRoot, href),
+        openFile: (rel) => {
+          opened.push(rel)
+        },
+        selectCandidate: (sel) => {
+          selections.push(sel)
+        }
+      })
+      expect(kind).toBe('ambiguous')
+      expect(opened).toEqual([])
+      expect(selections).toEqual([
+        {
+          target: 'wenli_yellow_1.png:10-20',
+          candidates: [shallowRivalRel, targetRel],
+          incomplete: undefined,
+          startLine: 10,
+          endLine: 20
+        }
+      ])
+
+      // 7. Deleting the rival takes effect immediately (no stale cache or manual invalidation needed)
+      fs.unlinkSync(shallowRivalAbs)
+      expect(await tree.resolveLink(tmpRoot, 'wenli_yellow_1.png')).toEqual({
+        isWorkspaceFile: true,
+        relPath: targetRel,
+        startLine: undefined,
+        endLine: undefined
+      })
+
+      // 8. Truncated scan with 1 discovered candidate MUST NOT claim unique match
+      const tinyBudgetTree = new FileTreeService(createPatchbayPaths(path.join(tmpRoot, '.appdata')), {
+        suffixLookup: { maxVisited: 50, disableGit: true }
+      })
+      fs.writeFileSync(path.join(tmpRoot, 'KeepDir', 'early_hit.txt'), 'hi')
+      const truncatedHit = await tinyBudgetTree.resolveLink(tmpRoot, 'early_hit.txt')
+      expect(truncatedHit.isWorkspaceFile).toBe(false)
+      expect(truncatedHit.incomplete).toBe(true)
+      expect(truncatedHit.candidates).toEqual(['KeepDir/early_hit.txt'])
+
+      // Truncated scan with 0 discovered candidates reports incomplete: true
+      const truncatedMiss = await tinyBudgetTree.resolveLink(tmpRoot, 'never_reached_file.png')
+      expect(truncatedMiss).toEqual({
+        isWorkspaceFile: false,
+        incomplete: true
+      })
+      await expect(
+        routeMarkdownHref('never_reached_file.png', 'proj-1', {
+          openExternal: vi.fn(),
+          resolveWorkspaceLink: async (_pid, href) => tinyBudgetTree.resolveLink(tmpRoot, href),
+          openFile: vi.fn()
+        })
+      ).rejects.toThrow('搜索范围受限')
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('uses Git ls-files when inside a Git repo, parses SVN ignore XML, protects explicit relative doc links, and enforces remote policy & Host Bridge citation rules', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'patchbay-git-link-'))
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: tmpRoot })
+      fs.writeFileSync(path.join(tmpRoot, '.gitignore'), 'IgnoredCache/\n')
+      fs.mkdirSync(path.join(tmpRoot, 'IgnoredCache'), { recursive: true })
+      fs.mkdirSync(path.join(tmpRoot, 'docs'), { recursive: true })
+      fs.mkdirSync(path.join(tmpRoot, 'other', 'docs'), { recursive: true })
+      fs.mkdirSync(path.join(tmpRoot, 'src', 'deep'), { recursive: true })
+      fs.writeFileSync(path.join(tmpRoot, 'IgnoredCache', 'unique_asset.png'), 'ignored-copy')
+      fs.writeFileSync(path.join(tmpRoot, 'src', 'deep', 'unique_asset.png'), 'real-copy')
+      fs.writeFileSync(path.join(tmpRoot, 'docs', 'guide.md'), '# Guide\n')
+      fs.writeFileSync(path.join(tmpRoot, 'other', 'docs', 'missing.ts'), 'export const wrong = 1\n')
+      fs.writeFileSync(path.join(tmpRoot, 'src', 'app.ts'), 'export const app = 1\n')
+
+      const tree = new FileTreeService(createPatchbayPaths(path.join(tmpRoot, '.appdata')))
+
+      // Git ls-files finds untracked non-ignored file while ignoring IgnoredCache/
+      expect(await tree.resolveLink(tmpRoot, 'unique_asset.png')).toEqual({
+        isWorkspaceFile: true,
+        relPath: 'src/deep/unique_asset.png',
+        startLine: undefined,
+        endLine: undefined
+      })
+
+      // Non-explicit relative link falls back from docs/src/app.ts to src/app.ts
+      const opened: string[] = []
+      await routeMarkdownHref('src/app.ts', 'proj-1', {
+        baseFileRelPath: 'docs/guide.md',
+        openExternal: vi.fn(),
+        resolveWorkspaceLink: async (_pid, href) => tree.resolveLink(tmpRoot, href),
+        openFile: (rel) => {
+          opened.push(rel)
+        }
+      })
+      expect(opened).toEqual(['src/app.ts'])
+
+      // Explicit relative `./missing.ts` inside `docs/guide.md` MUST NOT resolve to `other/docs/missing.ts`
+      await expect(
+        routeMarkdownHref('./missing.ts', 'proj-1', {
+          baseFileRelPath: 'docs/guide.md',
+          openExternal: vi.fn(),
+          resolveWorkspaceLink: async (_pid, href) => tree.resolveLink(tmpRoot, href),
+          openFile: vi.fn()
+        })
+      ).rejects.toThrow('未在工作区找到可打开的文件')
+
+      // Codespan synthetic `./` normalization strips only bare `filename:line` refs
+      expect(normalizeCodespanLookupHref('./ChatPane.tsx:42', true)).toBe('ChatPane.tsx:42')
+      expect(normalizeCodespanLookupHref('./missing.ts', true)).toBe('./missing.ts')
+      expect(normalizeCodespanLookupHref('./ChatPane.tsx:42', false)).toBe('./ChatPane.tsx:42')
+
+      // Unreadable directory marks BFS lookup incomplete
+      const readdirSpy = vi.spyOn(fs.promises, 'readdir').mockImplementationOnce(async () => {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+      })
+      try {
+        const failedLookup = await findWorkspaceSuffixCandidates(tmpRoot, 'app.ts', {
+          disableGit: true
+        })
+        expect(failedLookup.complete).toBe(false)
+      } finally {
+        readdirSpy.mockRestore()
+      }
+
+      // Generic SVN ignore XML & gitignore parsers
+      const svnParsed = parseSvnIgnoreProplistXml(
+        '<properties><target path=".">' +
+          '<property name="svn:ignore">Library\nTemp/\n*.tmp\n</property>' +
+          '<property name="svn:global-ignores">DerivedCache\n</property>' +
+          '</target></properties>'
+      )
+      expect(svnParsed.rootOnly.has('library')).toBe(true)
+      expect(svnParsed.rootOnly.has('temp')).toBe(true)
+      expect(svnParsed.anyDepth.has('derivedcache')).toBe(true)
+
+      const giParsed = parseSimpleIgnoreDirNames('/RootOnly/\nEverywhere/\n!Everywhere/keep.ts\n', 'gitignore')
+      expect(giParsed.rootOnly.has('rootonly')).toBe(true)
+      expect(giParsed.anyDepth.has('everywhere')).toBe(false)
+
+      // Host Bridge instructs agents to cite exact workspace-relative Markdown links
+      expect(PATCHBAY_HOST_SYSTEM_INSTRUCTION).toContain('workspace-relative path')
+
+      // RemotePolicyGuard validates resolveWorkspaceLink inputs, strips extra args & enforces rate limit
+      const guard = new RemotePolicyGuard(createPatchbayPaths(path.join(tmpRoot, '.appdata')), {
+        searchRateLimitMax: 2,
+        searchRateLimitWindowMs: 10_000
+      })
+      const remoteCfg = {
+        enabled: true,
+        host: '127.0.0.1' as const,
+        port: 0,
+        publicBaseUrl: null,
+        allowRemoteDiscard: false,
+        forceApprovalForRemote: true,
+        allowRemoteTerminal: false,
+        allowRemoteExternalIde: false,
+        maxActiveConnections: 4
+      }
+      const ok = guard.evaluateRpc(
+        'resolveWorkspaceLink',
+        ['proj-1', 'src/app.ts', null, { extraUntrusted: true }],
+        remoteCfg,
+        'remote-desktop'
+      )
+      expect(ok.allowed).toBe(true)
+      expect(ok.args).toEqual(['proj-1', 'src/app.ts', null])
+      expect(
+        guard.evaluateRpc('resolveWorkspaceLink', ['proj-1', 'a'.repeat(3000)], remoteCfg, 'remote-desktop').allowed
+      ).toBe(false)
+      expect(
+        guard.evaluateRpc('resolveWorkspaceLink', ['proj-1', 'bad\npath.ts'], remoteCfg, 'remote-desktop').allowed
+      ).toBe(false)
+      expect(
+        guard.evaluateRpc('resolveWorkspaceLink', ['proj-1', 'src/app.ts'], remoteCfg, 'remote-desktop').allowed
+      ).toBe(true)
+      // 3rd valid call within window hits rate limit
+      expect(
+        guard.evaluateRpc('resolveWorkspaceLink', ['proj-1', 'src/app.ts'], remoteCfg, 'remote-desktop').allowed
+      ).toBe(false)
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true })
     }
