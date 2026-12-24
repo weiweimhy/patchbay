@@ -12,6 +12,7 @@ import {
 import { formatBytes } from '@shared/runtimeGuards'
 import { openExternalHref } from '../../hooks/markdownLink'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
+import { AppUpdateActionBar } from './AppUpdateActionBar'
 import { useSettingsDraft } from './SettingsDraftContext'
 
 const FALLBACK_RELEASES_URL = 'https://github.com/weiweimhy/patchbay/releases'
@@ -35,6 +36,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
     checkingAppUpdate,
     checkAppUpdates,
     refreshAppUpdateStatus,
+    refreshAppUpdateDownloadState,
     updateSettings
   } = useWorkspaceStore(
     useShallow((s) => ({
@@ -42,6 +44,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
       checkingAppUpdate: s.checkingAppUpdate,
       checkAppUpdates: s.checkAppUpdates,
       refreshAppUpdateStatus: s.refreshAppUpdateStatus,
+      refreshAppUpdateDownloadState: s.refreshAppUpdateDownloadState,
       updateSettings: s.updateSettings
     }))
   )
@@ -51,7 +54,10 @@ export const AppUpdateSettingsSection: React.FC = () => {
   useEffect(() => {
     if (!settingsOpen) return
     void refreshAppUpdateStatus()
-  }, [settingsOpen, refreshAppUpdateStatus])
+    if (!isReadOnlyRemote) {
+      void refreshAppUpdateDownloadState()
+    }
+  }, [settingsOpen, isReadOnlyRemote, refreshAppUpdateStatus, refreshAppUpdateDownloadState])
 
   const handleCheckNow = useCallback(async () => {
     if (isReadOnlyRemote || checkingAppUpdate) return
@@ -109,7 +115,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
         <div>
           <h3 className="settings-section-title">版本与更新（GitHub Releases）</h3>
           <p className="settings-section-desc">
-            纯只读检查 GitHub 开源发行版，兼容 Windows NSIS 安装版与 Portable 便携版，绝不静默覆盖。
+            支持应用内下载、SHA-256 完整性校验与一键更新重启，兼容 Windows NSIS 安装版（静默覆盖）与 Portable 便携版（原地替换）。
           </p>
         </div>
         <div className="app-update-head-actions">
@@ -202,14 +208,6 @@ export const AppUpdateSettingsSection: React.FC = () => {
                     )}
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="primary"
-                      onClick={() => handleOpenReleaseUrl(appUpdate.releaseUrl)}
-                    >
-                      <ExternalLink size={12} />
-                      前往 GitHub 下载
-                    </button>
                     {!isReadOnlyRemote && appUpdate.status === 'update-available' && (
                       <button
                         type="button"
@@ -234,6 +232,12 @@ export const AppUpdateSettingsSection: React.FC = () => {
                     )}
                   </div>
                 </div>
+
+                <AppUpdateActionBar
+                  appUpdate={appUpdate}
+                  isReadOnlyRemote={isReadOnlyRemote}
+                  compact
+                />
 
                 {appUpdate.releaseNotes && (
                   <pre className="app-update-release-notes">{appUpdate.releaseNotes}</pre>

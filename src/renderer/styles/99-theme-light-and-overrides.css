@@ -244,6 +244,16 @@ body.app-window-hidden *::after {
   color: var(--tone-info-text);
 }
 
+:root[data-theme='light'] .statusbar-update-btn.is-ready {
+  background: var(--tone-success-bg);
+  color: var(--tone-success-text);
+}
+
+:root[data-theme='light'] button.statusbar-update-btn.is-ready:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--tone-success-text) 18%, transparent);
+  color: var(--tone-success-text);
+}
+
 :root[data-theme='light'] .statusbar-dnd-btn.is-dnd {
   background: var(--tone-warn-bg);
   color: var(--tone-warn-text);

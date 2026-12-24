@@ -75,6 +75,19 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     invoke<ReturnType<IPatchbayTransport['getAppUpdateStatus']>>('getAppUpdateStatus')
   checkAppUpdates = (options?: Parameters<IPatchbayTransport['checkAppUpdates']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['checkAppUpdates']>>('checkAppUpdates', options)
+  getAppUpdateDownloadState = () =>
+    invoke<ReturnType<IPatchbayTransport['getAppUpdateDownloadState']>>('getAppUpdateDownloadState')
+  downloadAppUpdate = () =>
+    invoke<ReturnType<IPatchbayTransport['downloadAppUpdate']>>('downloadAppUpdate')
+  cancelAppUpdateDownload = () =>
+    invoke<ReturnType<IPatchbayTransport['cancelAppUpdateDownload']>>('cancelAppUpdateDownload')
+  installDownloadedAppUpdate = (
+    options?: Parameters<IPatchbayTransport['installDownloadedAppUpdate']>[0]
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['installDownloadedAppUpdate']>>(
+      'installDownloadedAppUpdate',
+      options
+    )
   checkCliUpdates = () =>
     invoke<ReturnType<IPatchbayTransport['checkCliUpdates']>>('checkCliUpdates')
   listEngineModels = (

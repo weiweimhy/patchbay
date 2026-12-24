@@ -80,6 +80,11 @@ const SettingsModal = lazy(() =>
     default: m.SettingsModal
   }))
 )
+const AppUpdateModal = lazy(() =>
+  import('./components/AppUpdateModal').then((m) => ({
+    default: m.AppUpdateModal
+  }))
+)
 const UsageReportModal = lazy(() =>
   import('./components/UsageReportModal').then((m) => ({
     default: m.UsageReportModal
@@ -218,6 +223,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   const hasProjects = workspaceProjects.length > 0
   const onboardingOpen = useWorkspaceStore((s) => s.onboardingOpen)
   const settingsOpen = useWorkspaceStore((s) => s.settingsOpen)
+  const updateModalOpen = useWorkspaceStore((s) => s.updateModalOpen)
   const usageReportOpen = useWorkspaceStore((s) => s.usageReportOpen)
   const cliHistoryImportOpen = useWorkspaceStore((s) => s.cliHistoryImportOpen)
   const worktreeManagerProjectId = useWorkspaceStore((s) => s.worktreeManagerProjectId)
@@ -309,6 +315,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       return undefined
     }
     void ws.refreshAppUpdateStatus()
+    void ws.refreshAppUpdateDownloadState()
     if (!autoCheckUpdatesEnabled) return undefined
     const timer = window.setTimeout(() => {
       void useWorkspaceStore
@@ -974,6 +981,25 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         useWorkspaceStore.setState({ settings: evt.settings })
         return
       }
+      if (evt.type === 'app-update.download-state') {
+        const ws = useWorkspaceStore.getState()
+        const prevPhase = ws.appUpdateDownload?.phase
+        ws.applyAppUpdateDownloadState(evt.state)
+        if (
+          prevPhase !== 'ready' &&
+          evt.state.phase === 'ready' &&
+          evt.state.verified &&
+          !ws.updateModalOpen
+        ) {
+          pushToast({
+            id: 'app-update-ready-toast',
+            tone: 'success',
+            message: `新版本 v${evt.state.targetVersion ?? ''} 已下载并校验完成，点击底栏「重启更新」即可安装`,
+            durationMs: 5000
+          })
+        }
+        return
+      }
       if (evt.type === 'notification.clicked') {
         void (async () => {
           const ws = useWorkspaceStore.getState()
@@ -1307,6 +1333,11 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       {settingsOpen && (
         <Suspense fallback={<LazyViewFallback variant="modal" label="正在加载设置…" />}>
           <SettingsModal />
+        </Suspense>
+      )}
+      {updateModalOpen && (
+        <Suspense fallback={<LazyViewFallback variant="modal" label="正在加载更新窗口…" />}>
+          <AppUpdateModal />
         </Suspense>
       )}
       {usageReportOpen && (

@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerSaveBlocker, safeStorage, session, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerSaveBlocker, safeStorage, session, shell, Tray } from 'electron'
 import { createPatchbayPaths } from '@core/paths'
+import { detectAppInstallEnvironment } from '@core/services/AppUpdateInstallerService'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import {
   IPC_APP_CLOSE_REQUEST_CHANNEL,
@@ -10,9 +11,11 @@ import {
   type AppCloseGuardResponse,
   type DesktopHostEvent
 } from '@shared/ipc'
-import type { ColorMode, OpenDetachedWindowInput, OpenDetachedWindowResult } from '@shared/types'
+import type { AppUpdateInstallOptions, AppUpdateInstallResult, ColorMode, OpenDetachedWindowInput, OpenDetachedWindowResult } from '@shared/types'
 import { buildWindowLaunchQuery, buildWindowLaunchUrl } from '@shared/windowParams'
 import { registerIpcBridge } from './ipc/registerIpc'
+import { createAppUpdateInstallCoordinator } from './lifecycle/AppUpdateLauncher'
+import { createElectronUpdateDownloadFetch } from './lifecycle/ElectronUpdateFetch'
 import { DesktopNotificationService } from './lifecycle/DesktopNotificationService'
 import { DiagnosticLogger, formatDiagnosticError } from './lifecycle/DiagnosticLogger'
 import { PowerAwakeGuard } from './lifecycle/PowerAwakeGuard'
@@ -665,6 +668,16 @@ if (!hasSingleInstanceLock) {
       core = new PatchbayCore({
         gatewayStaticDir: path.join(__dirname, '../renderer'),
         appVersion: app.getVersion(),
+        appInstallEnvironment: detectAppInstallEnvironment({
+          platform: process.platform,
+          isPackaged: app.isPackaged,
+          execPath: process.execPath,
+          portableExecutableFile: process.env.PORTABLE_EXECUTABLE_FILE ?? null
+        }),
+        appUpdateFetchFn: (url, init) => net.fetch(url, init),
+        appUpdateDownloadFetchFn: createElectronUpdateDownloadFetch(
+          (opts) => net.request(opts) as unknown as ReturnType<Parameters<typeof createElectronUpdateDownloadFetch>[0]>
+        ),
         diagnosticLogger,
         lanTlsSecretStorage
       })
@@ -682,9 +695,74 @@ if (!hasSingleInstanceLock) {
         serviceName: details.serviceName ?? null
       })
     })
+    const installDownloadedAppUpdate = createAppUpdateInstallCoordinator({
+      getVerifiedInstallPayload: () => {
+        if (!core) {
+          throw new Error('PatchbayCore 尚未初始化')
+        }
+        return core.appUpdates.getVerifiedInstallPayload()
+      },
+      verifyInstallPayloadIntegrity: (payload) => {
+        if (!core) {
+          return Promise.reject(new Error('PatchbayCore 尚未初始化'))
+        }
+        return core.appUpdates.verifyInstallPayloadIntegrity(payload)
+      },
+      markInstalling: () => {
+        core?.appUpdates.markInstalling()
+      },
+      restoreReadyAfterInstallAbort: (errorMessage) => {
+        core?.appUpdates.restoreReadyAfterInstallAbort(errorMessage)
+      },
+      getActiveTaskSummary: () =>
+        core
+          ? core.getActiveTaskSummary()
+          : { runningCount: 0, waitingApprovalCount: 0, totalActiveCount: 0 },
+      confirmActiveTasks: async (summary) => {
+        const parentWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
+        const statusLine = formatTrayStatusSummary(summary)
+        const opts: Electron.MessageBoxOptions = {
+          type: 'warning',
+          title: '确认退出并安装更新',
+          message: '当前仍有活跃任务正在运行',
+          detail: `检测到未完成任务（${statusLine}）。继续安装更新将立即退出 Patchbay 并中止运行中的任务与终端，随后自动升级并重启。`,
+          buttons: ['强制退出并更新', '稍后更新'],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true
+        }
+        const res = parentWin
+          ? await dialog.showMessageBox(parentWin, opts)
+          : await dialog.showMessageBox(opts)
+        return res.response === 0
+      },
+      confirmRendererClose: () =>
+        rendererCloseCoordinator
+          ? rendererCloseCoordinator.confirmClose()
+          : Promise.resolve('allow'),
+      requestSafeQuit: () => {
+        if (trayAndCloseGuard) {
+          trayAndCloseGuard.requestSafeQuit()
+        } else {
+          app.quit()
+        }
+      },
+      onLaunched: (info) => {
+        diagnosticLogger?.info('app-update.install.launched', info)
+      },
+      onFailed: (err) => {
+        diagnosticLogger?.warn('app-update.install.failed', formatDiagnosticError(err))
+      }
+    })
+
+    const runInstallDownloadedAppUpdate = (
+      options?: AppUpdateInstallOptions
+    ): Promise<AppUpdateInstallResult> => installDownloadedAppUpdate(options)
+
     unregisterIpc = registerIpcBridge(core, windowRegistry, {
       openDetachedWindow,
-      focusPrimaryWindow: showMainWindow
+      focusPrimaryWindow: showMainWindow,
+      installDownloadedAppUpdate: runInstallDownloadedAppUpdate
     })
 
     powerAwakeGuard = new PowerAwakeGuard({
@@ -895,6 +973,15 @@ if (!hasSingleInstanceLock) {
             'main.idle-ttl.error'
           )
         })
+      }
+      try {
+        core?.appUpdates.cleanupStaleUpdates()
+      } catch (err) {
+        diagnosticLogger?.debugThrottled(
+          'main.update-cleanup.error',
+          formatDiagnosticError(err),
+          'main.update-cleanup.error'
+        )
       }
       try {
         core?.startBackupMaintenance()

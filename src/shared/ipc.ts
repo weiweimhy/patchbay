@@ -62,6 +62,10 @@ export type DesktopHostEvent =
       sha256?: string
       mtimeMs?: number
     }
+  | {
+      type: 'app-update.download-state'
+      state: import('./types').AppUpdateDownloadState
+    }
 
 export interface IpcInvokePayload {
   method: string

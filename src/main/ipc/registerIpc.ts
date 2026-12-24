@@ -28,6 +28,8 @@ import {
   resolveLocalOpenTargetDecision
 } from '../security/mainSecurityHelpers'
 import type {
+  AppUpdateInstallOptions,
+  AppUpdateInstallResult,
   DiagnosticZipExportOptions,
   DiagnosticZipExportResult,
   DiffReviewDispatchInput,
@@ -249,6 +251,9 @@ export interface RegisterIpcOptions {
     input: OpenDetachedWindowInput
   ) => Promise<OpenDetachedWindowResult> | OpenDetachedWindowResult
   focusPrimaryWindow?: () => void
+  installDownloadedAppUpdate?: (
+    options?: AppUpdateInstallOptions
+  ) => Promise<AppUpdateInstallResult> | AppUpdateInstallResult
   fetchImpl?: typeof fetch
   createWebSocket?: (url: URL, options: { followRedirects: false }) => RemoteSocketLike
   openExternal?: (url: string) => Promise<void>
@@ -372,6 +377,17 @@ export function registerIpcBridge(
             projectId: event.projectId,
             previousRootPath: event.previousRootPath,
             nextRootPath: event.nextRootPath
+          }
+          broadcastToWindows(IPC_DESKTOP_EVENT_CHANNEL, payload)
+        })
+      : () => {}
+
+  const unsubAppUpdateDownload =
+    typeof core.appUpdates?.subscribeDownloadState === 'function'
+      ? core.appUpdates.subscribeDownloadState((state) => {
+          const payload: DesktopHostEvent = {
+            type: 'app-update.download-state',
+            state
           }
           broadcastToWindows(IPC_DESKTOP_EVENT_CHANNEL, payload)
         })
@@ -813,6 +829,39 @@ export function registerIpcBridge(
           return { ok: true, data: restored }
         }
 
+        if (method === 'getAppUpdateDownloadState') {
+          return { ok: true, data: core.appUpdates.getDownloadState() }
+        }
+
+        if (method === 'downloadAppUpdate') {
+          return { ok: true, data: await core.appUpdates.startDownload() }
+        }
+
+        if (method === 'cancelAppUpdateDownload') {
+          return { ok: true, data: core.appUpdates.cancelDownload() }
+        }
+
+        if (method === 'installDownloadedAppUpdate') {
+          if (!options.installDownloadedAppUpdate) {
+            const unsupported: AppUpdateInstallResult = {
+              started: false,
+              error: '当前运行环境不支持应用内一键安装'
+            }
+            return { ok: true, data: unsupported }
+          }
+          const rawOpts =
+            args[0] && typeof args[0] === 'object' ? (args[0] as Record<string, unknown>) : null
+          const installOpts: AppUpdateInstallOptions | undefined = rawOpts
+            ? {
+                ...(typeof rawOpts.confirmedActiveTasks === 'boolean'
+                  ? { confirmedActiveTasks: rawOpts.confirmedActiveTasks }
+                  : {})
+              }
+            : undefined
+          const data = await options.installDownloadedAppUpdate(installOpts)
+          return { ok: true, data }
+        }
+
         if (method === 'openDetachedWindow') {
           if (!options.openDetachedWindow) {
             return { ok: false, error: '当前运行环境不支持打开独立窗口' }
@@ -1095,6 +1144,7 @@ export function registerIpcBridge(
     unsubTerminal()
     unsubSettings()
     unsubProjectRelocated()
+    unsubAppUpdateDownload()
     ipcMain.removeListener(IPC_WINDOW_ACTIVE_SESSION_CHANNEL, handleWindowActiveSession)
     ipcMain.removeHandler(IPC_INVOKE_CHANNEL)
   }

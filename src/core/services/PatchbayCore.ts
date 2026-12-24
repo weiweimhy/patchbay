@@ -92,7 +92,8 @@ import { AgyQuotaService, cloneRateLimitInfo } from './AgyQuotaService'
 import { mergeEngineQuotaRateLimit } from './engineQuotaMerge'
 import { ApprovalPolicyService } from './ApprovalPolicyService'
 import { CodexQuotaService } from './CodexQuotaService'
-import { AppUpdateService } from './AppUpdateService'
+import { AppUpdateService, type UpdateFetchFn } from './AppUpdateService'
+import type { AppInstallEnvironment, UpdateDownloadFetchFn } from './AppUpdateInstallerService'
 import { ComposerCatalogService } from './ComposerCatalogService'
 import { ModelDiscoveryService } from './ModelDiscoveryService'
 import { ProbeService } from './ProbeService'
@@ -136,8 +137,7 @@ export interface PatchbayCoreOptions {
   adapters?: Partial<Record<EngineId, IAgentAdapter>>
   terminals?: TerminalManager
   worktreeService?: GitWorktreeService
-  probeService?: ProbeService
-  appUpdateService?: AppUpdateService
+  probeService?: ProbeService; appUpdateService?: AppUpdateService; appUpdateFetchFn?: UpdateFetchFn; appUpdateDownloadFetchFn?: UpdateDownloadFetchFn; appInstallEnvironment?: AppInstallEnvironment
   modelDiscoveryService?: ModelDiscoveryService
   agyQuotaService?: AgyQuotaService
   codexQuotaService?: CodexQuotaService
@@ -364,9 +364,15 @@ export class PatchbayCore {
     this.repo = new PatchbayRepository(this.database.db)
     this.probe = options?.probeService ?? new ProbeService()
     this.appUpdates = options?.appUpdateService ?? new AppUpdateService({
-      appVersion: this.appVersion, now: this.nowFn,
-      getSkippedVersion: () => this.settings.get().updates?.skippedVersion ?? null,
-      getIncludePrerelease: () => this.settings.get().updates?.includePrerelease === true
+      appVersion: this.appVersion, now: this.nowFn, updatesDir: this.paths.updatesDir,
+      ...(options?.appUpdateFetchFn ? { fetchFn: options.appUpdateFetchFn } : {}),
+      ...(options?.appUpdateDownloadFetchFn
+        ? { downloadFetchFn: options.appUpdateDownloadFetchFn }
+        : options?.appUpdateFetchFn
+          ? { downloadFetchFn: options.appUpdateFetchFn as UpdateDownloadFetchFn }
+          : {}),
+      ...(options?.appInstallEnvironment ? { installEnvironment: options.appInstallEnvironment } : {}),
+      getSkippedVersion: () => this.settings.get().updates?.skippedVersion ?? null, getIncludePrerelease: () => this.settings.get().updates?.includePrerelease === true
     })
     this.modelDiscovery = options?.modelDiscoveryService ?? new ModelDiscoveryService()
     this.agyQuota = options?.agyQuotaService ?? new AgyQuotaService()

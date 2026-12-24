@@ -428,6 +428,46 @@ export interface AppUpdateCheckResult {
   errorMessage: string | null
 }
 
+export type AppInstallKind = 'nsis' | 'portable' | 'dev' | 'unsupported'
+
+export type AppUpdateDownloadPhase =
+  | 'idle'
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'installing'
+  | 'error'
+
+export interface AppUpdateDownloadState {
+  revision: number
+  phase: AppUpdateDownloadPhase
+  installKind: AppInstallKind
+  canAutoInstall: boolean
+  unsupportedReason: string | null
+  targetVersion: string | null
+  releaseTag: string | null
+  assetName: string | null
+  assetKind: AppUpdateAssetKind | null
+  downloadedBytes: number
+  totalBytes: number | null
+  bytesPerSecond: number
+  sha256Expected: string | null
+  sha256Actual: string | null
+  verified: boolean
+  downloadedFilePath: string | null
+  errorMessage: string | null
+  updatedAt: number
+}
+
+export interface AppUpdateInstallOptions {
+  confirmedActiveTasks?: boolean
+}
+
+export interface AppUpdateInstallResult {
+  started: boolean
+  error?: string
+}
+
 export type CliRemoteUpdateStatus = 'up-to-date' | 'update-available' | 'unsupported' | 'error'
 
 export interface CliRemoteUpdateItem {

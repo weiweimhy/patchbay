@@ -47,7 +47,7 @@ const hostOnly = new Set([
   'pickDirectory', 'pickExecutable', 'pickPluginHtmlFile', 'pickCliHistoryFile', 'openExternalUrl',
   'readExternalFile', 'openLocalPath',
   'runDoctorDiagnostics', 'exportDiagnosticsZip', 'getSearchIndexStatus', 'rebuildSearchIndex',
-  'checkAppUpdates', 'checkCliUpdates',
+  'checkAppUpdates', 'getAppUpdateDownloadState', 'downloadAppUpdate', 'cancelAppUpdateDownload', 'installDownloadedAppUpdate', 'checkCliUpdates',
   'getGatewayStatus', 'startGateway', 'stopGateway', 'createPairingCode', 'listPairedDevices',
   'revokePairedDevice', 'probeTunnels', 'configureTailscaleServe', 'removeTailscaleServe', 'listLanInterfaces', 'rotateLanTlsCert', 'listRemoteAuditLogs', 'listSessionApprovalRules',
   'getBackupStatus', 'listBackups', 'createBackupNow', 'exportBackupArchive', 'restoreBackupArchive',

@@ -22,6 +22,9 @@ import type {
   AddApprovalRuleInput,
   AppUpdateCheckOptions,
   AppUpdateCheckResult,
+  AppUpdateDownloadState,
+  AppUpdateInstallOptions,
+  AppUpdateInstallResult,
   ApprovalRule,
   BackupArchiveInfo,
   BackupExportResult,
@@ -138,6 +141,10 @@ export interface IPatchbayTransport {
   exportDiagnosticsZip(options?: DiagnosticZipExportOptions): Promise<DiagnosticZipExportResult>
   getAppUpdateStatus(): Promise<AppUpdateCheckResult | null>
   checkAppUpdates(options?: AppUpdateCheckOptions): Promise<AppUpdateCheckResult>
+  getAppUpdateDownloadState(): Promise<AppUpdateDownloadState>
+  downloadAppUpdate(): Promise<AppUpdateDownloadState>
+  cancelAppUpdateDownload(): Promise<AppUpdateDownloadState>
+  installDownloadedAppUpdate(options?: AppUpdateInstallOptions): Promise<AppUpdateInstallResult>
   checkCliUpdates(): Promise<CliUpdatesCheckResult>
   listEngineModels(engine: EngineId, options?: { refresh?: boolean }): Promise<ModelOption[]>
   getComposerCatalog?(input: {

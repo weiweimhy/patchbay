@@ -1829,6 +1829,21 @@ button.statusbar-update-btn:hover:not(:disabled) {
   color: var(--text-0);
 }
 
+.statusbar-update-btn.is-ready {
+  background: var(--tone-success-bg);
+  color: var(--tone-success-text);
+}
+
+button.statusbar-update-btn.is-ready:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--tone-success-text) 22%, transparent);
+  color: var(--text-0);
+}
+
+.statusbar-update-btn.is-downloading {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .status-dot.running,
   .status-dot.completed-unread,

@@ -5,6 +5,9 @@ import type { IPatchbayTransport } from '@shared/transport'
 import type {
   AppUpdateCheckOptions,
   AppUpdateCheckResult,
+  AppUpdateDownloadState,
+  AppUpdateInstallOptions,
+  AppUpdateInstallResult,
   CreateWorktreeInput,
   EnvironmentProbeResult,
   InterruptedSessionRecoveryItem,
@@ -69,6 +72,8 @@ export interface WorkspaceState {
   probe: EnvironmentProbeResult | null
   appUpdate: AppUpdateCheckResult | null
   checkingAppUpdate: boolean
+  appUpdateDownload: AppUpdateDownloadState | null
+  updateModalOpen: boolean
   settingsOpen: boolean
   settingsTab: SettingsTabId
   settingsFocusProjectId: string | null
@@ -86,6 +91,12 @@ export interface WorkspaceState {
   refreshProbe(): Promise<void>
   refreshAppUpdateStatus(): Promise<AppUpdateCheckResult | null>
   checkAppUpdates(options?: AppUpdateCheckOptions): Promise<AppUpdateCheckResult | null>
+  refreshAppUpdateDownloadState(): Promise<AppUpdateDownloadState | null>
+  applyAppUpdateDownloadState(state: AppUpdateDownloadState): void
+  downloadAppUpdate(): Promise<AppUpdateDownloadState | null>
+  cancelAppUpdateDownload(): Promise<AppUpdateDownloadState | null>
+  installDownloadedAppUpdate(options?: AppUpdateInstallOptions): Promise<AppUpdateInstallResult>
+  setUpdateModalOpen(open: boolean): void
   updateSettings(patch: Partial<PatchbaySettings>): Promise<void>
   setSettingsOpen(open: boolean): void
   setSettingsTab(tab: SettingsTabId): void
@@ -241,6 +252,10 @@ export interface WorkspaceStoreDeps {
         | 'pruneWorktrees'
         | 'getAppUpdateStatus'
         | 'checkAppUpdates'
+        | 'getAppUpdateDownloadState'
+        | 'downloadAppUpdate'
+        | 'cancelAppUpdateDownload'
+        | 'installDownloadedAppUpdate'
       >
     >
   getTransportMode: () => TransportMode
@@ -287,6 +302,8 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
     probe: null,
     appUpdate: null,
     checkingAppUpdate: false,
+    appUpdateDownload: null,
+    updateModalOpen: false,
     settingsOpen: false,
     settingsTab: 'general',
     settingsFocusProjectId: null,
@@ -326,6 +343,8 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
         probe: null,
         appUpdate: null,
         checkingAppUpdate: false,
+        appUpdateDownload: null,
+        updateModalOpen: false,
         settingsOpen: false,
         settingsTab: 'general',
         settingsFocusProjectId: null,
@@ -500,6 +519,81 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
         }
         throw err
       }
+    },
+
+    async refreshAppUpdateDownloadState() {
+      if (
+        deps.getTransportMode() !== 'local-ipc' ||
+        typeof deps.transport.getAppUpdateDownloadState !== 'function'
+      ) {
+        return null
+      }
+      const request = generation
+      try {
+        const state = await deps.transport.getAppUpdateDownloadState()
+        if (request !== generation) return null
+        get().applyAppUpdateDownloadState(state)
+        return state
+      } catch {
+        return null
+      }
+    },
+
+    applyAppUpdateDownloadState(state) {
+      set((prev) => {
+        const current = prev.appUpdateDownload
+        if (
+          current &&
+          typeof current.revision === 'number' &&
+          typeof state.revision === 'number' &&
+          state.revision < current.revision
+        ) {
+          return prev
+        }
+        return { appUpdateDownload: state }
+      })
+    },
+
+    async downloadAppUpdate() {
+      if (
+        deps.getTransportMode() !== 'local-ipc' ||
+        typeof deps.transport.downloadAppUpdate !== 'function'
+      ) {
+        return null
+      }
+      const request = generation
+      const state = await deps.transport.downloadAppUpdate()
+      if (request !== generation) return null
+      get().applyAppUpdateDownloadState(state)
+      return state
+    },
+
+    async cancelAppUpdateDownload() {
+      if (
+        deps.getTransportMode() !== 'local-ipc' ||
+        typeof deps.transport.cancelAppUpdateDownload !== 'function'
+      ) {
+        return null
+      }
+      const request = generation
+      const state = await deps.transport.cancelAppUpdateDownload()
+      if (request !== generation) return null
+      get().applyAppUpdateDownloadState(state)
+      return state
+    },
+
+    async installDownloadedAppUpdate(options) {
+      if (
+        deps.getTransportMode() !== 'local-ipc' ||
+        typeof deps.transport.installDownloadedAppUpdate !== 'function'
+      ) {
+        return { started: false, error: '当前运行环境不支持应用内一键安装' }
+      }
+      return deps.transport.installDownloadedAppUpdate(options)
+    },
+
+    setUpdateModalOpen(open) {
+      set({ updateModalOpen: open })
     },
 
     async updateSettings(patch) {

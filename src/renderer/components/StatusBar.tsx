@@ -7,10 +7,12 @@ import {
   BellOff,
   Check,
   ChevronUp,
+  Download,
   Loader2,
   Monitor,
   Radio,
   RefreshCw,
+  RotateCcw,
   Settings,
   SlidersHorizontal
 } from 'lucide-react'
@@ -21,6 +23,10 @@ import { useRemoteCapabilities, useRemoteHostStore } from '../stores/remoteHostS
 import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge } from '../transport/ElectronIpcTransport'
+import {
+  computeDownloadPercent,
+  isDownloadMatchingRelease
+} from '../utils/appUpdateUiHelpers'
 import { isSideChatSession } from '../utils/chatSelectionHelpers'
 import { formatPrimaryShortcut } from '../utils/layoutClamp'
 import { resolveEffectiveSessionStatus, resolveSessionStatusVisual } from '../utils/leftSidebarHelpers'
@@ -46,8 +52,10 @@ export const StatusBar: React.FC = () => {
     activeSessionId,
     settings,
     appUpdate,
+    appUpdateDownload,
     selectSession,
     setSettingsOpen,
+    setUpdateModalOpen,
     openSettingsTab,
     openSettingsSection,
     updateSettings
@@ -57,8 +65,10 @@ export const StatusBar: React.FC = () => {
       activeSessionId: s.activeSessionId,
       settings: s.settings,
       appUpdate: s.appUpdate,
+      appUpdateDownload: s.appUpdateDownload,
       selectSession: s.selectSession,
       setSettingsOpen: s.setSettingsOpen,
+      setUpdateModalOpen: s.setUpdateModalOpen,
       openSettingsTab: s.openSettingsTab,
       openSettingsSection: s.openSettingsSection,
       updateSettings: s.updateSettings
@@ -555,18 +565,96 @@ export const StatusBar: React.FC = () => {
       </div>
 
       <div className="statusbar-right">
-        {appUpdate?.status === 'update-available' && appUpdate.latestVersion && (
-          <button
-            type="button"
-            className="statusbar-item statusbar-update-btn"
-            title={`发现 Patchbay 新版本 v${appUpdate.latestVersion}（点击查看更新日志与下载链接）`}
-            aria-label={`发现新版本 v${appUpdate.latestVersion}，点击查看更新`}
-            onClick={() => openSettingsSection('general', 'section-app-updates')}
-          >
-            <ArrowUpCircle size={12} strokeWidth={1.9} />
-            <span>更新 v{appUpdate.latestVersion}</span>
-          </button>
-        )}
+        {(() => {
+          const matchingDownload =
+            isDesktopLocalMode && isDownloadMatchingRelease(appUpdateDownload, appUpdate)
+              ? appUpdateDownload
+              : null
+          const activeDownload =
+            isDesktopLocalMode &&
+            (appUpdateDownload?.phase === 'downloading' ||
+              appUpdateDownload?.phase === 'verifying' ||
+              appUpdateDownload?.phase === 'installing')
+              ? appUpdateDownload
+              : matchingDownload
+          const dlPhase = activeDownload?.phase ?? 'idle'
+          const dlPercent = isDesktopLocalMode ? computeDownloadPercent(activeDownload) : null
+          const isReady = dlPhase === 'ready' && Boolean(activeDownload?.verified)
+          const isDownloading = dlPhase === 'downloading'
+          const isVerifying = dlPhase === 'verifying'
+          const isInstalling = dlPhase === 'installing'
+          const showBadge =
+            isReady ||
+            isDownloading ||
+            isVerifying ||
+            isInstalling ||
+            (appUpdate?.status === 'update-available' && Boolean(appUpdate.latestVersion))
+
+          if (!showBadge) return null
+
+          const versionLabel = activeDownload?.targetVersion || appUpdate?.latestVersion || ''
+          const handleOpenUpdate = () => {
+            if (isDesktopLocalMode) {
+              setUpdateModalOpen(true)
+            } else {
+              openSettingsSection('general', 'section-app-updates')
+            }
+          }
+
+          if (isReady) {
+            return (
+              <button
+                type="button"
+                className="statusbar-item statusbar-update-btn is-ready"
+                title={`Patchbay v${versionLabel} 已下载并校验完成，点击立即退出并更新`}
+                aria-label={`新版本 v${versionLabel} 已就绪，点击重启更新`}
+                onClick={handleOpenUpdate}
+              >
+                <RotateCcw size={12} strokeWidth={2} />
+                <span>重启更新 v{versionLabel}</span>
+              </button>
+            )
+          }
+
+          if (isDownloading || isVerifying || isInstalling) {
+            const label = isInstalling
+              ? '正在更新…'
+              : isVerifying
+                ? '校验更新…'
+                : dlPercent !== null
+                  ? `下载更新 ${dlPercent}%`
+                  : '下载更新中…'
+            return (
+              <button
+                type="button"
+                className="statusbar-item statusbar-update-btn is-downloading"
+                title="点击查看更新下载进度"
+                aria-label={label}
+                onClick={handleOpenUpdate}
+              >
+                {isDownloading ? (
+                  <Download size={12} strokeWidth={2} />
+                ) : (
+                  <Loader2 size={12} strokeWidth={2} className="spin" />
+                )}
+                <span>{label}</span>
+              </button>
+            )
+          }
+
+          return (
+            <button
+              type="button"
+              className="statusbar-item statusbar-update-btn"
+              title={`发现 Patchbay 新版本 v${versionLabel}（点击下载并一键更新）`}
+              aria-label={`发现新版本 v${versionLabel}，点击查看更新`}
+              onClick={handleOpenUpdate}
+            >
+              <ArrowUpCircle size={12} strokeWidth={1.9} />
+              <span>更新 v{versionLabel}</span>
+            </button>
+          )
+        })()}
 
         <button
           type="button"

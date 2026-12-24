@@ -1133,6 +1133,25 @@ export class WebSocketTransport implements IPatchbayTransport {
       'checkAppUpdates',
       options
     )
+  getAppUpdateDownloadState = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getAppUpdateDownloadState']>>>(
+      'getAppUpdateDownloadState'
+    )
+  downloadAppUpdate = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['downloadAppUpdate']>>>(
+      'downloadAppUpdate'
+    )
+  cancelAppUpdateDownload = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['cancelAppUpdateDownload']>>>(
+      'cancelAppUpdateDownload'
+    )
+  installDownloadedAppUpdate = (
+    options?: Parameters<IPatchbayTransport['installDownloadedAppUpdate']>[0]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['installDownloadedAppUpdate']>>>(
+      'installDownloadedAppUpdate',
+      options
+    )
   checkCliUpdates = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['checkCliUpdates']>>>(
       'checkCliUpdates'

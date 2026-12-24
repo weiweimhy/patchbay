@@ -1,10 +1,18 @@
+import os from 'node:os'
+import path from 'node:path'
 import type {
   AppUpdateAssetKind,
   AppUpdateAssetSummary,
   AppUpdateCheckOptions,
-  AppUpdateCheckResult
+  AppUpdateCheckResult,
+  AppUpdateDownloadState
 } from '@shared/types'
 import { redactDiagnosticText } from '../diagnostics/DiagnosticRedactor'
+import {
+  AppUpdateInstallerService,
+  type AppInstallEnvironment,
+  type UpdateDownloadFetchFn
+} from './AppUpdateInstallerService'
 import { compareSemver, isVersionNewer, normalizeSemverString, parseSemver } from './VersionUtils'
 
 export const DEFAULT_GITHUB_REPO_OWNER = 'weiweimhy'
@@ -38,6 +46,9 @@ export interface AppUpdateServiceOptions {
   cooldownMs?: number
   timeoutMs?: number
   fetchFn?: UpdateFetchFn
+  downloadFetchFn?: UpdateDownloadFetchFn
+  updatesDir?: string
+  installEnvironment?: AppInstallEnvironment
   now?: () => number
   getSkippedVersion?: () => string | null
   getIncludePrerelease?: () => boolean
@@ -96,6 +107,7 @@ export function sanitizeGitHubReleaseUrl(
     const parsed = new URL(trimmed)
     if (parsed.protocol !== 'https:') return null
     if (parsed.username || parsed.password) return null
+    if (parsed.port) return null
     const host = parsed.hostname.toLowerCase()
     if (!ALLOWED_DOWNLOAD_HOSTS.has(host)) return null
     if (host === 'github.com') {
@@ -227,6 +239,7 @@ export class AppUpdateService {
   private readonly nowFn: () => number
   private readonly getSkippedVersion: () => string | null
   private readonly getIncludePrerelease: () => boolean
+  private readonly installer: AppUpdateInstallerService
 
   private cachedSnapshot: CachedReleaseSnapshot | null = null
   private lastResult: AppUpdateCheckResult | null = null
@@ -245,6 +258,55 @@ export class AppUpdateService {
     this.nowFn = options.now ?? (() => Date.now())
     this.getSkippedVersion = options.getSkippedVersion ?? (() => null)
     this.getIncludePrerelease = options.getIncludePrerelease ?? (() => false)
+    this.installer = new AppUpdateInstallerService({
+      appVersion: this.appVersion,
+      updatesDir: options.updatesDir ?? path.join(os.tmpdir(), 'patchbay-updates'),
+      getLatestRelease: () => this.getCachedStatus(),
+      checkLatestRelease: () => this.checkForUpdates({ force: false }),
+      repoOwner: this.repoOwner,
+      repoName: this.repoName,
+      ...(options.installEnvironment ? { installEnvironment: options.installEnvironment } : {}),
+      ...(options.downloadFetchFn ? { fetchFn: options.downloadFetchFn } : {}),
+      now: this.nowFn
+    })
+  }
+
+  getDownloadState(): AppUpdateDownloadState {
+    return this.installer.getState()
+  }
+
+  startDownload(): Promise<AppUpdateDownloadState> {
+    return this.installer.startDownload()
+  }
+
+  cancelDownload(): AppUpdateDownloadState {
+    return this.installer.cancelDownload()
+  }
+
+  subscribeDownloadState(listener: (state: AppUpdateDownloadState) => void): () => void {
+    return this.installer.subscribe(listener)
+  }
+
+  markInstalling(): AppUpdateDownloadState {
+    return this.installer.markInstalling()
+  }
+
+  restoreReadyAfterInstallAbort(errorMessage?: string | null): AppUpdateDownloadState {
+    return this.installer.restoreReadyAfterInstallAbort(errorMessage)
+  }
+
+  getVerifiedInstallPayload(): ReturnType<AppUpdateInstallerService['getVerifiedInstallPayload']> {
+    return this.installer.getVerifiedInstallPayload()
+  }
+
+  verifyInstallPayloadIntegrity(
+    payload: ReturnType<AppUpdateInstallerService['getVerifiedInstallPayload']>
+  ): Promise<void> {
+    return this.installer.verifyInstallPayloadIntegrity(payload)
+  }
+
+  cleanupStaleUpdates(): { removedCount: number } {
+    return this.installer.cleanupStaleUpdates()
   }
 
   getCachedStatus(): AppUpdateCheckResult | null {
@@ -482,6 +544,7 @@ export class AppUpdateService {
 
   dispose(): void {
     this.disposed = true
+    this.installer.dispose()
     for (const ac of this.activeControllers) {
       ac.abort()
     }
