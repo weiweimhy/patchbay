@@ -1556,9 +1556,32 @@ button.statusbar-item:disabled {
   cursor: not-allowed;
 }
 
+.statusbar-host-switcher {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
 .statusbar-host-btn,
 .statusbar-host-static {
-  max-width: 196px;
+  max-width: 210px;
+}
+
+button.statusbar-host-btn.is-open {
+  background: rgba(var(--ink-rgb), 0.1);
+  color: var(--text-0);
+}
+
+.statusbar-host-chevron {
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+}
+
+.statusbar-host-chevron.is-open {
+  transform: rotate(180deg);
+  opacity: 1;
 }
 
 .statusbar-host-btn.tone-connected,
@@ -1584,6 +1607,11 @@ button.statusbar-item:disabled {
   background: var(--text-2);
 }
 
+.statusbar-dot.tone-idle {
+  background: var(--text-2);
+  opacity: 0.65;
+}
+
 .statusbar-dot.tone-local {
   background: #60a5fa;
 }
@@ -1598,6 +1626,185 @@ button.statusbar-item:disabled {
 
 .statusbar-dot.tone-error {
   background: #f87171;
+}
+
+.statusbar-host-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  width: 256px;
+  max-width: min(300px, calc(100vw - 16px));
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+  color: var(--text-0);
+}
+
+.statusbar-host-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-0);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.statusbar-host-popover-busy {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--accent);
+}
+
+.statusbar-host-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.statusbar-host-popover-section {
+  padding: 6px 8px 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  letter-spacing: 0.02em;
+}
+
+.statusbar-host-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-0);
+  text-align: left;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.statusbar-host-option.is-static {
+  cursor: default;
+}
+
+button.statusbar-host-option:hover:not(:disabled) {
+  background: rgba(var(--ink-rgb), 0.07);
+}
+
+button.statusbar-host-option:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.statusbar-host-option.is-active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.statusbar-host-option-icon {
+  flex-shrink: 0;
+  color: var(--text-1);
+}
+
+.statusbar-host-option.is-active .statusbar-host-option-icon {
+  color: var(--accent);
+}
+
+.statusbar-host-option-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.statusbar-host-option-name {
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.25;
+  color: var(--text-0);
+}
+
+.statusbar-host-option-sub {
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--text-2);
+  font-family: var(--mono);
+}
+
+.statusbar-host-option-check {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.statusbar-host-option-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 550;
+}
+
+.statusbar-host-option-status.tone-warn {
+  color: var(--tone-warn-text);
+}
+
+.statusbar-host-option-status.tone-error {
+  color: var(--tone-danger-text);
+}
+
+.statusbar-host-popover-divider {
+  height: 1px;
+  background: var(--border);
+}
+
+.statusbar-host-popover-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+}
+
+.statusbar-host-action-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-1);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.statusbar-host-action-btn:hover:not(:disabled) {
+  background: rgba(var(--ink-rgb), 0.07);
+  color: var(--text-0);
+}
+
+.statusbar-host-action-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .statusbar-unread-btn {

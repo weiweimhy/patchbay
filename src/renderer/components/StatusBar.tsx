@@ -1,15 +1,44 @@
-import React, { useCallback, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { ArrowUpCircle, BarChart3, Bell, BellOff, Monitor, Radio, Settings } from 'lucide-react'
+import {
+  ArrowUpCircle,
+  BarChart3,
+  Bell,
+  BellOff,
+  Check,
+  ChevronUp,
+  Loader2,
+  Monitor,
+  Radio,
+  RefreshCw,
+  Settings,
+  SlidersHorizontal
+} from 'lucide-react'
 import { decodeTruthyIdSig, encodeTruthyIdSig } from '@shared/runtimeGuards'
+import type { WsConnectionStatus } from '@shared/gateway'
 import { useChatStore } from '../stores/chatStore'
 import { useRemoteCapabilities, useRemoteHostStore } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge } from '../transport/ElectronIpcTransport'
-import { formatPrimaryShortcut } from '../utils/layoutClamp'
 import { isSideChatSession } from '../utils/chatSelectionHelpers'
+import { formatPrimaryShortcut } from '../utils/layoutClamp'
 import { resolveEffectiveSessionStatus, resolveSessionStatusVisual } from '../utils/leftSidebarHelpers'
+import { pushModalEscape } from '../utils/modalEscapeStack'
+import type { SavedRemoteHostProfile } from '../utils/remoteHostHelpers'
+
+function formatCompactHostUrl(baseUrl: string): string {
+  return baseUrl.replace(/^https?:\/\//i, '').replace(/\/+$/, '')
+}
+
+function resolveRemoteStatusTag(status: WsConnectionStatus | undefined): string | null {
+  if (status === 'connecting') return '连接中'
+  if (status === 'reconnecting') return '重连中'
+  if (status === 'disconnected') return '已断开'
+  if (status === 'revoked') return '已吊销'
+  if (status === 'error') return '异常'
+  return null
+}
 
 export const StatusBar: React.FC = () => {
   const {
@@ -36,15 +65,47 @@ export const StatusBar: React.FC = () => {
     }))
   )
   const [togglingDnd, setTogglingDnd] = useState(false)
+  const [hostMenuOpen, setHostMenuOpen] = useState(false)
+  const [switchingHost, setSwitchingHost] = useState(false)
+  const hostSwitcherRef = useRef<HTMLDivElement | null>(null)
+  const mountedRef = useRef(true)
 
   const caps = useRemoteCapabilities()
   const runningSessionSig = useChatStore((s) => encodeTruthyIdSig(s.sendingBySession))
   const sendingBySession = useMemo(() => decodeTruthyIdSig(runningSessionSig), [runningSessionSig])
-  const profiles = useRemoteHostStore((s) => s.profiles)
-  const activeProfileId = useRemoteHostStore((s) => s.activeProfileId)
-  const connectionState = useRemoteHostStore((s) => s.connectionState)
-  const openConnectView = useRemoteHostStore((s) => s.openConnectView)
+  const {
+    profiles,
+    activeProfileId,
+    connectionState,
+    connectViewOpen,
+    busy,
+    connectingProfileId,
+    openConnectView,
+    connectToProfile,
+    switchToLocal,
+    retryReconnectNow
+  } = useRemoteHostStore(
+    useShallow((s) => ({
+      profiles: s.profiles,
+      activeProfileId: s.activeProfileId,
+      connectionState: s.connectionState,
+      connectViewOpen: s.connectViewOpen,
+      busy: s.busy,
+      connectingProfileId: s.connectingProfileId,
+      openConnectView: s.openConnectView,
+      connectToProfile: s.connectToProfile,
+      switchToLocal: s.switchToLocal,
+      retryReconnectNow: s.retryReconnectNow
+    }))
+  )
   const isLocalElectron = hasLocalIpcBridge()
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const platformHint = useMemo(
     () => (typeof navigator !== 'undefined' ? navigator.platform || navigator.userAgent : ''),
@@ -54,12 +115,27 @@ export const StatusBar: React.FC = () => {
 
   const isDesktopLocalMode = isLocalElectron && !caps.isRemote
   const dndEnabled = settings?.desktop?.notifications?.dnd === true
+  const hasHostSwitchChoices = isLocalElectron && (profiles.length > 0 || caps.isRemote)
+  const isHostBusy = busy || switchingHost
+
+  const connectingProfile = useMemo(
+    () => (connectingProfileId ? profiles.find((p) => p.id === connectingProfileId) ?? null : null),
+    [profiles, connectingProfileId]
+  )
 
   const activeRemoteLabel = useMemo(() => {
     if (!caps.isRemote) return '本机'
     const profile = profiles.find((p) => p.id === activeProfileId)
     return profile?.alias || connectionState?.deviceName || '远程主机'
   }, [caps.isRemote, profiles, activeProfileId, connectionState?.deviceName])
+
+  const hostButtonLabel = useMemo(() => {
+    if (isHostBusy) {
+      if (connectingProfile) return `连接 ${connectingProfile.alias}…`
+      return '切换中…'
+    }
+    return activeRemoteLabel
+  }, [isHostBusy, connectingProfile, activeRemoteLabel])
 
   const remoteTone = useMemo<'local' | 'connected' | 'warn' | 'error'>(() => {
     if (!caps.isRemote) return 'local'
@@ -68,6 +144,43 @@ export const StatusBar: React.FC = () => {
     if (status === 'connecting' || status === 'reconnecting') return 'warn'
     return 'error'
   }, [caps.isRemote, connectionState?.status])
+
+  const remoteStatusTag = useMemo(
+    () => (caps.isRemote ? resolveRemoteStatusTag(connectionState?.status) : null),
+    [caps.isRemote, connectionState?.status]
+  )
+
+  const activeProfileMissing = useMemo(
+    () => caps.isRemote && (!activeProfileId || !profiles.some((p) => p.id === activeProfileId)),
+    [caps.isRemote, activeProfileId, profiles]
+  )
+
+  const canRetryReconnect = useMemo(() => {
+    if (!caps.isRemote) return false
+    const status = connectionState?.status
+    return status === 'reconnecting' || status === 'disconnected' || status === 'error'
+  }, [caps.isRemote, connectionState?.status])
+
+  useEffect(() => {
+    if (!hasHostSwitchChoices || connectViewOpen) {
+      setHostMenuOpen(false)
+    }
+  }, [hasHostSwitchChoices, connectViewOpen])
+
+  useEffect(() => {
+    if (!hostMenuOpen) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (!hostSwitcherRef.current?.contains(e.target as Node)) {
+        setHostMenuOpen(false)
+      }
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    const popEscape = pushModalEscape(() => setHostMenuOpen(false))
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown)
+      popEscape()
+    }
+  }, [hostMenuOpen])
 
   const unreadSessions = useMemo(
     () =>
@@ -83,6 +196,121 @@ export const StatusBar: React.FC = () => {
     if (unreadSessions.length === 0) return null
     return unreadSessions.find((s) => s.id !== activeSessionId) ?? unreadSessions[0] ?? null
   }, [unreadSessions, activeSessionId])
+
+  const handleHostButtonClick = useCallback(() => {
+    if (!hasHostSwitchChoices) {
+      openConnectView()
+      return
+    }
+    setHostMenuOpen((open) => !open)
+  }, [hasHostSwitchChoices, openConnectView])
+
+  const handleSwitchToLocal = useCallback(async () => {
+    if (!caps.isRemote) {
+      setHostMenuOpen(false)
+      return
+    }
+    if (isHostBusy) return
+    setHostMenuOpen(false)
+    setSwitchingHost(true)
+    try {
+      await switchToLocal('已切回本机工作台。')
+      pushToast({
+        id: 'statusbar-host-switch',
+        tone: 'info',
+        message: '已切回本机工作台',
+        durationMs: 2200
+      })
+    } catch (err) {
+      pushToast({
+        id: 'statusbar-host-switch',
+        tone: 'error',
+        message: `切回本机工作台失败：${err instanceof Error ? err.message : String(err)}`,
+        durationMs: 3200
+      })
+    } finally {
+      if (mountedRef.current) {
+        setSwitchingHost(false)
+      }
+    }
+  }, [caps.isRemote, isHostBusy, switchToLocal])
+
+  const handleRetryReconnect = useCallback(async () => {
+    if (isHostBusy || !canRetryReconnect) return
+    setHostMenuOpen(false)
+    setSwitchingHost(true)
+    try {
+      await retryReconnectNow()
+    } catch (err) {
+      pushToast({
+        id: 'statusbar-host-switch',
+        tone: 'error',
+        message: `重连远程主机失败：${err instanceof Error ? err.message : String(err)}`,
+        durationMs: 3200
+      })
+    } finally {
+      if (mountedRef.current) {
+        setSwitchingHost(false)
+      }
+    }
+  }, [isHostBusy, canRetryReconnect, retryReconnectNow])
+
+  const handleConnectProfile = useCallback(
+    async (profile: SavedRemoteHostProfile) => {
+      const isCurrent = caps.isRemote && activeProfileId === profile.id
+      if (isCurrent) {
+        if (canRetryReconnect) {
+          await handleRetryReconnect()
+        } else {
+          setHostMenuOpen(false)
+        }
+        return
+      }
+      if (isHostBusy) return
+      setSwitchingHost(true)
+      try {
+        const connected = await connectToProfile(profile.id)
+        if (!mountedRef.current) return
+        if (connected) {
+          setHostMenuOpen(false)
+          pushToast({
+            id: 'statusbar-host-switch',
+            tone: 'success',
+            message: `已切换至远程主机：${profile.alias}`,
+            durationMs: 2400
+          })
+        } else {
+          const errMsg =
+            useRemoteHostStore.getState().error || `连接远程主机「${profile.alias}」失败`
+          pushToast({
+            id: 'statusbar-host-switch',
+            tone: 'error',
+            message: errMsg,
+            durationMs: 3600
+          })
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          pushToast({
+            id: 'statusbar-host-switch',
+            tone: 'error',
+            message: `连接远程主机失败：${err instanceof Error ? err.message : String(err)}`,
+            durationMs: 3600
+          })
+        }
+      } finally {
+        if (mountedRef.current) {
+          setSwitchingHost(false)
+        }
+      }
+    },
+    [caps.isRemote, activeProfileId, canRetryReconnect, handleRetryReconnect, isHostBusy, connectToProfile]
+  )
+
+  const handleOpenManageModal = useCallback(() => {
+    setHostMenuOpen(false)
+    openConnectView()
+  }, [openConnectView])
 
   const handleToggleDnd = useCallback(async () => {
     if (!isDesktopLocalMode || togglingDnd) return
@@ -134,21 +362,173 @@ export const StatusBar: React.FC = () => {
     <footer className="app-statusbar" role="contentinfo" aria-label="全局状态栏">
       <div className="statusbar-left">
         {isLocalElectron ? (
-          <button
-            type="button"
-            className={`statusbar-item statusbar-host-btn tone-${remoteTone}`}
-            title={
-              caps.isRemote
-                ? `当前已连接远程主机：${activeRemoteLabel}（点击管理连接或切回本机）`
-                : '当前运行在本机工作台（点击连接远程主力机）'
-            }
-            aria-label={caps.isRemote ? `管理远程主机连接：${activeRemoteLabel}` : '连接远程主机'}
-            onClick={openConnectView}
-          >
-            <span className={`statusbar-dot tone-${remoteTone}`} aria-hidden="true" />
-            {caps.isRemote ? <Radio size={11} strokeWidth={2} /> : <Monitor size={11} strokeWidth={1.9} />}
-            <span className="ellipsis">{activeRemoteLabel}</span>
-          </button>
+          <div className="statusbar-host-switcher" ref={hostSwitcherRef}>
+            <button
+              type="button"
+              className={`statusbar-item statusbar-host-btn tone-${remoteTone} ${hostMenuOpen ? 'is-open' : ''}`}
+              title={
+                hasHostSwitchChoices
+                  ? caps.isRemote
+                    ? `当前已连接远程主机：${activeRemoteLabel}（点击快速切换本机或远程主机）`
+                    : `当前运行在本机工作台（点击快速切换已保存的 ${profiles.length} 台远程主机）`
+                  : '当前运行在本机工作台（点击连接远程主力机）'
+              }
+              aria-label={
+                hasHostSwitchChoices
+                  ? `切换本机或远程主机（当前：${activeRemoteLabel}）`
+                  : '连接远程主机'
+              }
+              aria-haspopup={hasHostSwitchChoices ? 'menu' : 'dialog'}
+              aria-expanded={hasHostSwitchChoices ? hostMenuOpen : undefined}
+              onClick={handleHostButtonClick}
+            >
+              <span className={`statusbar-dot tone-${remoteTone}`} aria-hidden="true" />
+              {isHostBusy ? (
+                <Loader2 size={11} strokeWidth={2} className="spin" />
+              ) : caps.isRemote ? (
+                <Radio size={11} strokeWidth={2} />
+              ) : (
+                <Monitor size={11} strokeWidth={1.9} />
+              )}
+              <span className="ellipsis">{hostButtonLabel}</span>
+              {hasHostSwitchChoices && (
+                <ChevronUp
+                  size={10}
+                  strokeWidth={2}
+                  className={`statusbar-host-chevron ${hostMenuOpen ? 'is-open' : ''}`}
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+
+            {hostMenuOpen && hasHostSwitchChoices && (
+              <div
+                className="statusbar-host-popover"
+                role="menu"
+                aria-label="切换本机或远程主机"
+              >
+                <div className="statusbar-host-popover-head">
+                  <span>切换工作台主机</span>
+                  {isHostBusy && <span className="statusbar-host-popover-busy">切换中…</span>}
+                </div>
+
+                <div className="statusbar-host-popover-list">
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={!caps.isRemote}
+                    disabled={isHostBusy}
+                    className={`statusbar-host-option ${!caps.isRemote ? 'is-active' : ''}`}
+                    onClick={() => void handleSwitchToLocal()}
+                  >
+                    <span className="statusbar-dot tone-local" aria-hidden="true" />
+                    <Monitor size={13} strokeWidth={1.9} className="statusbar-host-option-icon" />
+                    <span className="statusbar-host-option-meta">
+                      <span className="statusbar-host-option-name ellipsis">本机</span>
+                      <span className="statusbar-host-option-sub ellipsis">本地工作台</span>
+                    </span>
+                    {!caps.isRemote && (
+                      <Check size={12} strokeWidth={2.3} className="statusbar-host-option-check" />
+                    )}
+                  </button>
+
+                  {(profiles.length > 0 || activeProfileMissing) && (
+                    <div className="statusbar-host-popover-section">远程主机</div>
+                  )}
+
+                  {activeProfileMissing && (
+                    <div className="statusbar-host-option is-active is-static">
+                      <span className={`statusbar-dot tone-${remoteTone}`} aria-hidden="true" />
+                      <Radio size={13} strokeWidth={2} className="statusbar-host-option-icon" />
+                      <span className="statusbar-host-option-meta">
+                        <span className="statusbar-host-option-name ellipsis">{activeRemoteLabel}</span>
+                        <span className="statusbar-host-option-sub ellipsis">
+                          {connectionState?.baseUrl
+                            ? formatCompactHostUrl(connectionState.baseUrl)
+                            : '当前远程会话'}
+                        </span>
+                      </span>
+                      {remoteStatusTag ? (
+                        <span className={`statusbar-host-option-status tone-${remoteTone}`}>
+                          {remoteStatusTag}
+                        </span>
+                      ) : (
+                        <Check size={12} strokeWidth={2.3} className="statusbar-host-option-check" />
+                      )}
+                    </div>
+                  )}
+
+                  {profiles.map((profile) => {
+                    const isCurrent = caps.isRemote && activeProfileId === profile.id
+                    const isConnectingThis = busy && connectingProfileId === profile.id
+                    const dotTone = isCurrent ? remoteTone : 'idle'
+                    return (
+                      <button
+                        key={profile.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isCurrent}
+                        disabled={isHostBusy && !isConnectingThis}
+                        className={`statusbar-host-option ${isCurrent ? 'is-active' : ''}`}
+                        title={`${profile.alias} (${profile.baseUrl})`}
+                        onClick={() => void handleConnectProfile(profile)}
+                      >
+                        <span className={`statusbar-dot tone-${dotTone}`} aria-hidden="true" />
+                        <Radio size={13} strokeWidth={2} className="statusbar-host-option-icon" />
+                        <span className="statusbar-host-option-meta">
+                          <span className="statusbar-host-option-name ellipsis">{profile.alias}</span>
+                          <span className="statusbar-host-option-sub ellipsis">
+                            {formatCompactHostUrl(profile.baseUrl)}
+                          </span>
+                        </span>
+                        {isConnectingThis ? (
+                          <span className="statusbar-host-option-status tone-warn">
+                            <Loader2 size={11} strokeWidth={2} className="spin" />
+                            <span>连接中</span>
+                          </span>
+                        ) : isCurrent ? (
+                          remoteStatusTag ? (
+                            <span className={`statusbar-host-option-status tone-${remoteTone}`}>
+                              {remoteStatusTag}
+                            </span>
+                          ) : (
+                            <Check size={12} strokeWidth={2.3} className="statusbar-host-option-check" />
+                          )
+                        ) : null}
+                      </button>
+                    )
+                  })}
+                </div>
+
+                <div className="statusbar-host-popover-divider" />
+
+                <div className="statusbar-host-popover-footer">
+                  {canRetryReconnect && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={isHostBusy}
+                      className="statusbar-host-action-btn"
+                      onClick={() => void handleRetryReconnect()}
+                    >
+                      <RefreshCw size={12} strokeWidth={2} />
+                      <span>立即重连当前主机</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={isHostBusy}
+                    className="statusbar-host-action-btn"
+                    onClick={handleOpenManageModal}
+                  >
+                    <SlidersHorizontal size={12} strokeWidth={1.9} />
+                    <span>管理 / 配对远程主机…</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         ) : (
           <span
             className={`statusbar-item statusbar-host-static tone-${remoteTone}`}

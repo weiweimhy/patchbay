@@ -266,4 +266,10 @@ it('wires the connection views, onboarding action and capability guards into the
   for (const flag of ['allowRevert', 'allowExternalIde']) {
     expect(component('CodeMirrorDiffView')).toContain('if (!' + flag + ') return')
   }
+  const statusBar = component('StatusBar')
+  expect(statusBar).toContain('statusbar-host-popover')
+  expect(statusBar).toContain('switchToLocal')
+  expect(statusBar).toContain('connectToProfile')
+  expect(statusBar).toContain('retryReconnectNow')
+  expect(statusBar).toContain('pushModalEscape')
 })

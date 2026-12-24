@@ -77,6 +77,7 @@ body.app-window-hidden *::after {
 :root[data-theme='light'] .tab-bar-all-menu,
 :root[data-theme='light'] .diff-file-switcher-menu,
 :root[data-theme='light'] .workbench-hub-menu,
+:root[data-theme='light'] .statusbar-host-popover,
 :root[data-theme='light'] .context-menu {
   border-color: rgba(15, 23, 42, 0.14);
   box-shadow: var(--popover-shadow);
