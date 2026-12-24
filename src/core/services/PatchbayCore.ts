@@ -363,15 +363,10 @@ export class PatchbayCore {
     })
     this.repo = new PatchbayRepository(this.database.db)
     this.probe = options?.probeService ?? new ProbeService()
+    const updateDownloadFetchFn = options?.appUpdateDownloadFetchFn ?? (options?.appUpdateFetchFn as UpdateDownloadFetchFn | undefined)
     this.appUpdates = options?.appUpdateService ?? new AppUpdateService({
       appVersion: this.appVersion, now: this.nowFn, updatesDir: this.paths.updatesDir,
-      ...(options?.appUpdateFetchFn ? { fetchFn: options.appUpdateFetchFn } : {}),
-      ...(options?.appUpdateDownloadFetchFn
-        ? { downloadFetchFn: options.appUpdateDownloadFetchFn }
-        : options?.appUpdateFetchFn
-          ? { downloadFetchFn: options.appUpdateFetchFn as UpdateDownloadFetchFn }
-          : {}),
-      ...(options?.appInstallEnvironment ? { installEnvironment: options.appInstallEnvironment } : {}),
+      ...(options?.appUpdateFetchFn ? { fetchFn: options.appUpdateFetchFn } : {}), ...(updateDownloadFetchFn ? { downloadFetchFn: updateDownloadFetchFn } : {}), ...(options?.appInstallEnvironment ? { installEnvironment: options.appInstallEnvironment } : {}),
       getSkippedVersion: () => this.settings.get().updates?.skippedVersion ?? null, getIncludePrerelease: () => this.settings.get().updates?.includePrerelease === true
     })
     this.modelDiscovery = options?.modelDiscoveryService ?? new ModelDiscoveryService()

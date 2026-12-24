@@ -675,9 +675,7 @@ if (!hasSingleInstanceLock) {
           portableExecutableFile: process.env.PORTABLE_EXECUTABLE_FILE ?? null
         }),
         appUpdateFetchFn: (url, init) => net.fetch(url, init),
-        appUpdateDownloadFetchFn: createElectronUpdateDownloadFetch(
-          (opts) => net.request(opts) as unknown as ReturnType<Parameters<typeof createElectronUpdateDownloadFetch>[0]>
-        ),
+        appUpdateDownloadFetchFn: createElectronUpdateDownloadFetch((opts) => net.request(opts)),
         diagnosticLogger,
         lanTlsSecretStorage
       })

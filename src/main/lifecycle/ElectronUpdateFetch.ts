@@ -13,10 +13,10 @@ export interface ElectronClientRequestLike {
       redirectUrl: string,
       responseHeaders: Record<string, string[]>
     ) => void
-  ): this
-  on(event: 'response', listener: (response: ElectronIncomingMessageLike) => void): this
-  on(event: 'error', listener: (error: Error) => void): this
-  on(event: 'abort', listener: () => void): this
+  ): unknown
+  on(event: 'response', listener: (response: ElectronIncomingMessageLike) => void): unknown
+  on(event: 'error', listener: (error: Error) => void): unknown
+  on(event: 'abort', listener: () => void): unknown
   abort(): void
   end(): void
 }
@@ -24,10 +24,10 @@ export interface ElectronClientRequestLike {
 export interface ElectronIncomingMessageLike {
   statusCode: number
   headers: Record<string, string | string[]>
-  on(event: 'data', listener: (chunk: Buffer) => void): this
-  on(event: 'end', listener: () => void): this
-  on(event: 'error', listener: (error: Error) => void): this
-  on(event: 'aborted', listener: () => void): this
+  on(event: 'data', listener: (chunk: Buffer) => void): unknown
+  on(event: 'end', listener: () => void): unknown
+  on(event: 'error', listener: (error: Error) => void): unknown
+  on(event: 'aborted', listener: () => void): unknown
 }
 
 export type ElectronNetRequestFactory = (options: {
