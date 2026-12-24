@@ -6,7 +6,7 @@
 
 Instead of rebuilding a full IDE, LSP, or debugger, Patchbay plugs your existing local CLI coding agents—Google Antigravity CLI (`agy`) and/or OpenAI Codex CLI (`codex`)—into one desktop workbench with multi-project control, hunk-level CodeMirror 6 inline Diff review, Git & SVN views, Token/Context observability, and long-running safeguards.
 
-> **Release Status**: **`v0.2.4` is now released (`2026-12-24`)**, targeting **Windows 10/11 x64**. Prebuilt NSIS installer and Portable executables (with `SHA256SUMS.txt`) are available on [GitHub Releases](https://github.com/weiweimhy/patchbay/releases). See [README.md](README.md) for the full feature breakdown.
+> **Release Status**: **`v0.2.5` is now released (`2026-12-24`)**, targeting **Windows 10/11 x64**. Prebuilt NSIS installer and Portable executables (with `SHA256SUMS.txt`) are available on [GitHub Releases](https://github.com/weiweimhy/patchbay/releases). See [README.md](README.md) for the full feature breakdown.
 
 ## 3-Step Read-Only Quickstart (Only One CLI Needed)
 
@@ -21,19 +21,19 @@ You do **not** need both `agy` and `codex`—having **either one** installed and
 - **Official trusted sources only**: Obtain source code or future prebuilt packages strictly from the official GitHub repository and GitHub Releases—never from third-party mirrors:
   - Repository: [https://github.com/weiweimhy/patchbay](https://github.com/weiweimhy/patchbay)
   - Releases: [https://github.com/weiweimhy/patchbay/releases](https://github.com/weiweimhy/patchbay/releases)
-- **Windows x64 packages (`v0.2.4`)**:
-  - **NSIS installer**: `Patchbay-0.2.4-win-x64-setup.exe` (custom install path; uninstall preserves `%APPDATA%\patchbay\` history and usage ledger by default)
-  - **Portable build**: `Patchbay-0.2.4-win-x64-portable.exe` (data also stays isolated in `%APPDATA%\patchbay\`)
+- **Windows x64 packages (`v0.2.5`)**:
+  - **NSIS installer**: `Patchbay-0.2.5-win-x64-setup.exe` (custom install path; uninstall preserves `%APPDATA%\patchbay\` history and usage ledger by default)
+  - **Portable build**: `Patchbay-0.2.5-win-x64-portable.exe` (data also stays isolated in `%APPDATA%\patchbay\`)
 - **Dual-package SHA-256 verification**: Verify your downloaded NSIS and/or Portable binary against the official `SHA256SUMS.txt` before running:
 
 ```powershell
 # Verify NSIS installer and/or Portable executable (pass only the file you downloaded if you grabbed one)
-Get-FileHash -Algorithm SHA256 .\Patchbay-0.2.4-win-x64-setup.exe, .\Patchbay-0.2.4-win-x64-portable.exe
+Get-FileHash -Algorithm SHA256 .\Patchbay-0.2.5-win-x64-setup.exe, .\Patchbay-0.2.5-win-x64-portable.exe
 Get-Content .\SHA256SUMS.txt
 ```
 
 - **Unsigned Binary Risk & Windows SmartScreen**:
-  - Current open-source builds (`v0.2.4`) do **not** carry a commercial code-signing certificate. Windows **SmartScreen** or endpoint security tools may warn or block unsigned executables because publisher identity cannot be verified via an OS trust chain.
+  - Current open-source builds (`v0.2.5`) do **not** carry a commercial code-signing certificate. Windows **SmartScreen** or endpoint security tools may warn or block unsigned executables because publisher identity cannot be verified via an OS trust chain.
   - **Do not blindly bypass OS security warnings.** Verify official GitHub Releases provenance and `SHA256SUMS.txt`, or—if your security policy does not allow unsigned binaries—audit the repository and build locally from source.
 
 ## Build & Run from Source (Windows x64)

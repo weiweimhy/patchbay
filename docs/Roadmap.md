@@ -7,9 +7,9 @@
 
 ## 当前状态与下一步指针
 
-- **当前阶段**：`v0.2.4`（Windows x64，新增状态栏远程主机快捷切换、细粒度远端权限矩阵、富文件预览与远程流式传输、移动端 PWA 文件/终端视图、行内代码链接智能解析与按协议精确会话变更追踪）已于 `2026-12-24` 完成发版准备并推送 `v0.2.4` tag 触发正式打包。
+- **当前阶段**：`v0.2.5`（Windows x64，新增应用内下载校验与 Windows 一键更新重启、优化设置中心「常规与外观」排版布局）已于 `2026-12-24` 完成发版准备并推送 `v0.2.5` tag 触发正式打包。
 - **最新交接与治理基线**：[P14.6 保存联动与收口交接](handoff/P14.6-quick-edit-sync-and-closure.md) · [P14.5 防丢稿生命周期与关闭守卫交接](handoff/P14.5-quick-edit-lifecycle-and-close-guard.md) · [P14.4 轻编辑 UI 与键盘隔离交接](handoff/P14.4-quick-edit-ui-and-keyboard-isolation.md) · [P14.3 预览隔离与草稿状态机交接](handoff/P14.3-quick-edit-drafts-and-workbench-convergence.md) · [P14.2 安全保存与传输接线交接](handoff/P14.2-quick-edit-safe-write-and-transport.md) · [P14.1 编解码与资格判定交接](handoff/P14.1-quick-edit-codec-and-editability.md) · [P14.PLAN 签核交接](handoff/P14.PLAN-quick-edit-plan-signoff.md) · [19-P14 施工图（已闭环）](specs/19-P14-文件浏览轻量文本编辑施工图.md) · [P13.3 收口交接](handoff/P13.3-app-updates-and-cli-compat-closure.md) · [18-P13 施工图](specs/18-P13-应用更新检查与CLI兼容治理施工图.md) · [P12.3 收口交接](handoff/P12.3-canvas-annotation-closure.md) · [P12.2 标注弹窗与接线交接](handoff/P12.2-annotator-modal-and-composer-wiring.md) · [P12.1 标注引擎交接](handoff/P12.1-canvas-annotation-engine.md) · [17-P12 施工图](specs/17-P12-待发截图Canvas轻标注施工图.md) · [P11.4 收口交接](handoff/P11.4-fts5-and-diagnostic-zip-closure.md) · [16-P11 施工图](specs/16-P11-FTS5全文索引与脱敏诊断ZIP施工图.md) · [P10.5 收口交接](handoff/P10.5-git-worktree-closure.md) · [Windows RC 验收](handoff/V0.1-RC.md) · [handoff/G.FINAL-architecture-governance-closure.md](handoff/G.FINAL-architecture-governance-closure.md) · [reviews/governance-closure-report.md](reviews/governance-closure-report.md) · [reviews/release-readiness-report.md](reviews/release-readiness-report.md) · [01-已完成阶段归档.md](roadmap/01-已完成阶段归档.md) · [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md)。
-- **下一步直接执行**：推送 `main` 与 `v0.2.4` tag 触发 Windows 正式打包发布；后续可按 [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) 推进 `M-P10.1`–`M-P13.1` 补抽检及移动端 Beta 真机验证，或从 [04-远期扩展Backlog.md](roadmap/04-远期扩展Backlog.md) 评估下一阶段立项。
+- **下一步直接执行**：推送 `main` 与 `v0.2.5` tag 触发 Windows 正式打包发布；后续可按 [02-人工实机核验清单.md](roadmap/02-人工实机核验清单.md) 推进 `M-P10.1`–`M-P13.1` 补抽检及移动端 Beta 真机验证，或从 [04-远期扩展Backlog.md](roadmap/04-远期扩展Backlog.md) 评估下一阶段立项。
 
 ## 细分专题索引（`docs/roadmap/`）
 

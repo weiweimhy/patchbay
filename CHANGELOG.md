@@ -2,6 +2,28 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.5] - 2026-12-24
+
+新增应用内安装包下载、SHA-256 强制校验与 Windows 一键更新重启，并优化设置中心「常规与外观」页面排版布局（Windows x64）：
+
+### Added
+
+- **应用内下载校验与 Windows 一键更新重启**：
+  - 新增 `AppUpdateInstallerService`、`ElectronUpdateFetch` 与 `AppUpdateLauncher`，自动识别 Windows NSIS 安装版与 Portable 便携版运行环境，支持在应用内通过 GitHub Releases 官方域名白名单流式下载对应二进制与 `SHA256SUMS.txt`、执行重定向限制/体积上限/停滞超时保护与实时进度推送，并强制比对 SHA-256 校验和；
+  - 支持下载完成后的 Windows 一键更新重启（NSIS 静默原地升级并回退 GUI 向导，Portable 带 `%APPDATA%\patchbay\updates\rollback` 回滚备份原地替换并自动重启），自动识别活跃任务并在重启前提供安全确认；
+  - 新增 `AppUpdateModal` 独立更新弹窗与 `AppUpdateActionBar` 操作条，状态栏更新徽标与设置中心「版本与更新」面板均支持实时下载进度、取消下载、重试与一键安装重启。
+
+### Changed
+
+- **设置中心「常规与外观」排版优化**：重构 `GeneralSettingsTab` 与 `AppUpdateSettingsSection` 布局结构与样式层次，提升常规设置、外观与版本更新区块的可读性与操作效率。
+
+### Security & Hardening
+
+- `RemotePolicyGuard` 将 `getAppUpdateDownloadState`、`downloadAppUpdate`、`cancelAppUpdateDownload` 与 `installDownloadedAppUpdate` 全部纳入 `hostOnly`（远端 L3 恒拒绝），防止远端客户端触发主机更新下载或重启；
+- 更新下载严格限定官方 GitHub Releases 域名、最多 5 次重定向与 512 MiB 上限，Windows PowerShell 更新辅助脚本全 ASCII 生成并通过 `-File` 传参，安全处理含空格、中文与特殊字符的安装路径。
+
+完整提交对比：[v0.2.4...v0.2.5](https://github.com/weiweimhy/patchbay/compare/v0.2.4...v0.2.5)
+
 ## [0.2.4] - 2026-12-24
 
 新增状态栏远程主机快捷切换、细粒度远端权限矩阵、富文件预览与远程流式下载、移动端 PWA 文件/终端视图与行内代码链接智能解析，并重构会话变更追踪为按协议精确归因（Windows x64）：
