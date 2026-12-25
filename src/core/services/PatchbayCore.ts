@@ -11,7 +11,6 @@ import type {
   UnifiedMode
 } from '@shared/events'
 import type { WorkspaceSnapshot } from '@shared/transport'
-import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type {
   PairedDeviceInfo,
   PairingTicketView,
@@ -27,6 +26,7 @@ import { LanTlsCertService, listPrivateLanInterfaces, type LanTlsSecretStorage }
 import { RemotePolicyGuard } from '../gateway/RemotePolicyGuard'
 import { LocalGatewayServer } from '../gateway/LocalGatewayServer'
 import { PatchbayHostMcpServer } from '../mcp/PatchbayHostMcpServer'
+import { createHostMcpCoreBridge } from '../mcp/hostMcpBridge'
 import { SessionReferenceService } from './SessionReferenceService'
 import type {
   AddApprovalRuleInput, AppUpdateCheckOptions, AppUpdateCheckResult, ApprovalAuditEntry, ApprovalRule,
@@ -425,90 +425,20 @@ export class PatchbayCore {
     })
 
     this.hostMcp = new PatchbayHostMcpServer(
-      {
-        getWorkspace: () => this.getWorkspace(),
-        getSession: (id) => this.repo.getSession(id),
-        getProject: (id) => this.repo.getProject(id),
-        getSessionRuntime: (sessionId) => this.getSessionRuntime(sessionId),
-        hasActiveTurn: (sessionId) => this.turnExecution.hasActiveTurn(sessionId),
-        getSessionMessageStats: (sessionId) => {
-          const messages = this.messageStore.readMessages(sessionId)
-          const last = messages[messages.length - 1]
-          return {
-            messageCount: messages.length,
-            lastRole: last?.role ?? null,
-            lastPreview: last?.content ? last.content.slice(0, 300) : null
-          }
-        },
-        readSessionMessages: (sessionId) => this.messageStore.readMessagesAsync(sessionId),
-        searchSessionMessages: (input) => {
-          this.assertNotClosing()
-          return this.sessionSearch.searchAsync(input)
-        },
-        getCachedEngineModels: (engine) => this.modelsByEngine.get(engine) ?? [],
-        listEngineModels: (engine, opts) => this.listEngineModels(engine, opts),
-        getCachedEngineQuotas: () =>
-          (['agy', 'codex'] as EngineId[]).map((engine) => {
-            const snap = this.engineQuotas.get(engine)
-            if (!snap) {
-              return { engine, rateLimit: null, updatedAt: null, sourceSessionId: null }
-            }
-            return {
-              engine: snap.engine,
-              updatedAt: snap.updatedAt,
-              sourceSessionId: snap.sourceSessionId,
-              rateLimit: snap.rateLimit ? cloneRateLimitInfo(snap.rateLimit) : null
-            }
-          }),
-        refreshEngineQuotas: (engines) =>
-          this.getEngineQuotas({ forceRefresh: true, ...(engines ? { engines } : {}) }),
-        getSessionUsageSummary: (sessionId) => this.getSessionUsageSummary(sessionId),
-        getTurnSecurityContext: (sessionId) => ({
-          ...this.turnExecution.getTurnSecurityContext(sessionId),
-          allowRemoteWorktree: this.settings.get().remoteGateway?.allowRemoteWorktree === true
-        }),
-        getActiveTurnPolicyContext: (sessionId) => this.getActiveTurnPolicyContext(sessionId),
-        getGlobalDefaultMode: () => this.settings.get().defaultMode ?? 'approve-edits',
-        resolveProjectDefaultMode: (projectId) => {
-          const project = this.repo.getProject(projectId)
-          if (!project) return this.settings.get().defaultMode ?? 'approve-edits'
-          return resolveProjectSessionDefaults(project, this.settings.get()).mode
-        },
-        listWorktrees: (projectId, opts) => this.listWorktrees(projectId, opts),
-        createProjectGroup: (input) => this.createProjectGroup(input),
-        updateProjectGroup: (id, patch) => this.updateProjectGroup(id, patch),
-        reorderProjectGroups: (orderedIds) => this.reorderProjectGroups(orderedIds),
-        updateProject: (id, patch) => this.updateProject(id, patch),
-        reorderProjects: (items) => this.reorderProjects(items),
-        createSessionGroup: (input) => this.createSessionGroup(input),
-        updateSessionGroup: (id, patch) => this.updateSessionGroup(id, patch),
-        reorderSessionGroups: (projectId, orderedIds) =>
-          this.reorderSessionGroups(projectId, orderedIds),
-        createSession: (input) => this.createSession(input),
-        updateSession: (id, patch) => this.updateSession(id, patch),
-        startPromptAsync: (input, opts) => this.startPromptAsync(input, opts),
-        steerSession: (input) => this.steerSession(input),
-        forkSessionFromMessage: (input) => this.forkSessionFromMessage(input),
-        listSessionDiffs: (sessionId) => this.sessionDiffCoordinator.listSessionDiffsAsync(sessionId),
-        listSessionHandoffs: (sessionId) => this.listSessionHandoffs(sessionId),
-        readSessionHandoff: (sessionId, fileName, maxBytes) => {
-          if (!this.repo.getSession(sessionId)) {
-            throw new Error(`Session not found: ${sessionId}`)
-          }
-          if (typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 0) {
-            return this.handoffs.readBoundedAsync(sessionId, fileName, maxBytes)
-          }
-          return this.readSessionHandoff(sessionId, fileName)
-        },
-        getSessionLineage: (sessionId) => this.getSessionLineage(sessionId),
-        notifySessionWorkspaceMeta: (session) => {
-          this.emitSessionEvent(session.id, {
-            type: 'session.meta',
-            title: session.title,
-            tags: session.tags
-          })
-        }
-      },
+      createHostMcpCoreBridge({
+        core: this,
+        repo: this.repo,
+        messageStore: this.messageStore,
+        sessionSearch: this.sessionSearch,
+        modelsByEngine: this.modelsByEngine,
+        engineQuotas: this.engineQuotas,
+        getTurnExecution: () => this.turnExecution,
+        settings: this.settings,
+        getSessionDiffCoordinator: () => this.sessionDiffCoordinator,
+        handoffs: this.handoffs,
+        assertNotClosing: () => this.assertNotClosing(),
+        emitSessionEvent: (sessionId, event) => this.emitSessionEvent(sessionId, event)
+      }),
       options?.now
     )
 
