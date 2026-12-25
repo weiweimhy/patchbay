@@ -2,6 +2,29 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.7] - 2026-12-25
+
+扩展宿主 MCP 服务至 15 个工具，新增项目/会话单层分组整理、跨会话 FTS5 全文检索、多会话派单/分叉编排与会话审阅谱系查询，并全面加固权限边界与远端安全护栏（Windows x64）：
+
+### Added
+
+- **宿主 MCP 项目与会话分组整理**：
+  - 新增 `manage_project_groups`、`update_project`（含批量项目分组分配与排序归一化）与 `manage_session_groups`，支持 Agent 通过宿主 MCP 安全整理单层项目分组与会话分组，保持数据库一致性并实时刷新 UI；
+  - `list_projects` 与 `list_sessions` 同步返回分组目录，禁止通过 MCP 执行任何破坏性删除操作。
+- **跨会话检索、审阅谱系与引擎状态观测**：
+  - 新增 `search_sessions`（基于 SQLite FTS5 的跨会话/跨项目全文检索，恒排除内部侧聊会话）、`get_session_review`（查看会话文件 Diff 摘要、交接文档列表/有界读取及父子谱系）与 `get_engine_status`（查询引擎模型列表、额度快照与会话 Token 统计）；
+  - 新增 `HandoffStore.readBoundedAsync` 支持按字节上限截断读取大型交接文档，并补齐 `agy` 工具调用摘要文案映射。
+- **多会话编排能力（派单 / 补充指令 / 分叉）**：
+  - 新增 `send_session_prompt`（向空闲会话发送后续指令，或通过 `steer: true` 向运行中会话补充指令）与 `fork_session`（支持从指定消息、切换引擎或绑定独立 Git Worktree 分叉会话并立即派发首轮指令）；
+  - 抽离 `hostMcpSchemas`、`hostMcpTypes`、`hostMcpHelpers` 与 `hostMcpBridge`，保持 `PatchbayCore` 薄门面行数与核心模块架构门禁稳定。
+
+### Security & Hardening
+
+- **全链路权限防提权与只读隔离**：严格拦截 `read-only` 会话调用任何写类 MCP 工具；禁止 `send_session_prompt` 对只读目标会话提权；校验活跃回合实际权限高水位线防止降级后越权 `steer`；阻止经 `update_project` 清空 `defaultMode` 触发全局高权限间接提权及持久化未解析的模型档位别名；
+- **远端策略对齐与主机级限流**：远端触发会话严格禁止调用 `update_project`，并在 `steer` 与隐式 Worktree 分叉路径保持与 `forceApprovalForRemote` / `allowRemoteWorktree` 一致；在读取历史消息前即执行主机级派发速率限制，降低滥用与大文档读取风险。
+
+完整提交对比：[v0.2.6...v0.2.7](https://github.com/weiweimhy/patchbay/compare/v0.2.6...v0.2.7)
+
 ## [0.2.6] - 2026-12-25
 
 新增远程网关额外浏览器来源白名单与 Caddy / EasyTier 隧道探测，并补齐常驻客户端周期与窗口聚焦自动检查更新及冷却退避机制（Windows x64）：
