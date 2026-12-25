@@ -26,10 +26,17 @@ import {
   SessionScrollAnchorCache,
   shouldShowScrollToBottom,
   shouldShowScrollToTop,
-  stepChatSearchIndex,
   updateMessageFoldStateMap,
   type InheritedFoldPreference
 } from '../../utils/chatPaneHelpers'
+import {
+  applyChatSearchHighlights,
+  clearChatSearchHighlights,
+  collectChatSearchHighlightRanges,
+  expandCollapsedCodeBlockForRange,
+  resolveChatSearchStep,
+  scrollSearchRangeIntoView
+} from '../../utils/chatSearchHighlight'
 import { resolveJumpTargetMessage, useGlobalSearchStore } from '../../utils/globalSearchStore'
 import { useSubagentPanelStore } from '../../utils/subagentPanelStore'
 import {
@@ -112,9 +119,17 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
   const [searchIncludeTools, setSearchIncludeTools] = useState(true)
   const [searchIncludeThinking, setSearchIncludeThinking] = useState(true)
   const [activeSearchIndex, setActiveSearchIndex] = useState(-1)
+  const [activeOccurrenceIndex, setActiveOccurrenceIndex] = useState(0)
+  const [activeMessageMatchCount, setActiveMessageMatchCount] = useState(0)
+  const [searchStepNonce, setSearchStepNonce] = useState(0)
   const [searchPulse, setSearchPulse] = useState<{ messageId: string; nonce: number } | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const searchPulseTimerRef = useRef<number | null>(null)
+  const activeOccurrenceIndexRef = useRef(0)
+  const activeMessageMatchCountRef = useRef(0)
+  const pendingOccurrenceTargetRef = useRef<number | 'first' | 'last' | null>(null)
+  const pendingScrollToActiveRangeRef = useRef(false)
+  const searchHighlightRafRef = useRef<number | null>(null)
 
   // Subagent / activity panel tool jump focus state
   const pendingToolJump = useSubagentPanelStore((s) => s.pendingToolJump)
@@ -834,7 +849,8 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
       messageIndex: number,
       messageId: string,
       align: 'start' | 'center' = 'center',
-      preferSmooth = false
+      preferSmooth = false,
+      withPulse = true
     ) => {
       if (messageIndex < 0 || messageIndex >= messages.length) return
       cancelTwoStageBottom()
@@ -902,7 +918,7 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
 
       if (!usedSmooth) {
         scrollToMessageIndex(messageIndex, align, () => {
-          if (!hadNodeBeforeJump) {
+          if (withPulse && !hadNodeBeforeJump) {
             triggerSearchPulse(messageId)
           }
           scheduleReleaseAfterSettle()
@@ -910,7 +926,9 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
       } else {
         scheduleReleaseAfterSettle()
       }
-      triggerSearchPulse(messageId)
+      if (withPulse) {
+        triggerSearchPulse(messageId)
+      }
     },
     [
       activeSessionId,
@@ -926,13 +944,29 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
   )
 
   const navigateToSearchMatch = useCallback(
-    (targetIdx: number) => {
+    (targetIdx: number, occurrenceTarget: number | 'first' | 'last' = 'first') => {
       if (targetIdx < 0 || targetIdx >= searchMatches.length) {
         setActiveSearchIndex(-1)
+        activeOccurrenceIndexRef.current = 0
+        activeMessageMatchCountRef.current = 0
+        pendingOccurrenceTargetRef.current = null
+        pendingScrollToActiveRangeRef.current = false
+        setActiveOccurrenceIndex(0)
+        setActiveMessageMatchCount(0)
         return
       }
       const match = searchMatches[targetIdx]!
       setActiveSearchIndex(targetIdx)
+      pendingOccurrenceTargetRef.current = occurrenceTarget
+      if (typeof occurrenceTarget === 'number') {
+        activeOccurrenceIndexRef.current = occurrenceTarget
+        setActiveOccurrenceIndex(occurrenceTarget)
+      } else if (occurrenceTarget === 'first') {
+        activeOccurrenceIndexRef.current = 0
+        setActiveOccurrenceIndex(0)
+      }
+      pendingScrollToActiveRangeRef.current = true
+      setSearchStepNonce((n) => n + 1)
       const autoExpand = resolveSearchAutoExpandPatch(match)
       if (autoExpand) {
         setFoldStateByMsgId((prev) =>
@@ -943,7 +977,7 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
           })
         )
       }
-      jumpToMessageIndex(match.messageIndex, match.messageId, 'center', false)
+      jumpToMessageIndex(match.messageIndex, match.messageId, 'center', false, false)
     },
     [jumpToMessageIndex, searchMatches, setFoldStateByMsgId]
   )
@@ -1159,9 +1193,25 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
 
   const stepSearchMatch = useCallback(
     (direction: 1 | -1) => {
-      if (searchMatches.length === 0) return
-      const nextIdx = stepChatSearchIndex(activeSearchIndex, searchMatches.length, direction)
-      navigateToSearchMatch(nextIdx)
+      const decision = resolveChatSearchStep({
+        activeMessageIndex: activeSearchIndex,
+        totalMatchedMessages: searchMatches.length,
+        activeOccurrenceIndex: activeOccurrenceIndexRef.current,
+        activeMessageOccurrenceCount: activeMessageMatchCountRef.current,
+        direction
+      })
+      if (decision.kind === 'noop') return
+      if (decision.kind === 'within-message') {
+        const nextOcc =
+          typeof decision.nextOccurrenceTarget === 'number' ? decision.nextOccurrenceTarget : 0
+        activeOccurrenceIndexRef.current = nextOcc
+        pendingOccurrenceTargetRef.current = nextOcc
+        pendingScrollToActiveRangeRef.current = true
+        setActiveOccurrenceIndex(nextOcc)
+        setSearchStepNonce((n) => n + 1)
+        return
+      }
+      navigateToSearchMatch(decision.nextMessageIndex, decision.nextOccurrenceTarget)
     },
     [activeSearchIndex, navigateToSearchMatch, searchMatches.length]
   )
@@ -1169,7 +1219,14 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
   const closeSearch = useCallback(() => {
     setSearchOpen(false)
     setActiveSearchIndex(-1)
+    activeOccurrenceIndexRef.current = 0
+    activeMessageMatchCountRef.current = 0
+    pendingOccurrenceTargetRef.current = null
+    pendingScrollToActiveRangeRef.current = false
+    setActiveOccurrenceIndex(0)
+    setActiveMessageMatchCount(0)
     setSearchPulse(null)
+    clearChatSearchHighlights()
   }, [])
 
   const openSearch = useCallback(() => {
@@ -1192,7 +1249,14 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
   const handleClearSearch = useCallback(() => {
     setSearchQuery('')
     setActiveSearchIndex(-1)
+    activeOccurrenceIndexRef.current = 0
+    activeMessageMatchCountRef.current = 0
+    pendingOccurrenceTargetRef.current = null
+    pendingScrollToActiveRangeRef.current = false
+    setActiveOccurrenceIndex(0)
+    setActiveMessageMatchCount(0)
     setSearchPulse(null)
+    clearChatSearchHighlights()
     searchInputRef.current?.focus()
   }, [])
 
@@ -1222,18 +1286,212 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
     if (!searchOpen) return
     if (searchMatches.length === 0) {
       setActiveSearchIndex(-1)
+      activeOccurrenceIndexRef.current = 0
+      activeMessageMatchCountRef.current = 0
+      pendingOccurrenceTargetRef.current = null
+      pendingScrollToActiveRangeRef.current = false
+      setActiveOccurrenceIndex(0)
+      setActiveMessageMatchCount(0)
       return
     }
     if (searchAutoJumpPendingRef.current) {
       searchAutoJumpPendingRef.current = false
-      navigateToSearchMatchRef.current(0)
+      navigateToSearchMatchRef.current(0, 'first')
     }
-  }, [searchOpen, searchMatches.length])
+  }, [
+    searchOpen,
+    activeSessionId,
+    searchQuery,
+    searchIncludeTools,
+    searchIncludeThinking,
+    searchMatches.length
+  ])
+
+  // Precise keyword-level CSS Custom Highlight sync + auto-scroll to active occurrence
+  const syncSearchHighlightsNow = useCallback(() => {
+    const trimmed = searchQuery.trim()
+    if (!searchOpen || !trimmed) {
+      clearChatSearchHighlights()
+      activeMessageMatchCountRef.current = 0
+      setActiveMessageMatchCount((prev) => (prev === 0 ? prev : 0))
+      return
+    }
+
+    const container = scrollRef.current
+    if (!container) return
+
+    const pendingTarget = pendingOccurrenceTargetRef.current
+    const requestedOccIdx =
+      pendingTarget === 'first'
+        ? 0
+        : pendingTarget === 'last'
+          ? Number.MAX_SAFE_INTEGER
+          : typeof pendingTarget === 'number'
+            ? pendingTarget
+            : activeOccurrenceIndexRef.current
+
+    const collected = collectChatSearchHighlightRanges(container, {
+      query: trimmed,
+      includeThinking: searchIncludeThinking,
+      includeTools: searchIncludeTools,
+      activeMessageId: activeSearchMatch?.messageId ?? null,
+      activeOccurrenceIndex: requestedOccIdx
+    })
+
+    if (
+      pendingScrollToActiveRangeRef.current &&
+      collected.activeRange &&
+      expandCollapsedCodeBlockForRange(collected.activeRange)
+    ) {
+      applyChatSearchHighlights(collected.otherRanges, collected.activeRange)
+      if (searchHighlightRafRef.current !== null) {
+        window.cancelAnimationFrame(searchHighlightRafRef.current)
+      }
+      searchHighlightRafRef.current = window.requestAnimationFrame(() => {
+        searchHighlightRafRef.current = null
+        syncSearchHighlightsNow()
+      })
+      return
+    }
+
+    activeMessageMatchCountRef.current = collected.activeMessageRangeCount
+    setActiveMessageMatchCount((prev) =>
+      prev === collected.activeMessageRangeCount ? prev : collected.activeMessageRangeCount
+    )
+
+    if (collected.resolvedActiveOccurrenceIndex >= 0) {
+      activeOccurrenceIndexRef.current = collected.resolvedActiveOccurrenceIndex
+      setActiveOccurrenceIndex((prev) =>
+        prev === collected.resolvedActiveOccurrenceIndex
+          ? prev
+          : collected.resolvedActiveOccurrenceIndex
+      )
+      pendingOccurrenceTargetRef.current = null
+    }
+
+    applyChatSearchHighlights(collected.otherRanges, collected.activeRange)
+
+    if (pendingScrollToActiveRangeRef.current && collected.activeRange) {
+      programmaticScrollRef.current = true
+      jumpBottomLockUntilRef.current = Math.max(jumpBottomLockUntilRef.current, Date.now() + 500)
+      const scrolled = scrollSearchRangeIntoView(container, collected.activeRange, {
+        forceCenter: true
+      })
+      if (scrolled) {
+        pendingScrollToActiveRangeRef.current = false
+        if (programmaticResetRafRef.current !== null) {
+          window.cancelAnimationFrame(programmaticResetRafRef.current)
+        }
+        programmaticResetRafRef.current = window.requestAnimationFrame(() => {
+          programmaticResetRafRef.current = null
+          programmaticScrollRef.current = false
+          const el = scrollRef.current
+          if (el) {
+            lastScrollTopRef.current = el.scrollTop
+            setShowScrollBottom(
+              shouldShowScrollToBottom({
+                scrollHeight: el.scrollHeight,
+                scrollTop: el.scrollTop,
+                clientHeight: el.clientHeight
+              })
+            )
+            setShowScrollTop(
+              shouldShowScrollToTop({
+                scrollHeight: el.scrollHeight,
+                scrollTop: el.scrollTop,
+                clientHeight: el.clientHeight
+              })
+            )
+            captureScrollAnchor(activeSessionId)
+            scheduleSyncActiveOutlineTurn()
+          }
+        })
+      } else {
+        programmaticScrollRef.current = false
+      }
+    }
+  }, [
+    activeSearchMatch?.messageId,
+    activeSessionId,
+    captureScrollAnchor,
+    scheduleSyncActiveOutlineTurn,
+    scrollRef,
+    searchIncludeThinking,
+    searchIncludeTools,
+    searchOpen,
+    searchQuery
+  ])
+
+  const syncSearchHighlightsRef = useRef(syncSearchHighlightsNow)
+  syncSearchHighlightsRef.current = syncSearchHighlightsNow
+
+  const scheduleSearchHighlightSync = useCallback(() => {
+    if (searchHighlightRafRef.current !== null) return
+    searchHighlightRafRef.current = window.requestAnimationFrame(() => {
+      searchHighlightRafRef.current = null
+      syncSearchHighlightsRef.current()
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!searchOpen || !searchQuery.trim()) {
+      if (searchHighlightRafRef.current !== null) {
+        window.cancelAnimationFrame(searchHighlightRafRef.current)
+        searchHighlightRafRef.current = null
+      }
+      clearChatSearchHighlights()
+      return
+    }
+
+    scheduleSearchHighlightSync()
+    const container = scrollRef.current
+    if (!container || typeof MutationObserver === 'undefined') {
+      return
+    }
+
+    const observer = new MutationObserver(() => {
+      scheduleSearchHighlightSync()
+    })
+    observer.observe(container, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    })
+
+    return () => {
+      observer.disconnect()
+    }
+  }, [
+    searchOpen,
+    searchQuery,
+    searchIncludeThinking,
+    searchIncludeTools,
+    activeSearchMatch?.messageId,
+    activeOccurrenceIndex,
+    searchStepNonce,
+    messageRange.startIndex,
+    messageRange.endIndex,
+    messages,
+    activeSessionId,
+    scrollRef,
+    scheduleSearchHighlightSync
+  ])
+
+  useEffect(() => {
+    return () => {
+      if (searchHighlightRafRef.current !== null) {
+        window.cancelAnimationFrame(searchHighlightRafRef.current)
+        searchHighlightRafRef.current = null
+      }
+      clearChatSearchHighlights()
+    }
+  }, [])
 
   // Scroll container event handlers
   const handleMessagesWheel = useCallback(
     (e: React.WheelEvent<HTMLDivElement>) => {
       jumpBottomLockUntilRef.current = 0
+      pendingScrollToActiveRangeRef.current = false
       if (e.deltaY < 0) {
         cancelTwoStageBottom()
         isNearBottomRef.current = false
@@ -1244,6 +1502,7 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
 
   const handleMessagesTouchStart = useCallback(() => {
     jumpBottomLockUntilRef.current = 0
+    pendingScrollToActiveRangeRef.current = false
     if (twoStageBottomActiveRef.current) {
       cancelTwoStageBottom()
     }
@@ -1329,6 +1588,8 @@ export function useChatScrollAndVirtualizer(params: UseChatScrollAndVirtualizerP
     searchIncludeTools,
     searchIncludeThinking,
     activeSearchIndex,
+    activeOccurrenceIndex,
+    activeMessageMatchCount,
     searchMatches,
     searchMatchIdSet,
     activeSearchMatch,

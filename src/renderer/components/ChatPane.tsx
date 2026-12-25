@@ -41,14 +41,9 @@ import { PromptComposer } from './PromptComposer'
 import { TurnMinimapRail } from './TurnMinimapRail'
 
 import type { HomeStageProps } from './HomeStage'
-const LazyHomeStage = lazy(() =>
-  import('./HomeStage').then((m) => ({ default: m.HomeStage }))
-)
-
+const LazyHomeStage = lazy(() => import('./HomeStage').then((m) => ({ default: m.HomeStage })))
 const HomeStage: React.FC<HomeStageProps> = (props) => (
-  <Suspense fallback={<LazyViewFallback variant="pane" label="正在加载首页工作区…" />}>
-    <LazyHomeStage {...props} />
-  </Suspense>
+  <Suspense fallback={<LazyViewFallback variant="pane" label="正在加载首页工作区…" />}><LazyHomeStage {...props} /></Suspense>
 )
 const HandoffDrawer = lazy(() => import('./HandoffDrawer').then((m) => ({ default: m.HandoffDrawer })))
 const SideChatDrawer = lazy(() => import('./SideChatDrawer').then((m) => ({ default: m.SideChatDrawer })))
@@ -545,6 +540,8 @@ export const ChatPane: React.FC = () => {
               query={scrollCtl.searchQuery}
               matchCount={scrollCtl.searchMatches.length}
               activeIndex={scrollCtl.activeSearchIndex}
+              activeOccurrenceIndex={scrollCtl.activeOccurrenceIndex}
+              activeMessageMatchCount={scrollCtl.activeMessageMatchCount}
               includeTools={scrollCtl.searchIncludeTools}
               includeThinking={scrollCtl.searchIncludeThinking}
               onQueryChange={scrollCtl.setSearchQuery}

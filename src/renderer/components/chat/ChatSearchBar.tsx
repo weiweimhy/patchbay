@@ -6,6 +6,8 @@ export interface ChatSearchBarProps {
   query: string
   matchCount: number
   activeIndex: number
+  activeOccurrenceIndex?: number
+  activeMessageMatchCount?: number
   includeTools: boolean
   includeThinking: boolean
   onQueryChange: (nextQuery: string) => void
@@ -22,6 +24,8 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = memo(
     query,
     matchCount,
     activeIndex,
+    activeOccurrenceIndex = 0,
+    activeMessageMatchCount = 0,
     includeTools,
     includeThinking,
     onQueryChange,
@@ -41,7 +45,7 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = memo(
             ref={inputRef}
             type="text"
             className="chat-search-input"
-            placeholder="搜索会话消息（Enter 下一条 / Shift+Enter 上一条）..."
+            placeholder="搜索会话消息（Enter 下一处 / Shift+Enter 上一处）..."
             value={query}
             aria-label="搜索当前会话消息内容"
             onChange={(e) => onQueryChange(e.target.value)}
@@ -77,7 +81,9 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = memo(
         <span className="chat-search-count" aria-live="polite">
           {query.trim()
             ? matchCount > 0 && activeIndex >= 0
-              ? `第 ${activeIndex + 1}/${matchCount} 条`
+              ? activeMessageMatchCount > 1
+                ? `第 ${activeIndex + 1}/${matchCount} 条 · ${Math.min(activeOccurrenceIndex + 1, activeMessageMatchCount)}/${activeMessageMatchCount} 处`
+                : `第 ${activeIndex + 1}/${matchCount} 条`
               : '无匹配'
             : '输入关键词'}
         </span>
@@ -107,8 +113,8 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = memo(
           <button
             type="button"
             className="icon-btn icon-btn-sm"
-            title="上一条匹配 (Shift+Enter)"
-            aria-label="上一条匹配"
+            title="上一处匹配 (Shift+Enter)"
+            aria-label="上一处匹配"
             disabled={matchCount === 0}
             onClick={() => onStepMatch(-1)}
           >
@@ -117,8 +123,8 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = memo(
           <button
             type="button"
             className="icon-btn icon-btn-sm"
-            title="下一条匹配 (Enter)"
-            aria-label="下一条匹配"
+            title="下一处匹配 (Enter)"
+            aria-label="下一处匹配"
             disabled={matchCount === 0}
             onClick={() => onStepMatch(1)}
           >

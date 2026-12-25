@@ -356,3 +356,13 @@ body.app-window-hidden *::after {
 :root[data-theme='light'] .gateway-qr-frame {
   border: 1px solid var(--border);
 }
+
+:root[data-theme='light'] ::highlight(patchbay-chat-search-match) {
+  background-color: rgba(250, 204, 21, 0.5);
+  color: #111827;
+}
+
+:root[data-theme='light'] ::highlight(patchbay-chat-search-active) {
+  background-color: #ea580c;
+  color: #ffffff;
+}

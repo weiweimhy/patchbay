@@ -333,26 +333,35 @@
 }
 
 .msg-row.is-search-match {
-  box-shadow: inset 2px 0 0 var(--tone-info-border);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--amber) 40%, transparent);
 }
 
 .msg-row.is-search-active {
-  box-shadow: inset 3px 0 0 var(--accent), 0 0 0 1px var(--tone-info-border);
-  background: var(--tone-info-bg);
+  box-shadow: inset 3px 0 0 var(--amber);
 }
 
 .msg-row.is-search-pulse {
-  animation: chat-search-pulse 1.4s ease-out;
+  animation: chat-search-pulse 1.2s ease-out;
 }
 
 @keyframes chat-search-pulse {
   0% {
-    box-shadow: inset 3px 0 0 var(--accent), 0 0 0 2px var(--accent);
-    background: var(--tone-info-bg);
+    box-shadow: inset 3px 0 0 var(--accent);
   }
   100% {
-    box-shadow: inset 3px 0 0 var(--accent), 0 0 0 1px var(--tone-info-border);
+    box-shadow: inset 3px 0 0 transparent;
   }
+}
+
+/* Precise keyword-level highlights for in-session chat search (CSS Custom Highlight API) */
+::highlight(patchbay-chat-search-match) {
+  background-color: rgba(250, 204, 21, 0.3);
+  color: #fef9c3;
+}
+
+::highlight(patchbay-chat-search-active) {
+  background-color: #f59e0b;
+  color: #0b0c0f;
 }
 
 .msg-row.user {
