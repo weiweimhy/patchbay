@@ -1,7 +1,10 @@
 import type { EngineId, UnifiedMode } from '@shared/events'
 import { sortKeysDeep } from '@shared/runtimeGuards'
 import type { RemoteAuditEntry, RemoteGatewayConfig } from '@shared/gateway'
-import { validateGatewayPublicBaseUrl } from '@shared/gatewayUrl'
+import {
+  validateGatewayExtraAllowedOrigins,
+  validateGatewayPublicBaseUrl
+} from '@shared/gatewayUrl'
 import {
   areShortcutSettingsEqual,
   DEFAULT_SHORTCUT_SETTINGS,
@@ -109,6 +112,7 @@ export interface DirtySettingsAreas {
 export interface GatewayDraftSnapshot {
   portInput: string
   publicBaseUrlInput: string
+  extraAllowedOriginsInput?: string
   forceApproval: boolean
   allowTurbo?: boolean
   allowDiscard: boolean
@@ -129,6 +133,7 @@ export const DEFAULT_REMOTE_GATEWAY_UI_CONFIG: RemoteGatewayConfig = {
   host: '127.0.0.1',
   port: 39281,
   publicBaseUrl: null,
+  extraAllowedOrigins: [],
   allowRemoteDiscard: false,
   forceApprovalForRemote: true,
   allowRemoteTurbo: false,
@@ -147,6 +152,11 @@ export const DEFAULT_REMOTE_GATEWAY_UI_CONFIG: RemoteGatewayConfig = {
   }
 }
 
+export function formatGatewayExtraAllowedOrigins(origins?: readonly string[] | null): string {
+  if (!Array.isArray(origins) || origins.length === 0) return ''
+  return origins.join('\n')
+}
+
 export function buildGatewayDraftFromConfig(
   cfg?: RemoteGatewayConfig | null
 ): Required<GatewayDraftSnapshot> {
@@ -155,6 +165,7 @@ export function buildGatewayDraftFromConfig(
   return {
     portInput: String(effective.port),
     publicBaseUrlInput: effective.publicBaseUrl ?? '',
+    extraAllowedOriginsInput: formatGatewayExtraAllowedOrigins(effective.extraAllowedOrigins),
     forceApproval,
     allowTurbo: forceApproval ? false : effective.allowRemoteTurbo === true,
     allowDiscard: effective.allowRemoteDiscard === true,
@@ -875,6 +886,14 @@ export function validateGatewayPublicUrlInput(raw: string): {
   return validateGatewayPublicBaseUrl(raw)
 }
 
+export function validateGatewayExtraAllowedOriginsInput(raw: string): {
+  valid: boolean
+  normalized: string[]
+  error: string | null
+} {
+  return validateGatewayExtraAllowedOrigins(raw)
+}
+
 export type AuditLogFilter = 'all' | 'allow' | 'deny'
 
 export function filterAuditLogs(
@@ -895,6 +914,18 @@ export function countGatewayDraftChanges(
   const baseUrl = (baseline.publicBaseUrl ?? '').trim().replace(/\/+$/, '')
   const curUrl = draft.publicBaseUrlInput.trim().replace(/\/+$/, '')
   if (baseUrl !== curUrl) changes += 1
+  if (draft.extraAllowedOriginsInput !== undefined) {
+    const baseOrigins = baseline.extraAllowedOrigins ?? []
+    const parsedDraft = validateGatewayExtraAllowedOrigins(draft.extraAllowedOriginsInput)
+    if (!parsedDraft.valid) {
+      changes += 1
+    } else if (
+      parsedDraft.normalized.length !== baseOrigins.length ||
+      parsedDraft.normalized.some((item, idx) => item !== baseOrigins[idx])
+    ) {
+      changes += 1
+    }
+  }
   if (draft.forceApproval !== baseline.forceApprovalForRemote) changes += 1
   const baseTurbo = baseline.forceApprovalForRemote ? false : baseline.allowRemoteTurbo === true
   if (draft.allowTurbo !== undefined && draft.allowTurbo !== baseTurbo) changes += 1

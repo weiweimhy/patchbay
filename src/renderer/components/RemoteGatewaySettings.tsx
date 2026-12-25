@@ -48,6 +48,7 @@ import {
   MAX_GATEWAY_PORT,
   MIN_GATEWAY_PORT,
   rewriteTunnelCommandPort,
+  validateGatewayExtraAllowedOriginsInput,
   validateGatewayPortInput,
   validateGatewayPublicUrlInput,
   type AuditLogFilter,
@@ -89,7 +90,9 @@ function providerStatusLabel(info: TunnelProviderInfo): { text: string; color: s
     case 'verified':
       return { text: '已验证就绪', color: 'var(--green)' }
     case 'forwarding':
-      return { text: '已转发 · 待验证', color: 'var(--amber)' }
+      return info.id === 'easytier'
+        ? { text: '运行中', color: 'var(--green)' }
+        : { text: '已转发 · 待验证', color: 'var(--amber)' }
     case 'authenticated':
       return { text: '已登录 · 未转发', color: 'var(--amber)' }
     case 'installed':
@@ -119,6 +122,20 @@ function providerExposureBadge(
       text: '私网',
       color: 'var(--tone-success-text)',
       title: '仅同 Tailnet 内已授权设备可访问'
+    }
+  }
+  if (info.exposure === 'private-p2p') {
+    return {
+      text: 'P2P 私网',
+      color: 'var(--tone-success-text)',
+      title: '仅同 EasyTier 加密虚拟网内节点可访问，支持纯 IPv4 P2P 打洞直连'
+    }
+  }
+  if (info.exposure === 'self-hosted-https') {
+    return {
+      text: '自托管 HTTPS',
+      color: 'var(--accent)',
+      title: '自建反向代理与自动化 TLS 证书（例如 IPv6 直连 + DNS-01 续期）'
     }
   }
   if (info.exposure === 'public-funnel') {
@@ -343,6 +360,10 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
     () => validateGatewayPublicUrlInput(gwDraft.publicBaseUrlInput),
     [gwDraft.publicBaseUrlInput]
   )
+  const extraOriginsValidation = useMemo(
+    () => validateGatewayExtraAllowedOriginsInput(gwDraft.extraAllowedOriginsInput),
+    [gwDraft.extraAllowedOriginsInput]
+  )
   const lanTlsPortValidation = useMemo(() => {
     const check = validateGatewayPortInput(gwDraft.lanTlsPortInput)
     if (!check.valid) return check
@@ -388,6 +409,7 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
   const isConfigValid =
     portValidation.valid &&
     publicUrlValidation.valid &&
+    extraOriginsValidation.valid &&
     (!gwDraft.lanTlsEnabled || lanTlsPortValidation.valid)
 
   const draftPortDiffersFromRunning = Boolean(
@@ -532,6 +554,11 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       setError(urlCheck.error ?? '零信任隧道入口地址格式无效。')
       return null
     }
+    const extraOriginsCheck = validateGatewayExtraAllowedOriginsInput(gwDraft.extraAllowedOriginsInput)
+    if (!extraOriginsCheck.valid) {
+      setError(extraOriginsCheck.error ?? '额外允许的浏览器来源格式无效。')
+      return null
+    }
     const lanPortCheck = validateGatewayPortInput(gwDraft.lanTlsPortInput)
     if (gwDraft.lanTlsEnabled && (!lanPortCheck.valid || lanPortCheck.port === null)) {
       setLanExpanded(true)
@@ -557,6 +584,7 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       host: '127.0.0.1',
       port: portCheck.port,
       publicBaseUrl: urlCheck.normalized,
+      extraAllowedOrigins: extraOriginsCheck.normalized,
       forceApprovalForRemote: nextForceApproval,
       allowRemoteTurbo: nextForceApproval ? false : gwDraft.allowTurbo === true,
       allowRemoteDiscard: gwDraft.allowDiscard,
@@ -1238,6 +1266,24 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
             </div>
             {!publicUrlValidation.valid && (
               <span className="settings-field-error">{publicUrlValidation.error}</span>
+            )}
+          </label>
+          <label className="gateway-field gateway-field-span-all">
+            <span className="gateway-field-label">
+              <span>额外允许的浏览器来源（可选）</span>
+              <span className="gateway-field-hint">
+                多链路 / 异端口回环转发专用（如 http://127.0.0.1:39291 或备用 https:// 域名）· 保存即生效
+              </span>
+            </span>
+            <textarea
+              rows={2}
+              className={`gateway-origins-textarea${!extraOriginsValidation.valid ? ' input-invalid' : ''}`}
+              value={gwDraft.extraAllowedOriginsInput}
+              onChange={(e) => patchGwDraft({ extraAllowedOriginsInput: e.target.value })}
+              placeholder={'每行或逗号分隔（最多 8 条），例如：\nhttp://127.0.0.1:39291'}
+            />
+            {!extraOriginsValidation.valid && (
+              <span className="settings-field-error">{extraOriginsValidation.error}</span>
             )}
           </label>
         </div>
@@ -2011,7 +2057,7 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
           <div className="gateway-card-title">
             <Network size={14} />
             <span>零信任隧道探测与配置向导</span>
-            <span className="gateway-card-subtitle">不自建公网中继 · 优先推荐 Tailscale 私网</span>
+            <span className="gateway-card-subtitle">不自建公网中继 · 支持 Tailscale / Caddy / EasyTier 等私网与自托管方案</span>
           </div>
           <button type="button" disabled={probingTunnels} onClick={() => void refreshTunnels()}>
             <RefreshCw size={12} className={probingTunnels ? 'spin' : undefined} />

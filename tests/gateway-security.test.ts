@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import WebSocket from 'ws'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { sanitizeSettingsForBackupArchive } from '@core/backup/DataBackupService'
 import { DEFAULT_REMOTE_GATEWAY, SettingsStore } from '@core/config/SettingsStore'
 import { EventRingBuffer } from '@core/adapters/EventRingBuffer'
 import type { IAgentAdapter } from '@core/adapters/types'
@@ -13,7 +14,13 @@ import { RemotePolicyGuard } from '@core/gateway/RemotePolicyGuard'
 import { DevicePairingService } from '@core/gateway/DevicePairingService'
 import { createPatchbayPaths } from '@core/paths'
 import { PatchbayCore, type PatchbayCoreOptions } from '@core/services/PatchbayCore'
+import {
+  buildGatewayDraftFromConfig,
+  countGatewayDraftChanges,
+  validateGatewayExtraAllowedOriginsInput
+} from '@renderer/utils/settingsHelpers'
 import type { GatewayClientFrame, GatewayServerFrame, PairExchangeResponse, RemoteDeviceKind } from '@shared/gateway'
+import { MAX_GATEWAY_EXTRA_ALLOWED_ORIGINS, validateGatewayExtraAllowedOrigins } from '@shared/gatewayUrl'
 
 const cores: PatchbayCore[] = []
 const roots: string[] = []
@@ -138,6 +145,84 @@ describe('P4.1 host security boundaries', () => {
     const client = openClient(port, { origin: 'https://tunnel.test' })
     await client.opened
     client.ws.close()
+  })
+
+  it('T2 extraAllowedOrigins: validates, sanitizes, allows forwarded loopback & secondary HTTPS origins live, and strips in backup', async () => {
+    expect(validateGatewayExtraAllowedOrigins('http://127.0.0.1:39291/\nhttps://v6.example.com:28443/, http://127.0.0.1:39291')).toEqual({
+      valid: true,
+      normalized: ['http://127.0.0.1:39291', 'https://v6.example.com:28443'],
+      error: null
+    })
+    expect(validateGatewayExtraAllowedOrigins('*').valid).toBe(false)
+    expect(validateGatewayExtraAllowedOrigins('https://*.example.com').valid).toBe(false)
+    expect(validateGatewayExtraAllowedOrigins('http://not-loopback.example:39291').valid).toBe(false)
+    expect(validateGatewayExtraAllowedOrigins('https://v6.example.com:28443/sub').valid).toBe(false)
+    const tooMany = Array.from(
+      { length: MAX_GATEWAY_EXTRA_ALLOWED_ORIGINS + 1 },
+      (_, idx) => `http://127.0.0.1:${39300 + idx}`
+    )
+    expect(validateGatewayExtraAllowedOrigins(tooMany).valid).toBe(false)
+
+    const core = host()
+    core.updateSettings({
+      remoteGateway: {
+        ...DEFAULT_REMOTE_GATEWAY,
+        publicBaseUrl: 'https://primary.example.com:28443',
+        extraAllowedOrigins: [
+          'http://127.0.0.1:39291/',
+          'https://secondary.example.com:28443',
+          'http://evil.example',
+          '*',
+          'https://secondary.example.com:28443'
+        ]
+      }
+    })
+    expect(core.getSettings().remoteGateway?.extraAllowedOrigins).toEqual([
+      'http://127.0.0.1:39291',
+      'https://secondary.example.com:28443'
+    ])
+
+    const port = await start(core)
+    expect((await request(port, '/api/health', { headers: { Origin: 'http://127.0.0.1:39291' } })).status).toBe(200)
+    expect((await request(port, '/api/health', { headers: { Origin: 'https://secondary.example.com:28443' } })).status).toBe(200)
+    expect((await request(port, '/api/health', { headers: { Origin: 'http://127.0.0.1:39292' } })).status).toBe(403)
+    expect(await upgradeStatus(port, '/ws', 'http://127.0.0.1:39292')).toBe(403)
+
+    const wsAllowed = openClient(port, { origin: 'http://127.0.0.1:39291' })
+    await wsAllowed.opened
+    wsAllowed.ws.close()
+
+    // Live update takes effect without restarting gateway
+    core.updateSettings({
+      remoteGateway: {
+        ...core.getSettings().remoteGateway!,
+        extraAllowedOrigins: ['http://127.0.0.1:39292']
+      }
+    })
+    expect((await request(port, '/api/health', { headers: { Origin: 'http://127.0.0.1:39292' } })).status).toBe(200)
+    expect((await request(port, '/api/health', { headers: { Origin: 'http://127.0.0.1:39291' } })).status).toBe(403)
+
+    // Backup archive sanitizer clears extraAllowedOrigins
+    const sanitized = sanitizeSettingsForBackupArchive(core.getSettings())
+    expect(sanitized.remoteGateway?.extraAllowedOrigins).toEqual([])
+
+    // Settings UI draft helpers track dirty state & validation cleanly
+    const baseline = core.getSettings().remoteGateway!
+    const draft = buildGatewayDraftFromConfig(baseline)
+    expect(draft.extraAllowedOriginsInput).toBe('http://127.0.0.1:39292')
+    expect(countGatewayDraftChanges(baseline, draft)).toBe(0)
+    expect(
+      countGatewayDraftChanges(baseline, { ...draft, extraAllowedOriginsInput: 'http://127.0.0.1:39292/' })
+    ).toBe(0)
+    expect(
+      countGatewayDraftChanges(baseline, {
+        ...draft,
+        extraAllowedOriginsInput: 'http://127.0.0.1:39292\nhttp://127.0.0.1:39293'
+      })
+    ).toBe(1)
+    expect(validateGatewayExtraAllowedOriginsInput('http://127.0.0.1:39293').normalized).toEqual([
+      'http://127.0.0.1:39293'
+    ])
   })
 
   it('T3: authenticates the first frame only, ignores cookies and bounds pending connections', async () => {

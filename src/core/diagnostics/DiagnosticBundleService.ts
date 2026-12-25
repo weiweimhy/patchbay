@@ -170,6 +170,9 @@ export function projectRedactedSettingsSummary(
           host: gw.host,
           port: gw.port,
           publicBaseUrl: gw.publicBaseUrl && gw.publicBaseUrl.trim() ? '[configured]' : null,
+          extraAllowedOriginsCount: Array.isArray(gw.extraAllowedOrigins)
+            ? gw.extraAllowedOrigins.length
+            : 0,
           allowRemoteDiscard: gw.allowRemoteDiscard,
           forceApprovalForRemote: gw.forceApprovalForRemote,
           allowRemoteTurbo: gw.forceApprovalForRemote ? false : gw.allowRemoteTurbo === true,

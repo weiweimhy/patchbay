@@ -120,7 +120,7 @@ export class TunnelProbeService {
       verified: false,
       detectedDnsUrl: null,
       executablePath: available ? executable : null,
-      version: output?.match(/\b\d+(?:\.\d+)+(?:[-+][\w.-]+)?/)?.[0] ?? null,
+      version: output?.match(/(?:^|[\s(])v?(\d+(?:\.\d+)+(?:[-+][\w.-]+)?)/i)?.[1] ?? null,
       publicUrl: null,
       suggestedCommand,
       message: available
@@ -234,6 +234,157 @@ export class TunnelProbeService {
     }
   }
 
+  async probeCaddy(gatewayPort: number): Promise<TunnelProviderInfo> {
+    const version = await this.output('caddy', ['version'])
+    return this.provider(
+      'caddy',
+      'Caddy',
+      'caddy',
+      version,
+      `caddy reverse-proxy --from https://<你的域名>:28443 --to http://127.0.0.1:${gatewayPort}`,
+      'self-hosted-https',
+      '已检测到 Caddy 客户端（适合 IPv6 直连 + DNS-01 自动证书反代，免开 80/443 端口；配置后请手动填入入口地址）'
+    )
+  }
+
+  private parseEasyTierPeers(raw: string): {
+    running: boolean
+    localIpv4: string | null
+    p2pCount: number
+    relayCount: number
+    otherPeerCount: number
+  } {
+    const trimmed = raw.trim()
+    if (!trimmed) {
+      return { running: false, localIpv4: null, p2pCount: 0, relayCount: 0, otherPeerCount: 0 }
+    }
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      if (Array.isArray(parsed)) {
+        let localIpv4: string | null = null
+        let p2pCount = 0
+        let relayCount = 0
+        let otherPeerCount = 0
+        let recognizedRow = false
+        for (const row of parsed) {
+          if (!isPlainObject(row)) continue
+          const cost = typeof row.cost === 'string' ? row.cost.trim().toLowerCase() : ''
+          const ipv4 = typeof row.ipv4 === 'string' ? row.ipv4.trim() : ''
+          if (!cost && !ipv4 && typeof row.hostname !== 'string') continue
+          recognizedRow = true
+          if (cost === 'local') {
+            if (ipv4 && !localIpv4) localIpv4 = ipv4
+          } else if (cost === 'p2p') {
+            p2pCount += 1
+          } else if (cost.startsWith('relay')) {
+            relayCount += 1
+          } else if (cost) {
+            otherPeerCount += 1
+          }
+        }
+        return {
+          running: recognizedRow || parsed.length === 0,
+          localIpv4,
+          p2pCount,
+          relayCount,
+          otherPeerCount
+        }
+      }
+    } catch {
+      // Fallback to table text output from `easytier-cli peer`
+    }
+
+    const lines = trimmed
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !/^[┌├└─┼┬┴│+\-=]+$/.test(line))
+    let localIpv4: string | null = null
+    let p2pCount = 0
+    let relayCount = 0
+    let otherPeerCount = 0
+    let sawTable = false
+    for (const line of lines) {
+      if (/\bipv4\b/i.test(line) && /\bcost\b/i.test(line)) {
+        sawTable = true
+        continue
+      }
+      if (!line.includes('│') && !line.includes('|')) continue
+      const cols = line
+        .split(/[│|]/)
+        .map((cell) => cell.trim())
+        .filter((cell) => cell.length > 0)
+      if (cols.length < 3) continue
+      const ipCol = cols.find((c) => /^\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?$/.test(c)) ?? ''
+      const costCol = cols.find((c) => /^(?:local|p2p|relay(?:\(\d+\))?)$/i.test(c))?.toLowerCase() ?? ''
+      if (!costCol) continue
+      sawTable = true
+      if (costCol === 'local') {
+        if (ipCol && !localIpv4) localIpv4 = ipCol
+      } else if (costCol === 'p2p') {
+        p2pCount += 1
+      } else if (costCol.startsWith('relay')) {
+        relayCount += 1
+      } else {
+        otherPeerCount += 1
+      }
+    }
+    return {
+      running: sawTable,
+      localIpv4,
+      p2pCount,
+      relayCount,
+      otherPeerCount
+    }
+  }
+
+  async probeEasyTier(gatewayPort: number): Promise<TunnelProviderInfo> {
+    const cliVersion = await this.output('easytier-cli', ['--version'])
+    const coreVersion = cliVersion === null ? await this.output('easytier-core', ['--version']) : null
+    const detectedVersion = cliVersion ?? coreVersion
+    const detectedExec = cliVersion !== null ? 'easytier-cli' : 'easytier-core'
+    const info = this.provider(
+      'easytier',
+      'EasyTier',
+      detectedExec,
+      detectedVersion,
+      `easytier-core --port-forward tcp://127.0.0.1:${gatewayPort}/10.144.144.1:39283`,
+      'private-p2p',
+      `已检测到 EasyTier 客户端，尚未检测到运行中的守护进程（适合纯 IPv4 副机 P2P 加密端口转发至 127.0.0.1:${gatewayPort}）`
+    )
+    if (!info.available || cliVersion === null) return info
+
+    const peerRaw =
+      (await this.output('easytier-cli', ['-o', 'json', 'peer'])) ??
+      (await this.output('easytier-cli', ['peer']))
+    if (!peerRaw) return info
+
+    const summary = this.parseEasyTierPeers(peerRaw)
+    if (!summary.running) return info
+
+    const parts: string[] = []
+    if (summary.localIpv4) {
+      parts.push(`虚拟 IP ${summary.localIpv4}`)
+    } else {
+      parts.push('no_tun 模式')
+    }
+    if (summary.p2pCount > 0) parts.push(`P2P 直连 ${summary.p2pCount} 个对端`)
+    if (summary.relayCount > 0) parts.push(`中继 ${summary.relayCount} 个对端`)
+    if (summary.otherPeerCount > 0) parts.push(`其他连接 ${summary.otherPeerCount} 个对端`)
+    if (summary.p2pCount === 0 && summary.relayCount === 0 && summary.otherPeerCount === 0) {
+      parts.push('暂未检测到远端对端')
+    }
+
+    return {
+      ...info,
+      status: 'connected',
+      stage: 'forwarding',
+      running: true,
+      verified: false,
+      publicUrl: null,
+      message: `EasyTier 运行中（${parts.join(' · ')}）；远端可通过本地端口转发或网关桥接访问`
+    }
+  }
+
   async probeCloudflared(gatewayPort: number): Promise<TunnelProviderInfo> {
     return this.provider(
       'cloudflared',
@@ -266,6 +417,8 @@ export class TunnelProbeService {
   ): Promise<TunnelProbeResult> {
     const providers = await Promise.all([
       this.probeTailscale(gatewayPort, options),
+      this.probeCaddy(gatewayPort),
+      this.probeEasyTier(gatewayPort),
       this.probeCloudflared(gatewayPort),
       this.probeFrp(gatewayPort)
     ])

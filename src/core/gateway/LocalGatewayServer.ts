@@ -11,6 +11,7 @@ import type {
   RemoteAuditEntry, RemoteDeviceSecurityEvent, RemoteGatewayStatus
 } from '@shared/gateway'
 import type { FileTransferTicketRequest, FileTransferTicketResult, SwitchSessionEngineInput } from '@shared/types'
+import { validateGatewayPublicBaseUrl } from '@shared/gatewayUrl'
 import { DEFAULT_REMOTE_GATEWAY, type SettingsStore } from '../config/SettingsStore'
 import { resolveProjectFile, resolveSafeProjectPath } from '../files/FileTreeService'
 import { isSafeInlineStreamMimeType } from '../files/RichFilePreviewService'
@@ -634,18 +635,25 @@ export class LocalGatewayServer {
     if (origin !== undefined) {
       // LAN TLS does not serve a browser PWA; reject all browser Origin headers outright.
       if (isLanTls) return 403
-      const { publicBaseUrl } = this.config
-      let allowedOrigin: string | null = null
+      const { publicBaseUrl, extraAllowedOrigins } = this.config
+      const allowedOrigins = new Set<string>(['http://127.0.0.1:' + this.port])
       if (publicBaseUrl) {
         try {
-          allowedOrigin = new URL(publicBaseUrl).origin
+          allowedOrigins.add(new URL(publicBaseUrl).origin)
         } catch {
-          allowedOrigin = null
+          // Ignore malformed persisted publicBaseUrl
         }
       }
-      const isAllowedLoopback = origin === 'http://127.0.0.1:' + this.port
-      const isAllowedPublic = Boolean(allowedOrigin && origin === allowedOrigin)
-      if (!isAllowedLoopback && !isAllowedPublic) return 403
+      if (Array.isArray(extraAllowedOrigins)) {
+        for (const rawEntry of extraAllowedOrigins) {
+          if (typeof rawEntry !== 'string' || !rawEntry.trim()) continue
+          const check = validateGatewayPublicBaseUrl(rawEntry)
+          if (check.valid && check.normalized) {
+            allowedOrigins.add(check.normalized)
+          }
+        }
+      }
+      if (!allowedOrigins.has(origin)) return 403
     }
     const separator = raw.indexOf('?')
     if (separator === -1) return 0

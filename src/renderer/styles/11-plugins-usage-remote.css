@@ -1831,6 +1831,33 @@
   height: 32px;
 }
 
+.gateway-field-span-all {
+  grid-column: 1 / -1;
+}
+
+.gateway-origins-textarea {
+  width: 100%;
+  min-height: 54px;
+  padding: 7px 10px;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-0);
+  background: var(--bg-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.gateway-origins-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.gateway-origins-textarea.input-invalid {
+  border-color: var(--red);
+}
+
 .gateway-url-input-row {
   display: flex;
   align-items: center;

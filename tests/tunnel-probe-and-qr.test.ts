@@ -28,6 +28,12 @@ describe('TunnelProbeService', () => {
         'host.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3000' } } },
         'host.ts.net:8443': { Handlers: { '/': { Proxy: `http://127.0.0.1:${port}` } } }
       } }),
+      'caddy version': 'v2.10.0 h1:abc123',
+      'easytier-cli --version': 'easytier-cli 2.2.4-abc123',
+      'easytier-cli -o json peer': JSON.stringify([
+        { ipv4: '10.144.144.1/24', hostname: 'home-pc', cost: 'Local' },
+        { ipv4: '10.144.144.2/24', hostname: 'company-pc', cost: 'p2p', tunnel_proto: 'udp' }
+      ]),
       'cloudflared --version': 'cloudflared version 2026.4.1 (built 2026-04-01)',
       'frpc --version': '0.61.2'
     })
@@ -40,6 +46,12 @@ describe('TunnelProbeService', () => {
         { id: 'tailscale', recommended: true, status: 'connected', stage: 'verified', exposure: 'private-tailnet',
           verified: true, available: true, running: true,
           publicUrl: 'https://host.ts.net:8443', version: '1.78.3', suggestedCommand: `tailscale serve --bg http://127.0.0.1:${port}` },
+        { id: 'caddy', status: 'installed', stage: 'installed', exposure: 'self-hosted-https',
+          verified: false, available: true, running: false,
+          publicUrl: null, version: '2.10.0', suggestedCommand: `caddy reverse-proxy --from https://<你的域名>:28443 --to http://127.0.0.1:${port}` },
+        { id: 'easytier', status: 'connected', stage: 'forwarding', exposure: 'private-p2p',
+          verified: false, available: true, running: true,
+          publicUrl: null, version: '2.2.4-abc123', suggestedCommand: `easytier-core --port-forward tcp://127.0.0.1:${port}/10.144.144.1:39283` },
         { id: 'cloudflared', status: 'installed', stage: 'installed', exposure: 'temporary-public',
           verified: false, available: true, running: false,
           publicUrl: null, version: '2026.4.1', suggestedCommand: `cloudflared tunnel --url http://127.0.0.1:${port}` },
@@ -48,7 +60,50 @@ describe('TunnelProbeService', () => {
           version: '0.61.2', suggestedCommand: `frpc http --local-ip 127.0.0.1 --local-port ${port}` }
       ]
     })
+    expect(result.providers[2]?.message).toContain('10.144.144.1/24')
+    expect(result.providers[2]?.message).toContain('P2P 直连 1 个对端')
     expect(runner.mock.calls.filter(([name]) => name === 'frpc').map(([, args]) => args)).toEqual([['-v'], ['--version']])
+  })
+
+  it('probes EasyTier table fallback and falls back to easytier-core when cli is absent', async () => {
+    const tableOutput = [
+      '┌─────────────────┬────────────┬───────┬────────┐',
+      '│ ipv4            │ hostname   │ cost  │ tunnel │',
+      '├─────────────────┼────────────┼───────┼────────┤',
+      '│ 10.144.144.1/24 │ home-pc    │ Local │        │',
+      '│ 10.144.144.2/24 │ company-pc │ p2p   │ udp    │',
+      '│ 10.144.144.3/24 │ laptop     │ relay │ tcp    │',
+      '└─────────────────┴────────────┴───────┴────────┘'
+    ].join('\n')
+    const tableProbe = new TunnelProbeService(commands({
+      'easytier-cli --version': 'easytier-cli 2.2.4',
+      'easytier-cli peer': tableOutput
+    }))
+    const tableResult = await tableProbe.probeEasyTier(port)
+    expect(tableResult).toMatchObject({
+      id: 'easytier',
+      status: 'connected',
+      stage: 'forwarding',
+      running: true,
+      publicUrl: null,
+      version: '2.2.4'
+    })
+    expect(tableResult.message).toContain('10.144.144.1/24')
+    expect(tableResult.message).toContain('P2P 直连 1 个对端')
+    expect(tableResult.message).toContain('中继 1 个对端')
+
+    const coreOnlyProbe = new TunnelProbeService(commands({
+      'easytier-core --version': 'easytier-core 2.2.4'
+    }))
+    await expect(coreOnlyProbe.probeEasyTier(port)).resolves.toMatchObject({
+      id: 'easytier',
+      status: 'installed',
+      stage: 'installed',
+      running: false,
+      available: true,
+      executablePath: 'easytier-core',
+      version: '2.2.4'
+    })
   })
 
   it('does not treat subpath-only Serve mounts as valid root publicUrl', async () => {
@@ -97,7 +152,7 @@ describe('TunnelProbeService', () => {
     runner.mockResolvedValueOnce({ stdout: '', stderr: 'not found', exitCode: 1 })
     const result = await new TunnelProbeService(runner).probeAll(port)
     expect(result.suggestedPublicUrl).toBeNull()
-    expect(result.providers.map(p => p.id)).toEqual(['tailscale', 'cloudflared', 'frp'])
+    expect(result.providers.map(p => p.id)).toEqual(['tailscale', 'caddy', 'easytier', 'cloudflared', 'frp'])
     for (const p of result.providers) expect(p).toMatchObject({
       status: 'not-installed', available: false, running: false, version: null, executablePath: null, publicUrl: null
     })

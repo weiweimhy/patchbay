@@ -40,6 +40,8 @@ export interface RemoteGatewayConfig {
   host: '127.0.0.1'
   port: number
   publicBaseUrl: string | null
+  /** Optional extra browser Origins allowed alongside `publicBaseUrl` and the active loopback port (e.g. forwarded loopback ports or secondary HTTPS entrypoints). */
+  extraAllowedOrigins?: string[]
   allowRemoteDiscard: boolean
   forceApprovalForRemote: boolean
   /** Allow remote clients to run Agent turns in full-access `turbo` mode (requires `forceApprovalForRemote === false`). */
@@ -232,7 +234,7 @@ export type GatewayServerFrame =
   | { type: 'policy.updated'; policy: RemoteEffectivePolicy }
   | { type: 'session.revoked'; reason: string }
 
-export type TunnelProviderId = 'tailscale' | 'cloudflared' | 'frp'
+export type TunnelProviderId = 'tailscale' | 'caddy' | 'easytier' | 'cloudflared' | 'frp'
 
 export type TunnelProviderStatus = 'connected' | 'installed' | 'not-installed' | 'error'
 
@@ -243,7 +245,13 @@ export type TunnelProviderStage =
   | 'forwarding'
   | 'verified'
 
-export type TunnelExposureKind = 'private-tailnet' | 'public-funnel' | 'temporary-public' | 'custom'
+export type TunnelExposureKind =
+  | 'private-tailnet'
+  | 'private-p2p'
+  | 'self-hosted-https'
+  | 'public-funnel'
+  | 'temporary-public'
+  | 'custom'
 
 export interface TunnelProviderInfo {
   id: TunnelProviderId

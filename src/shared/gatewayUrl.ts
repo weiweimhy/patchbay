@@ -105,6 +105,81 @@ export function validateGatewayPublicBaseUrl(raw: string): GatewayPublicUrlValid
   }
 }
 
+export const MAX_GATEWAY_EXTRA_ALLOWED_ORIGINS = 8
+
+export interface GatewayExtraAllowedOriginsValidationResult {
+  valid: boolean
+  normalized: string[]
+  error: string | null
+}
+
+/**
+ * Parses and validates optional extra allowed browser Origins for `LocalGatewayServer`.
+ * Accepts either a newline/comma/semicolon-separated string or a string array.
+ * Every entry must satisfy the same root-path HTTPS / loopback-HTTP constraints as `publicBaseUrl`
+ * (no wildcard `*`, no paths/query/hash, no embedded credentials).
+ */
+export function validateGatewayExtraAllowedOrigins(
+  raw: string | readonly string[] | null | undefined
+): GatewayExtraAllowedOriginsValidationResult {
+  const tokens: string[] = []
+  if (typeof raw === 'string') {
+    for (const part of raw.split(/[\r\n,;]+/)) {
+      const trimmed = part.trim()
+      if (trimmed) tokens.push(trimmed)
+    }
+  } else if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item !== 'string') {
+        return {
+          valid: false,
+          normalized: [],
+          error: '额外允许来源条目必须为字符串 URL。'
+        }
+      }
+      const trimmed = item.trim()
+      if (trimmed) tokens.push(trimmed)
+    }
+  }
+
+  const normalized: string[] = []
+  const seen = new Set<string>()
+  for (const token of tokens) {
+    if (token === '*' || token.includes('*')) {
+      return {
+        valid: false,
+        normalized: [],
+        error: `不允许通配符来源（${token}），请填写精确的根路径 Origin。`
+      }
+    }
+    const check = validateGatewayPublicBaseUrl(token)
+    if (!check.valid || !check.normalized) {
+      return {
+        valid: false,
+        normalized: [],
+        error: `来源「${token}」无效：${check.error ?? '仅支持 https:// 或回环 http:// 根路径 Origin。'}`
+      }
+    }
+    if (!seen.has(check.normalized)) {
+      seen.add(check.normalized)
+      normalized.push(check.normalized)
+    }
+    if (normalized.length > MAX_GATEWAY_EXTRA_ALLOWED_ORIGINS) {
+      return {
+        valid: false,
+        normalized: [],
+        error: `最多允许配置 ${MAX_GATEWAY_EXTRA_ALLOWED_ORIGINS} 个额外浏览器来源。`
+      }
+    }
+  }
+
+  return {
+    valid: true,
+    normalized,
+    error: null
+  }
+}
+
 export function normalizeGatewayBaseUrl(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) {

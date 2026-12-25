@@ -28,7 +28,11 @@ import type {
 } from '@shared/types'
 import type { PatchbayPaths } from '../paths'
 import type { LanTlsConfig, RemoteGatewayConfig } from '@shared/gateway'
-import { isPrivateIpv4, validateGatewayPublicBaseUrl } from '@shared/gatewayUrl'
+import {
+  isPrivateIpv4,
+  MAX_GATEWAY_EXTRA_ALLOWED_ORIGINS,
+  validateGatewayPublicBaseUrl
+} from '@shared/gatewayUrl'
 import { DEFAULT_SHORTCUT_SETTINGS, sanitizeShortcutSettings } from '@shared/shortcuts'
 import { sanitizePromptTemplates } from '@shared/promptTemplates'
 
@@ -45,6 +49,7 @@ export const DEFAULT_REMOTE_GATEWAY: RemoteGatewayConfig = {
   host: '127.0.0.1',
   port: 39281,
   publicBaseUrl: null,
+  extraAllowedOrigins: [],
   allowRemoteDiscard: false,
   forceApprovalForRemote: true,
   allowRemoteTurbo: false,
@@ -68,6 +73,35 @@ function gatewayConfig(raw: Partial<RemoteGatewayConfig> = {}): RemoteGatewayCon
     } else {
       // Never log raw.publicBaseUrl verbatim in case it contained embedded credentials.
       console.warn(`[Patchbay] Dropped invalid remoteGateway.publicBaseUrl: ${validated.error ?? 'validation failed'}`)
+    }
+  }
+  const extraAllowedOrigins: string[] = []
+  if (Array.isArray(raw.extraAllowedOrigins)) {
+    const seen = new Set<string>()
+    let droppedCount = 0
+    for (const item of raw.extraAllowedOrigins) {
+      if (typeof item !== 'string' || !item.trim()) {
+        droppedCount += 1
+        continue
+      }
+      const validated = validateGatewayPublicBaseUrl(item)
+      if (!validated.valid || !validated.normalized) {
+        droppedCount += 1
+        continue
+      }
+      if (!seen.has(validated.normalized)) {
+        if (extraAllowedOrigins.length >= MAX_GATEWAY_EXTRA_ALLOWED_ORIGINS) {
+          droppedCount += 1
+          continue
+        }
+        seen.add(validated.normalized)
+        extraAllowedOrigins.push(validated.normalized)
+      }
+    }
+    if (droppedCount > 0) {
+      console.warn(
+        `[Patchbay] Dropped ${droppedCount} invalid or excess remoteGateway.extraAllowedOrigins entry(ies).`
+      )
     }
   }
   const { port, maxActiveConnections } = raw
@@ -99,7 +133,7 @@ function gatewayConfig(raw: Partial<RemoteGatewayConfig> = {}): RemoteGatewayCon
   }
   const forceApprovalForRemote = raw.forceApprovalForRemote !== false
   return {
-    host: '127.0.0.1', publicBaseUrl,
+    host: '127.0.0.1', publicBaseUrl, extraAllowedOrigins,
     enabled: raw.enabled === true,
     allowRemoteDiscard: raw.allowRemoteDiscard === true,
     forceApprovalForRemote,

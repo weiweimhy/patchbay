@@ -104,6 +104,7 @@ export function sanitizeSettingsForBackupArchive(settings: PatchbaySettings): Pa
       enabled: false,
       host: '127.0.0.1',
       publicBaseUrl: null,
+      extraAllowedOrigins: [],
       allowRemoteDiscard: gw.allowRemoteDiscard === true,
       forceApprovalForRemote: gw.forceApprovalForRemote !== false,
       allowRemoteTurbo:
