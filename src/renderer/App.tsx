@@ -4,6 +4,10 @@ import { AlertTriangle, Loader2, RotateCcw, X } from 'lucide-react'
 import type { WsConnectionState } from '@shared/gateway'
 import { DEFAULT_SHORTCUT_SETTINGS } from '@shared/shortcuts'
 import { resolveEffectiveColorMode } from './utils/settingsHelpers'
+import {
+  APP_UPDATE_STARTUP_DELAY_MS,
+  startAppUpdateAutoCheckScheduler
+} from './utils/appUpdateUiHelpers'
 import { isSecondaryWindowParams, parseWindowLaunchParams } from '@shared/windowParams'
 import { ConfirmDialogHost } from './components/ConfirmDialogHost'
 import { ContextMenuHost } from './components/ContextMenuHost'
@@ -304,27 +308,64 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
 
   const hasAppSettings = Boolean(appSettings)
   const autoCheckUpdatesEnabled = appSettings?.updates?.autoCheckEnabled !== false
+  const includePrereleaseUpdates = appSettings?.updates?.includePrerelease === true
+  const hasScheduledInitialUpdateCheckRef = useRef(false)
 
-  // Delayed silent GitHub Releases update check on desktop local host (24h core cooldown; silent on failure).
-  // Remote clients only pull the host's cached status read-only.
+  // Delayed + periodic + focus/online silent GitHub Releases update check on desktop local host
+  // (2h core cooldown + 10m error backoff; silent on failure).
+  // Remote clients and disabled auto-check windows only pull the host's cached status read-only.
   useEffect(() => {
     if (!hasAppSettings) return
     const ws = useWorkspaceStore.getState()
     if (caps.isRemote || !isLocalElectron) {
       void ws.refreshAppUpdateStatus()
-      return undefined
+      return startAppUpdateAutoCheckScheduler({
+        mode: 'refresh-only',
+        onAutoCheck: () => undefined,
+        onRefreshStatus: () => {
+          void useWorkspaceStore.getState().refreshAppUpdateStatus().catch(() => undefined)
+        }
+      })
     }
     void ws.refreshAppUpdateStatus()
     void ws.refreshAppUpdateDownloadState()
-    if (!autoCheckUpdatesEnabled) return undefined
-    const timer = window.setTimeout(() => {
-      void useWorkspaceStore
-        .getState()
-        .checkAppUpdates({ force: false })
-        .catch(() => undefined)
-    }, 15_000)
-    return () => window.clearTimeout(timer)
-  }, [autoCheckUpdatesEnabled, hasAppSettings, caps.isRemote, isLocalElectron])
+    if (!autoCheckUpdatesEnabled) {
+      return startAppUpdateAutoCheckScheduler({
+        mode: 'refresh-only',
+        onAutoCheck: () => undefined,
+        onRefreshStatus: () => {
+          void useWorkspaceStore.getState().refreshAppUpdateStatus().catch(() => undefined)
+        }
+      })
+    }
+    const initialDelayMs = hasScheduledInitialUpdateCheckRef.current
+      ? 0
+      : APP_UPDATE_STARTUP_DELAY_MS
+    hasScheduledInitialUpdateCheckRef.current = true
+    return startAppUpdateAutoCheckScheduler({
+      mode: 'auto',
+      initialDelayMs,
+      onAutoCheck: ({ force }) => {
+        void useWorkspaceStore
+          .getState()
+          .checkAppUpdates({ force })
+          .catch(() => undefined)
+      },
+      onRefreshStatus: () => {
+        void useWorkspaceStore.getState().refreshAppUpdateStatus().catch(() => undefined)
+      },
+      shouldForceOnOnline: () => {
+        const status = useWorkspaceStore.getState().appUpdate?.status
+        return !status || status === 'error'
+      }
+    })
+  }, [
+    autoCheckUpdatesEnabled,
+    includePrereleaseUpdates,
+    hasAppSettings,
+    caps.isRemote,
+    isLocalElectron
+  ])
 
   // Plugins are embedded inside RightWorkbench (Plugins view), so no standalone 4th rail occupies app-shell width
   const pluginDockWidth = 0

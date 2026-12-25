@@ -720,7 +720,7 @@ export interface WorkbenchPreferencesSettings {
 }
 
 export interface UpdateCheckSettings {
-  /** Automatically check GitHub Releases shortly after desktop startup (24h cooldown). */
+  /** Automatically check GitHub Releases shortly after desktop startup and periodically while running (2h cooldown). */
   autoCheckEnabled: boolean
   /** Include GitHub pre-release versions when checking for Patchbay updates. */
   includePrerelease: boolean

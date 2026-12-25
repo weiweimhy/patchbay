@@ -51,13 +51,25 @@ export const AppUpdateSettingsSection: React.FC = () => {
   const [updatingSkip, setUpdatingSkip] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
 
+  const autoCheckUpdatesEnabled = settings?.updates?.autoCheckEnabled !== false
+
   useEffect(() => {
     if (!settingsOpen) return
     void refreshAppUpdateStatus()
     if (!isReadOnlyRemote) {
       void refreshAppUpdateDownloadState()
+      if (autoCheckUpdatesEnabled) {
+        void checkAppUpdates({ force: false }).catch(() => undefined)
+      }
     }
-  }, [settingsOpen, isReadOnlyRemote, refreshAppUpdateStatus, refreshAppUpdateDownloadState])
+  }, [
+    settingsOpen,
+    isReadOnlyRemote,
+    autoCheckUpdatesEnabled,
+    refreshAppUpdateStatus,
+    refreshAppUpdateDownloadState,
+    checkAppUpdates
+  ])
 
   const handleCheckNow = useCallback(async () => {
     if (isReadOnlyRemote || checkingAppUpdate) return
@@ -296,7 +308,7 @@ export const AppUpdateSettingsSection: React.FC = () => {
           <label className="settings-row settings-row--toggle">
             <div className="settings-row-info">
               <span className="settings-row-label">启动后自动静默检查更新</span>
-              <span className="settings-row-hint">每 24 小时检查一次，不会弹窗打断工作</span>
+              <span className="settings-row-hint">启动后及运行期间每 2 小时静默检查一次，不会弹窗打断工作</span>
             </div>
             <input
               type="checkbox"

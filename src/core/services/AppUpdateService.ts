@@ -17,7 +17,8 @@ import { compareSemver, isVersionNewer, normalizeSemverString, parseSemver } fro
 
 export const DEFAULT_GITHUB_REPO_OWNER = 'weiweimhy'
 export const DEFAULT_GITHUB_REPO_NAME = 'patchbay'
-export const DEFAULT_AUTO_CHECK_COOLDOWN_MS = 24 * 60 * 60 * 1000 // 24 hours
+export const DEFAULT_AUTO_CHECK_COOLDOWN_MS = 2 * 60 * 60 * 1000 // 2 hours
+export const DEFAULT_ERROR_RETRY_COOLDOWN_MS = 10 * 60 * 1000 // 10 minutes
 export const DEFAULT_UPDATE_TIMEOUT_MS = 8_000
 const MAX_RESPONSE_BYTES = 512 * 1024
 const MAX_RELEASE_NOTES_CHARS = 8_000
@@ -29,9 +30,21 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'release-assets.githubusercontent.com'
 ])
 
+export type UpdateFetchCacheMode =
+  | 'default'
+  | 'no-store'
+  | 'reload'
+  | 'no-cache'
+  | 'force-cache'
+  | 'only-if-cached'
+
+export type UpdateFetchRequestInit = RequestInit & {
+  cache?: UpdateFetchCacheMode
+}
+
 export type UpdateFetchFn = (
   input: string,
-  init?: RequestInit
+  init?: UpdateFetchRequestInit
 ) => Promise<{
   ok: boolean
   status: number
@@ -44,6 +57,7 @@ export interface AppUpdateServiceOptions {
   repoOwner?: string
   repoName?: string
   cooldownMs?: number
+  errorRetryCooldownMs?: number
   timeoutMs?: number
   fetchFn?: UpdateFetchFn
   downloadFetchFn?: UpdateDownloadFetchFn
@@ -83,6 +97,11 @@ interface CachedReleaseSnapshot {
   releaseNotes: string | null
   assets: AppUpdateAssetSummary[]
   checkedAt: number
+}
+
+interface PerformCheckOutcome {
+  result: AppUpdateCheckResult
+  preservedSnapshot: AppUpdateCheckResult | null
 }
 
 function classifyAssetKind(name: string): AppUpdateAssetKind {
@@ -234,6 +253,7 @@ export class AppUpdateService {
   private readonly repoOwner: string
   private readonly repoName: string
   private readonly cooldownMs: number
+  private readonly errorRetryCooldownMs: number
   private readonly timeoutMs: number
   private readonly fetchFn: UpdateFetchFn
   private readonly nowFn: () => number
@@ -243,7 +263,8 @@ export class AppUpdateService {
 
   private cachedSnapshot: CachedReleaseSnapshot | null = null
   private lastResult: AppUpdateCheckResult | null = null
-  private inFlight: { includePrerelease: boolean; promise: Promise<AppUpdateCheckResult> } | null =
+  private lastErrorAttempt: { includePrerelease: boolean; at: number } | null = null
+  private inFlight: { includePrerelease: boolean; promise: Promise<PerformCheckOutcome> } | null =
     null
   private readonly activeControllers = new Set<AbortController>()
   private disposed = false
@@ -253,6 +274,7 @@ export class AppUpdateService {
     this.repoOwner = options.repoOwner ?? DEFAULT_GITHUB_REPO_OWNER
     this.repoName = options.repoName ?? DEFAULT_GITHUB_REPO_NAME
     this.cooldownMs = options.cooldownMs ?? DEFAULT_AUTO_CHECK_COOLDOWN_MS
+    this.errorRetryCooldownMs = options.errorRetryCooldownMs ?? DEFAULT_ERROR_RETRY_COOLDOWN_MS
     this.timeoutMs = options.timeoutMs ?? DEFAULT_UPDATE_TIMEOUT_MS
     this.fetchFn = options.fetchFn ?? ((url, init) => globalThis.fetch(url, init))
     this.nowFn = options.now ?? (() => Date.now())
@@ -401,21 +423,61 @@ export class AppUpdateService {
       return result
     }
 
-    if (this.inFlight && this.inFlight.includePrerelease === includePrerelease) {
-      return this.inFlight.promise
+    if (
+      !force &&
+      this.lastErrorAttempt &&
+      this.lastErrorAttempt.includePrerelease === includePrerelease &&
+      now - this.lastErrorAttempt.at < this.errorRetryCooldownMs
+    ) {
+      if (
+        this.cachedSnapshot &&
+        this.cachedSnapshot.includePrerelease === includePrerelease
+      ) {
+        const result = this.materializeSnapshot(this.cachedSnapshot, true)
+        this.lastResult = result
+        return result
+      }
+      if (this.lastResult && this.lastResult.status === 'error') {
+        return {
+          ...this.lastResult,
+          fromCache: true,
+          skippedVersion: normalizeSemverString(this.getSkippedVersion())
+        }
+      }
     }
 
-    const promise = this.performCheck(includePrerelease).finally(() => {
-      if (this.inFlight?.promise === promise) {
-        this.inFlight = null
-      }
-    })
-    this.inFlight = { includePrerelease, promise }
-    return promise
+    let promise: Promise<PerformCheckOutcome>
+    if (this.inFlight && this.inFlight.includePrerelease === includePrerelease) {
+      promise = this.inFlight.promise
+    } else {
+      promise = this.performCheck(includePrerelease).finally(() => {
+        if (this.inFlight?.promise === promise) {
+          this.inFlight = null
+        }
+      })
+      this.inFlight = { includePrerelease, promise }
+    }
+
+    const outcome = await promise
+    if (!force && outcome.preservedSnapshot) {
+      this.lastResult = outcome.preservedSnapshot
+      return outcome.preservedSnapshot
+    }
+    this.lastResult = outcome.result
+    return outcome.result
   }
 
-  private async performCheck(includePrerelease: boolean): Promise<AppUpdateCheckResult> {
+  private async performCheck(includePrerelease: boolean): Promise<PerformCheckOutcome> {
     const checkedAt = this.nowFn()
+    const fail = (message: string): PerformCheckOutcome => {
+      this.lastErrorAttempt = { includePrerelease, at: checkedAt }
+      const result = this.buildErrorResult(message, checkedAt)
+      const preservedSnapshot =
+        this.cachedSnapshot && this.cachedSnapshot.includePrerelease === includePrerelease
+          ? this.materializeSnapshot(this.cachedSnapshot, true)
+          : null
+      return { result, preservedSnapshot }
+    }
     const endpoint = includePrerelease
       ? `https://api.github.com/repos/${this.repoOwner}/${this.repoName}/releases?per_page=10`
       : `https://api.github.com/repos/${this.repoOwner}/${this.repoName}/releases/latest`
@@ -440,6 +502,7 @@ export class AppUpdateService {
       const response = await this.fetchFn(endpoint, {
         method: 'GET',
         headers,
+        cache: 'no-store',
         signal: ac.signal
       })
 
@@ -448,53 +511,39 @@ export class AppUpdateService {
         this.cachedSnapshot &&
         this.cachedSnapshot.includePrerelease === includePrerelease
       ) {
+        this.lastErrorAttempt = null
         this.cachedSnapshot = {
           ...this.cachedSnapshot,
           checkedAt
         }
-        const res = this.materializeSnapshot(this.cachedSnapshot, true)
-        this.lastResult = res
-        return res
+        return {
+          result: this.materializeSnapshot(this.cachedSnapshot, true),
+          preservedSnapshot: null
+        }
       }
 
       if (response.status === 404) {
-        const res = this.buildErrorResult('GitHub 仓库尚未发布正式 Release 版本', checkedAt)
-        this.lastResult = res
-        return res
+        return fail('GitHub 仓库尚未发布正式 Release 版本')
       }
 
       if (response.status === 403 || response.status === 429) {
-        const res = this.buildErrorResult(
-          'GitHub API 触发匿名访问频率限制，请稍后重试检查更新',
-          checkedAt
-        )
-        this.lastResult = res
-        return res
+        return fail('GitHub API 触发匿名访问频率限制，请稍后重试检查更新')
       }
 
       if (!response.ok) {
-        const res = this.buildErrorResult(
-          `GitHub Releases 查询失败（HTTP ${response.status}）`,
-          checkedAt
-        )
-        this.lastResult = res
-        return res
+        return fail(`GitHub Releases 查询失败（HTTP ${response.status}）`)
       }
 
       const rawText = await response.text()
       if (Buffer.byteLength(rawText, 'utf8') > MAX_RESPONSE_BYTES) {
-        const res = this.buildErrorResult('GitHub Releases 响应体积异常，已安全拦截', checkedAt)
-        this.lastResult = res
-        return res
+        return fail('GitHub Releases 响应体积异常，已安全拦截')
       }
 
       let parsed: unknown
       try {
         parsed = JSON.parse(rawText)
       } catch {
-        const res = this.buildErrorResult('GitHub Releases 响应 JSON 无法解析', checkedAt)
-        this.lastResult = res
-        return res
+        return fail('GitHub Releases 响应 JSON 无法解析')
       }
 
       const etag = response.headers?.get('etag')?.trim() || null
@@ -519,23 +568,21 @@ export class AppUpdateService {
           : null
 
       if (!snapshot) {
-        const res = this.buildErrorResult('未找到可解析版本号的 GitHub Release', checkedAt)
-        this.lastResult = res
-        return res
+        return fail('未找到可解析版本号的 GitHub Release')
       }
 
+      this.lastErrorAttempt = null
       this.cachedSnapshot = snapshot
-      const result = this.materializeSnapshot(snapshot, false)
-      this.lastResult = result
-      return result
+      return {
+        result: this.materializeSnapshot(snapshot, false),
+        preservedSnapshot: null
+      }
     } catch (err) {
       const msg =
         err instanceof Error && err.name === 'AbortError'
           ? '检查更新超时（请检查网络连接或代理设置）'
           : `检查更新网络异常：${err instanceof Error ? err.message : String(err)}`
-      const res = this.buildErrorResult(msg, checkedAt)
-      this.lastResult = res
-      return res
+      return fail(msg)
     } finally {
       clearTimeout(timer)
       this.activeControllers.delete(ac)

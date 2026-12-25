@@ -7,6 +7,8 @@ import { RemotePolicyGuard } from '@core/gateway/RemotePolicyGuard'
 import { createPatchbayPaths } from '@core/paths'
 import {
   AppUpdateService,
+  DEFAULT_AUTO_CHECK_COOLDOWN_MS,
+  DEFAULT_ERROR_RETRY_COOLDOWN_MS,
   sanitizeGitHubReleaseUrl,
   type UpdateFetchFn
 } from '@core/services/AppUpdateService'
@@ -26,6 +28,10 @@ import {
   resetSettingsDraftTabToDefaults,
   searchSettingsCatalog
 } from '../src/renderer/utils/settingsHelpers'
+import {
+  startAppUpdateAutoCheckScheduler,
+  type AppUpdateSchedulerEventSource
+} from '../src/renderer/utils/appUpdateUiHelpers'
 
 const tempDirs: string[] = []
 
@@ -90,14 +96,14 @@ describe('P13 VersionUtils & SemVer compatibility baseline', () => {
 })
 
 describe('P13 AppUpdateService (GitHub Releases read-only check)', () => {
-  it('detects a newer release, enforces URL allowlist, and respects ETag/304 & 24h cooldown', async () => {
+  it('detects a newer release, enforces URL allowlist, and respects ETag/304 & 2h cooldown', async () => {
     let nowMs = 1_700_000_000_000
     let skippedVersion: string | null = null
-    const fetchCalls: Array<{ url: string; headers?: Record<string, string> }> = []
+    const fetchCalls: Array<{ url: string; headers?: Record<string, string>; cache?: string }> = []
 
     const fetchFn: UpdateFetchFn = async (url, init) => {
       const headers = (init?.headers ?? {}) as Record<string, string>
-      fetchCalls.push({ url, headers })
+      fetchCalls.push({ url, headers, cache: init?.cache })
       if (headers['If-None-Match'] === '"etag-v020"') {
         return makeMockResponse(304, '')
       }
@@ -156,7 +162,8 @@ describe('P13 AppUpdateService (GitHub Releases read-only check)', () => {
     expect(first.assets.some((a) => a.name === 'evil.exe')).toBe(false)
     expect(fetchCalls).toHaveLength(1)
 
-    // Within 24h cooldown with force=false: serves cache without hitting network
+    // Within 2h cooldown with force=false: serves cache without hitting network
+    expect(fetchCalls[0]?.cache).toBe('no-store')
     nowMs += 60_000
     const cached = await svc.checkForUpdates({ force: false })
     expect(cached.fromCache).toBe(true)
@@ -271,6 +278,263 @@ describe('P13 AppUpdateService (GitHub Releases read-only check)', () => {
     expect(calls).toBe(1)
     expect(a.status).toBe('up-to-date')
     expect(b.status).toBe('up-to-date')
+  })
+
+  it('re-checks after cooldown elapses, detects newly published release, and preserves snapshot on transient silent failure', async () => {
+    let nowMs = 1_700_000_000_000
+    let phase: 'v022' | 'v025' | 'offline' = 'v022'
+    let calls = 0
+
+    const svc = new AppUpdateService({
+      appVersion: '0.2.2',
+      now: () => nowMs,
+      fetchFn: async (_url, init) => {
+        calls += 1
+        expect(init?.cache).toBe('no-store')
+        if (phase === 'offline') {
+          throw new Error('network unreachable')
+        }
+        if (phase === 'v022') {
+          return makeMockResponse(
+            200,
+            {
+              tag_name: 'v0.2.2',
+              name: 'Patchbay v0.2.2',
+              html_url: 'https://github.com/weiweimhy/patchbay/releases/tag/v0.2.2'
+            },
+            { etag: '"etag-v022"' }
+          )
+        }
+        return makeMockResponse(
+          200,
+          {
+            tag_name: 'v0.2.5',
+            name: 'Patchbay v0.2.5',
+            html_url: 'https://github.com/weiweimhy/patchbay/releases/tag/v0.2.5'
+          },
+          { etag: '"etag-v025"' }
+        )
+      }
+    })
+
+    const initial = await svc.checkForUpdates({ force: false })
+    expect(initial.status).toBe('up-to-date')
+    expect(initial.latestVersion).toBe('0.2.2')
+    expect(calls).toBe(1)
+
+    // New release published on GitHub; after 2h cooldown elapses, silent check discovers v0.2.5
+    phase = 'v025'
+    nowMs += DEFAULT_AUTO_CHECK_COOLDOWN_MS + 1_000
+    const discovered = await svc.checkForUpdates({ force: false })
+    expect(calls).toBe(2)
+    expect(discovered.status).toBe('update-available')
+    expect(discovered.latestVersion).toBe('0.2.5')
+    expect(discovered.fromCache).toBe(false)
+
+    // Later silent check fails offline after cooldown: keeps update-available badge intact and backs off
+    phase = 'offline'
+    nowMs += DEFAULT_AUTO_CHECK_COOLDOWN_MS + 1_000
+    const silentFail = await svc.checkForUpdates({ force: false })
+    expect(calls).toBe(3)
+    expect(silentFail.status).toBe('update-available')
+    expect(silentFail.latestVersion).toBe('0.2.5')
+    expect(silentFail.fromCache).toBe(true)
+
+    // Repeated silent checks inside error retry cooldown do not hammer network
+    nowMs += 60_000
+    const throttled = await svc.checkForUpdates({ force: false })
+    expect(calls).toBe(3)
+    expect(throttled.status).toBe('update-available')
+
+    // Explicit manual check bypasses error backoff and surfaces error message
+    const manualFail = await svc.checkForUpdates({ force: true })
+    expect(calls).toBe(4)
+    expect(manualFail.status).toBe('error')
+    expect(manualFail.errorMessage).toContain('network unreachable')
+
+    // After error retry cooldown elapses and network recovers, silent check retries automatically
+    phase = 'v025'
+    nowMs += DEFAULT_ERROR_RETRY_COOLDOWN_MS + 1_000
+    const recovered = await svc.checkForUpdates({ force: false })
+    expect(calls).toBe(5)
+    expect(recovered.status).toBe('update-available')
+    expect(recovered.fromCache).toBe(false)
+    svc.dispose()
+  })
+
+  it('throttles repeated silent retries after cold-start network error until backoff expires', async () => {
+    let nowMs = 1_700_000_000_000
+    let failMode = true
+    let calls = 0
+
+    const svc = new AppUpdateService({
+      appVersion: '0.2.2',
+      now: () => nowMs,
+      fetchFn: async () => {
+        calls += 1
+        if (failMode) {
+          throw new Error('ECONNRESET')
+        }
+        return makeMockResponse(200, {
+          tag_name: 'v0.2.5',
+          html_url: 'https://github.com/weiweimhy/patchbay/releases/tag/v0.2.5'
+        })
+      }
+    })
+
+    const first = await svc.checkForUpdates({ force: false })
+    expect(first.status).toBe('error')
+    expect(calls).toBe(1)
+
+    nowMs += 30_000
+    const backedOff = await svc.checkForUpdates({ force: false })
+    expect(backedOff.status).toBe('error')
+    expect(backedOff.fromCache).toBe(true)
+    expect(calls).toBe(1)
+
+    failMode = false
+    nowMs += DEFAULT_ERROR_RETRY_COOLDOWN_MS + 1_000
+    const retried = await svc.checkForUpdates({ force: false })
+    expect(retried.status).toBe('update-available')
+    expect(retried.latestVersion).toBe('0.2.5')
+    expect(calls).toBe(2)
+    svc.dispose()
+  })
+})
+
+describe('P13 startAppUpdateAutoCheckScheduler', () => {
+  function createMockEventTarget(): AppUpdateSchedulerEventSource & { emit(type: string): void } {
+    const listeners = new Map<string, Set<() => void>>()
+    return {
+      addEventListener(type, listener) {
+        let set = listeners.get(type)
+        if (!set) {
+          set = new Set()
+          listeners.set(type, set)
+        }
+        set.add(listener)
+      },
+      removeEventListener(type, listener) {
+        listeners.get(type)?.delete(listener)
+      },
+      emit(type) {
+        for (const fn of listeners.get(type) ?? []) {
+          fn()
+        }
+      }
+    }
+  }
+
+  it('runs initial delay, periodic poll, debounced focus/visibility, and online error recovery', () => {
+    vi.useFakeTimers()
+    try {
+      let nowMs = 1_000_000
+      let visible = true
+      let inErrorState = true
+      const win = createMockEventTarget()
+      const doc = createMockEventTarget()
+      const autoChecks: Array<{ force: boolean }> = []
+      let refreshCount = 0
+
+      const stop = startAppUpdateAutoCheckScheduler({
+        mode: 'auto',
+        initialDelayMs: 15_000,
+        pollIntervalMs: 30 * 60 * 1000,
+        focusDebounceMs: 10_000,
+        now: () => nowMs,
+        windowTarget: win,
+        documentTarget: doc,
+        isDocumentVisible: () => visible,
+        shouldForceOnOnline: () => inErrorState,
+        onAutoCheck: (opts) => autoChecks.push(opts),
+        onRefreshStatus: () => {
+          refreshCount += 1
+        }
+      })
+
+      vi.advanceTimersByTime(15_000)
+      expect(autoChecks).toEqual([{ force: false }])
+
+      // Focus immediately inside debounce window is skipped
+      nowMs += 2_000
+      win.emit('focus')
+      expect(autoChecks).toHaveLength(1)
+
+      // Focus after debounce triggers silent check
+      nowMs += 10_000
+      win.emit('focus')
+      expect(autoChecks).toEqual([{ force: false }, { force: false }])
+
+      // Hidden visibilitychange is ignored; visible after debounce triggers check
+      nowMs += 15_000
+      visible = false
+      doc.emit('visibilitychange')
+      expect(autoChecks).toHaveLength(2)
+      visible = true
+      doc.emit('visibilitychange')
+      expect(autoChecks).toHaveLength(3)
+
+      // Online transition forces retry when previous status was error, and uses non-force otherwise
+      win.emit('online')
+      expect(autoChecks[3]).toEqual({ force: true })
+      inErrorState = false
+      win.emit('online')
+      expect(autoChecks[4]).toEqual({ force: false })
+
+      // Periodic poll fires on interval for long-running desktop sessions
+      vi.advanceTimersByTime(30 * 60 * 1000)
+      expect(autoChecks).toHaveLength(6)
+      expect(autoChecks[5]).toEqual({ force: false })
+      expect(refreshCount).toBe(0)
+
+      stop()
+      nowMs += 60_000
+      win.emit('focus')
+      win.emit('online')
+      vi.advanceTimersByTime(60 * 60 * 1000)
+      expect(autoChecks).toHaveLength(6)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refreshes cached status without network auto-checks in refresh-only mode', () => {
+    let nowMs = 1_000_000
+    const win = createMockEventTarget()
+    const doc = createMockEventTarget()
+    let autoCheckCount = 0
+    let refreshCount = 0
+
+    const stop = startAppUpdateAutoCheckScheduler({
+      mode: 'refresh-only',
+      focusDebounceMs: 10_000,
+      now: () => nowMs,
+      windowTarget: win,
+      documentTarget: doc,
+      isDocumentVisible: () => true,
+      onAutoCheck: () => {
+        autoCheckCount += 1
+      },
+      onRefreshStatus: () => {
+        refreshCount += 1
+      }
+    })
+
+    win.emit('focus')
+    expect(refreshCount).toBe(1)
+    expect(autoCheckCount).toBe(0)
+
+    nowMs += 15_000
+    doc.emit('visibilitychange')
+    expect(refreshCount).toBe(2)
+
+    win.emit('online')
+    expect(autoCheckCount).toBe(0)
+
+    stop()
+    nowMs += 20_000
+    win.emit('focus')
+    expect(refreshCount).toBe(2)
   })
 })
 

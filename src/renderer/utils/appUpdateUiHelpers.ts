@@ -50,3 +50,133 @@ export function countActiveSessionsForUpdate(params: {
   }
   return activeIds.size
 }
+
+export const APP_UPDATE_STARTUP_DELAY_MS = 15_000
+export const APP_UPDATE_POLL_INTERVAL_MS = 30 * 60 * 1000
+export const APP_UPDATE_FOCUS_DEBOUNCE_MS = 10_000
+
+export interface AppUpdateSchedulerEventSource {
+  addEventListener(type: string, listener: () => void): void
+  removeEventListener(type: string, listener: () => void): void
+}
+
+export interface AppUpdateSchedulerOptions {
+  mode: 'auto' | 'refresh-only'
+  initialDelayMs?: number
+  pollIntervalMs?: number
+  focusDebounceMs?: number
+  onAutoCheck: (options: { force: boolean }) => void
+  onRefreshStatus: () => void
+  shouldForceOnOnline?: () => boolean
+  isDocumentVisible?: () => boolean
+  now?: () => number
+  windowTarget?: AppUpdateSchedulerEventSource | null
+  documentTarget?: AppUpdateSchedulerEventSource | null
+  setTimeoutFn?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
+  clearTimeoutFn?: (id: ReturnType<typeof setTimeout>) => void
+  setIntervalFn?: (fn: () => void, ms: number) => ReturnType<typeof setInterval>
+  clearIntervalFn?: (id: ReturnType<typeof setInterval>) => void
+}
+
+/**
+ * Keeps long-running desktop windows checking for GitHub Releases periodically
+ * and on focus/visibility/online transitions, while delegating actual network
+ * throttling (cooldown + error backoff + in-flight coalescing) to AppUpdateService.
+ */
+export function startAppUpdateAutoCheckScheduler(options: AppUpdateSchedulerOptions): () => void {
+  const initialDelayMs = options.initialDelayMs ?? APP_UPDATE_STARTUP_DELAY_MS
+  const pollIntervalMs = options.pollIntervalMs ?? APP_UPDATE_POLL_INTERVAL_MS
+  const focusDebounceMs = options.focusDebounceMs ?? APP_UPDATE_FOCUS_DEBOUNCE_MS
+  const nowFn = options.now ?? (() => Date.now())
+  const winTarget =
+    options.windowTarget !== undefined
+      ? options.windowTarget
+      : typeof window !== 'undefined'
+        ? window
+        : null
+  const docTarget =
+    options.documentTarget !== undefined
+      ? options.documentTarget
+      : typeof document !== 'undefined'
+        ? document
+        : null
+  const isVisible =
+    options.isDocumentVisible ??
+    (() => (typeof document === 'undefined' ? true : document.visibilityState === 'visible'))
+  const scheduleTimeout =
+    options.setTimeoutFn ?? ((fn: () => void, ms: number) => globalThis.setTimeout(fn, ms))
+  const cancelTimeout =
+    options.clearTimeoutFn ?? ((id: ReturnType<typeof setTimeout>) => globalThis.clearTimeout(id))
+  const scheduleInterval =
+    options.setIntervalFn ?? ((fn: () => void, ms: number) => globalThis.setInterval(fn, ms))
+  const cancelInterval =
+    options.clearIntervalFn ??
+    ((id: ReturnType<typeof setInterval>) => globalThis.clearInterval(id))
+
+  let disposed = false
+  let lastTriggerAt = -Infinity
+  let initialTimer: ReturnType<typeof setTimeout> | null = null
+  let pollTimer: ReturnType<typeof setInterval> | null = null
+
+  const trigger = (kind: 'auto' | 'refresh', force = false, respectDebounce = false) => {
+    if (disposed) return
+    const currentNow = nowFn()
+    if (respectDebounce && currentNow - lastTriggerAt < focusDebounceMs) {
+      return
+    }
+    lastTriggerAt = currentNow
+    if (kind === 'auto') {
+      options.onAutoCheck({ force })
+    } else {
+      options.onRefreshStatus()
+    }
+  }
+
+  const handleFocus = () => {
+    trigger(options.mode === 'auto' ? 'auto' : 'refresh', false, true)
+  }
+
+  const handleVisibilityChange = () => {
+    if (!isVisible()) return
+    trigger(options.mode === 'auto' ? 'auto' : 'refresh', false, true)
+  }
+
+  const handleOnline = () => {
+    if (options.mode !== 'auto') return
+    const force = Boolean(options.shouldForceOnOnline?.())
+    trigger('auto', force, false)
+  }
+
+  if (options.mode === 'auto') {
+    initialTimer = scheduleTimeout(() => {
+      initialTimer = null
+      trigger('auto', false, false)
+    }, Math.max(0, initialDelayMs))
+    pollTimer = scheduleInterval(() => {
+      trigger('auto', false, false)
+    }, pollIntervalMs)
+  }
+
+  winTarget?.addEventListener('focus', handleFocus)
+  docTarget?.addEventListener('visibilitychange', handleVisibilityChange)
+  if (options.mode === 'auto') {
+    winTarget?.addEventListener('online', handleOnline)
+  }
+
+  return () => {
+    disposed = true
+    if (initialTimer !== null) {
+      cancelTimeout(initialTimer)
+      initialTimer = null
+    }
+    if (pollTimer !== null) {
+      cancelInterval(pollTimer)
+      pollTimer = null
+    }
+    winTarget?.removeEventListener('focus', handleFocus)
+    docTarget?.removeEventListener('visibilitychange', handleVisibilityChange)
+    if (options.mode === 'auto') {
+      winTarget?.removeEventListener('online', handleOnline)
+    }
+  }
+}
