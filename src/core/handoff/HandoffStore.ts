@@ -132,6 +132,47 @@ export class HandoffStore {
     }
   }
 
+  async readBoundedAsync(
+    sessionId: string,
+    fileName: string,
+    maxBytes: number
+  ): Promise<HandoffFileContent & { bytesTruncated: boolean }> {
+    const { fileName: safeName, filePath } = this.resolveSafePath(sessionId, fileName)
+    let fh: fs.promises.FileHandle | null = null
+    try {
+      fh = await fs.promises.open(filePath, 'r')
+      const stat = await fh.stat()
+      if (!stat.isFile()) {
+        throw new Error(`目标交接路径不是有效文件：${safeName}`)
+      }
+      const limit = Math.max(1, Math.floor(maxBytes))
+      const toRead = Math.min(stat.size, limit)
+      const buf = Buffer.alloc(toRead)
+      let offset = 0
+      while (offset < toRead) {
+        const { bytesRead } = await fh.read(buf, offset, toRead - offset, offset)
+        if (bytesRead <= 0) break
+        offset += bytesRead
+      }
+      return {
+        sessionId,
+        fileName: safeName,
+        filePath,
+        size: stat.size,
+        updatedAt: Math.round(stat.mtimeMs),
+        content: buf.subarray(0, offset).toString('utf8'),
+        bytesTruncated: stat.size > offset
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        throw new Error(`交接文件不存在：${safeName}`)
+      }
+      throw err
+    } finally {
+      await fh?.close().catch(() => {})
+    }
+  }
+
   exists(sessionId: string, fileName: string): boolean {
     try {
       const { filePath } = this.resolveSafePath(sessionId, fileName)

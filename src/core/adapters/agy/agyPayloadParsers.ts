@@ -639,18 +639,64 @@ export function formatPatchbayHostMcpSummary(
   toolName: string,
   args: Record<string, unknown>
 ): string {
-  if (toolName === 'create_session') {
-    const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : null
-    return title ? `Patchbay：新建会话「${title}」` : 'Patchbay：新建会话'
+  switch (toolName) {
+    case 'create_session': {
+      const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : null
+      return title ? `Patchbay：新建会话「${title}」` : 'Patchbay：新建会话'
+    }
+    case 'update_session':
+      return 'Patchbay：更新会话元数据'
+    case 'send_session_prompt':
+      return args.steer === true ? 'Patchbay：向运行中会话补充指令' : 'Patchbay：向已有会话发送消息'
+    case 'fork_session': {
+      const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : null
+      return title ? `Patchbay：分叉会话「${title}」` : 'Patchbay：分叉会话'
+    }
+    case 'list_sessions':
+      return 'Patchbay：列出工作区会话与分组'
+    case 'get_session':
+      return 'Patchbay：查看会话状态'
+    case 'get_session_messages': {
+      const query = typeof args.query === 'string' && args.query.trim() ? args.query.trim() : null
+      return query ? `Patchbay：检索对话消息「${query}」` : 'Patchbay：读取引用对话消息'
+    }
+    case 'search_sessions': {
+      const query = typeof args.query === 'string' && args.query.trim() ? args.query.trim() : null
+      return query ? `Patchbay：跨会话全文搜索「${query}」` : 'Patchbay：跨会话全文搜索'
+    }
+    case 'list_projects':
+      return 'Patchbay：列出项目与项目分组'
+    case 'manage_project_groups': {
+      const action = typeof args.action === 'string' ? args.action : ''
+      if (action === 'create') {
+        const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : null
+        return name ? `Patchbay：新建项目分组「${name}」` : 'Patchbay：新建项目分组'
+      }
+      if (action === 'reorder') return 'Patchbay：调整项目分组排序'
+      return 'Patchbay：更新项目分组'
+    }
+    case 'update_project':
+      return Array.isArray(args.assignments)
+        ? `Patchbay：批量整理项目分组（${args.assignments.length} 项）`
+        : 'Patchbay：更新项目配置与分组'
+    case 'manage_session_groups': {
+      const action = typeof args.action === 'string' ? args.action : ''
+      if (action === 'create') {
+        const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : null
+        return name ? `Patchbay：新建会话分组「${name}」` : 'Patchbay：新建会话分组'
+      }
+      if (action === 'reorder') return 'Patchbay：调整会话分组排序'
+      return 'Patchbay：更新会话分组'
+    }
+    case 'list_worktrees':
+      return 'Patchbay：列出 Git Worktree'
+    case 'get_session_review':
+      return 'Patchbay：查看会话变更与谱系'
+    case 'get_engine_status':
+      return 'Patchbay：查看引擎模型与额度状态'
+    default:
+      return `Patchbay：${toolName}`
   }
-  if (toolName === 'update_session') {
-    return 'Patchbay：更新会话元数据'
-  }
-  if (toolName === 'get_session_messages') {
-    const query = typeof args.query === 'string' && args.query.trim() ? args.query.trim() : null
-    return query ? `Patchbay：检索对话消息「${query}」` : 'Patchbay：读取引用对话消息'
-  }
-  return `Patchbay：${toolName}`
 }
 
 export function buildAgyPromptBlocks(

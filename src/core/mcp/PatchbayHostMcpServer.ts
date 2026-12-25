@@ -1,143 +1,81 @@
 import crypto from 'node:crypto'
 import http from 'node:http'
-import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
-import { normalizeModelId, normalizeNullableUnifiedMode } from '@shared/sessionDefaults'
+import type { EngineId, ModelOption } from '@shared/events'
 import { asRecord } from '@shared/runtimeGuards'
-import { SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
+import { normalizeNullableUnifiedMode } from '@shared/sessionDefaults'
 import type {
-  ChatMessage,
+  EngineQuotaSnapshot,
+  FileDiffSummary,
+  HandoffFileMeta,
   Project,
+  ProjectGroup,
   Session,
-  SessionGroup,
-  SessionRuntimeInfo,
-  SessionWorktreeBindingInput,
-  WorktreeInfo
+  SessionGroup
 } from '@shared/types'
-import {
-  MCP_MESSAGES_DEFAULT_LIMIT,
-  MCP_MESSAGES_DEFAULT_MAX_CHARS,
-  MCP_MESSAGES_MAX_CHARS,
-  MCP_MESSAGES_MAX_LIMIT,
-  querySessionMessagesForMcp
-} from '../services/SessionReferenceService'
+import { querySessionMessagesForMcp } from '../services/SessionReferenceService'
 import { normalizeWorktreePathKey } from '../vcs/GitWorktreeService'
+import {
+  assertCanSteerTargetMode,
+  clampPrivilegeMode,
+  clampTargetSessionMode,
+  extractPromptText,
+  formatProjectGroupSummary,
+  formatProjectSummary,
+  formatSessionGroupSummary,
+  formatSessionSummary,
+  isAgyTierAlias,
+  isLoopbackAddress,
+  isSideChatSession,
+  parseCreateSessionWorktreeArg,
+  parseNonNegativeInt,
+  resolveTierAliasModel,
+  safeTokenEqual,
+  sanitizeTags,
+  validateBoundedName,
+  validateHexColor
+} from './hostMcpHelpers'
+import { MCP_TOOL_DEFINITIONS } from './hostMcpSchemas'
+import {
+  CREATE_RATE_LIMIT,
+  CREATE_RATE_WINDOW_MS,
+  DEFAULT_SEARCH_LIMIT,
+  HOST_DISPATCH_RATE_LIMIT,
+  MAX_BATCH_PROJECT_ASSIGNMENTS,
+  MAX_HANDOFF_CONTENT_CHARS,
+  MAX_PROJECT_NAME_CHARS,
+  MAX_PROMPT_CHARS,
+  MAX_SEARCH_LIMIT,
+  MAX_TITLE_CHARS,
+  PATCHBAY_HOST_MCP_ALL_TOOLS,
+  PATCHBAY_HOST_MCP_MUTATING_TOOLS,
+  PATCHBAY_HOST_MCP_READ_ONLY_TOOLS,
+  PATCHBAY_HOST_MCP_SERVER_NAME,
+  PATCHBAY_HOST_MCP_TOKEN_ENV_VAR,
+  PATCHBAY_HOST_SYSTEM_INSTRUCTION,
+  type HostMcpEndpoint,
+  type HostMcpTurnSecurityContext,
+  type PatchbayHostMcpCore
+} from './hostMcpTypes'
 
-export const PATCHBAY_HOST_MCP_SERVER_NAME = 'patchbay'
-export const PATCHBAY_HOST_MCP_TOKEN_ENV_VAR = 'PATCHBAY_HOST_MCP_TOKEN'
-
-export const PATCHBAY_HOST_MCP_READ_ONLY_TOOLS = new Set<string>([
-  'list_sessions',
-  'get_session',
-  'get_session_messages',
-  'list_projects',
-  'list_worktrees'
-])
-
-export const PATCHBAY_HOST_MCP_MUTATING_TOOLS = new Set<string>([
-  'create_session',
-  'update_session'
-])
-
-export const PATCHBAY_HOST_MCP_ALL_TOOLS = new Set<string>([
-  ...PATCHBAY_HOST_MCP_READ_ONLY_TOOLS,
-  ...PATCHBAY_HOST_MCP_MUTATING_TOOLS
-])
-
-export interface HostMcpEndpoint {
-  serverName: typeof PATCHBAY_HOST_MCP_SERVER_NAME
-  url: string
-  token: string
-  headers: Array<{ name: string; value: string }>
-  systemInstruction: string
-}
-
-export interface HostMcpTurnSecurityContext {
-  isRemoteTriggered: boolean
-  forceApproval: boolean
-  allowRemoteTurbo?: boolean
-  allowRemoteWorktree?: boolean
-  remoteDeviceId?: string
-}
-
-export interface PatchbayHostMcpCore {
-  getWorkspace(): {
-    projects: Project[]
-    sessions: Session[]
-    sessionGroups: SessionGroup[]
-  }
-  getSession(id: string): Session | null
-  getProject(id: string): Project | null
-  getSessionRuntime(sessionId: string): SessionRuntimeInfo
-  hasActiveTurn(sessionId: string): boolean
-  getSessionMessageStats(sessionId: string): {
-    messageCount: number
-    lastRole: string | null
-    lastPreview: string | null
-  }
-  readSessionMessages?(sessionId: string): Promise<ChatMessage[]> | ChatMessage[]
-  getCachedEngineModels(engine: EngineId): ModelOption[]
-  getTurnSecurityContext(sessionId: string): HostMcpTurnSecurityContext
-  resolveProjectDefaultMode?(projectId: string): UnifiedMode
-  listWorktrees?(
-    projectId: string,
-    options?: { includeStatus?: boolean }
-  ): Promise<WorktreeInfo[]> | WorktreeInfo[]
-  createSession(input: {
-    projectId: string
-    groupId?: string | null
-    title?: string
-    engine?: EngineId
-    model?: string | null
-    mode?: UnifiedMode
-    worktree?: SessionWorktreeBindingInput | null
-  }): Session | Promise<Session>
-  updateSession(
-    id: string,
-    patch: Partial<Pick<Session, 'title' | 'groupId' | 'pinned' | 'tags' | 'archivedAt'>>
-  ): Session
-  startPromptAsync(
-    input: {
-      sessionId: string
-      text: string
-      mode?: UnifiedMode
-      model?: string | null
-    },
-    opts?: {
-      isRemoteTriggered?: boolean
-      forceApproval?: boolean
-      allowRemoteTurbo?: boolean
-      remoteDeviceId?: string
-    }
-  ): Promise<void>
-  notifySessionWorkspaceMeta(session: Session): void
+export {
+  HOST_DISPATCH_RATE_LIMIT,
+  MAX_HANDOFF_CONTENT_CHARS,
+  PATCHBAY_HOST_MCP_ALL_TOOLS,
+  PATCHBAY_HOST_MCP_MUTATING_TOOLS,
+  PATCHBAY_HOST_MCP_READ_ONLY_TOOLS,
+  PATCHBAY_HOST_MCP_SERVER_NAME,
+  PATCHBAY_HOST_MCP_TOKEN_ENV_VAR,
+  PATCHBAY_HOST_SYSTEM_INSTRUCTION,
+  resolveTierAliasModel,
+  type HostMcpEndpoint,
+  type HostMcpTurnSecurityContext,
+  type PatchbayHostMcpCore
 }
 
 const LOOPBACK = '127.0.0.1'
 const MAX_BODY_BYTES = 1024 * 1024 // 1 MiB
-const MAX_TITLE_CHARS = 200
-const MAX_PROMPT_CHARS = 200_000
-const MAX_TAGS = 10
-const MAX_TAG_CHARS = 40
-const CREATE_RATE_WINDOW_MS = 60_000
-const CREATE_RATE_LIMIT = 10
 const MCP_SESSION_ROUTE_PREFIX = '/mcp/sessions/'
 const PROTOCOL_VERSION = '2025-03-26'
-
-export const PATCHBAY_HOST_SYSTEM_INSTRUCTION = [
-  '[Patchbay Host Bridge]',
-  'You are running inside Patchbay (a local multi-agent desktop workbench), NOT Antigravity Desktop.',
-  '- Do NOT call `http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/*` (unavailable in CLI/ACP host mode and returns 404).',
-  '- To create, list, inspect, or organize independent top-level sessions in Patchbay from chat, ALWAYS use the mounted `patchbay` MCP server tools:',
-  '  - `create_session`: create a new independent top-level Patchbay session (defaults to the current project; supports optional `worktree` for isolated Git worktrees) and optionally submit an initial `prompt` immediately (starts asynchronously in the background).',
-  '  - `list_sessions`: list sessions in the current project or across all projects.',
-  '  - `get_session`: inspect a session\'s metadata and live run state (defaults to the current session).',
-  '  - `get_session_messages`: read paginated or keyword-filtered dialogue messages from a session (for deep-reading omitted/truncated turns of referenced sessions).',
-  '  - `update_session`: update a session\'s title, pinned state, tags, groupId, or archived state.',
-  '  - `list_projects`: list available Patchbay projects to locate a `projectId`.',
-  '  - `list_worktrees`: list Git worktrees and their bound sessions for a Git project (read-only; worktree deletion is only available in the Patchbay desktop UI).',
-  '- Keep using in-turn subagent tools (`invoke_subagent`) for subagents inside the current turn; use `patchbay` `create_session` when the user wants a separate top-level session.',
-  '- When citing an existing workspace file in Markdown, prefer an explicit Markdown link using its exact workspace-relative path with forward slashes, the filename as label, and `#L10-L20` when referencing lines (e.g. `[foo.ts](src/utils/foo.ts#L10)`). If the exact path is unknown, use plain text or inline code without inventing a path.'
-].join('\n')
 
 interface JsonRpcRequest {
   jsonrpc?: string
@@ -145,476 +83,6 @@ interface JsonRpcRequest {
   method?: string
   params?: unknown
 }
-
-function isLoopbackAddress(addr: string | undefined | null): boolean {
-  if (!addr) return false
-  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
-}
-
-function safeTokenEqual(expected: string, provided: string): boolean {
-  const a = Buffer.from(expected, 'utf8')
-  const b = Buffer.from(provided, 'utf8')
-  if (a.length !== b.length) return false
-  return crypto.timingSafeEqual(a, b)
-}
-
-function extractPromptText(raw: unknown): string | null {
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim()
-    return trimmed.length > 0 ? trimmed : null
-  }
-  if (Array.isArray(raw)) {
-    const parts: string[] = []
-    for (const item of raw) {
-      if (typeof item === 'string') {
-        if (item.trim()) parts.push(item.trim())
-        continue
-      }
-      const rec = asRecord(item)
-      if (typeof rec.text === 'string' && rec.text.trim()) {
-        parts.push(rec.text.trim())
-      }
-    }
-    const joined = parts.join('\n').trim()
-    return joined.length > 0 ? joined : null
-  }
-  return null
-}
-
-function sanitizeTags(raw: unknown): string[] | undefined {
-  if (!Array.isArray(raw)) return undefined
-  const result: string[] = []
-  const seen = new Set<string>()
-  for (const item of raw) {
-    if (typeof item !== 'string') continue
-    const trimmed = item.trim().slice(0, MAX_TAG_CHARS)
-    if (!trimmed || trimmed === SIDE_CHAT_INTERNAL_TAG || seen.has(trimmed)) continue
-    seen.add(trimmed)
-    result.push(trimmed)
-    if (result.length >= MAX_TAGS) break
-  }
-  return result
-}
-
-export function resolveTierAliasModel(
-  rawModel: string | null | undefined,
-  engine: EngineId,
-  cachedModels: readonly ModelOption[]
-): string | undefined {
-  const normalized = normalizeModelId(rawModel)
-  if (!normalized) return undefined
-  if (engine !== 'agy') return normalized
-
-  const lower = normalized.toLowerCase()
-  if (lower !== 'flash' && lower !== 'flash_lite' && lower !== 'pro') {
-    return normalized
-  }
-
-  if (cachedModels.length === 0) {
-    // Do not forward unverified tier aliases to `agy acp session/set_model`; fall back to defaults.
-    return undefined
-  }
-
-  const matchBy = (pred: (m: ModelOption) => boolean): string | undefined =>
-    cachedModels.find(pred)?.id
-
-  if (lower === 'flash_lite') {
-    return (
-      matchBy((m) => /flash[-_\s]?lite|\blite\b/i.test(`${m.id} ${m.label}`)) ??
-      matchBy((m) => /hydrogen/i.test(`${m.id} ${m.label}`)) ??
-      matchBy((m) => /helium|flash/i.test(`${m.id} ${m.label}`))
-    )
-  }
-  if (lower === 'flash') {
-    return (
-      matchBy((m) => /helium.*\bhigh\b/i.test(`${m.id} ${m.label}`)) ??
-      matchBy((m) => /helium/i.test(`${m.id} ${m.label}`)) ??
-      matchBy((m) => /hydrogen.*\bhigh\b|flash(?!.*lite)/i.test(`${m.id} ${m.label}`)) ??
-      matchBy((m) => /hydrogen|flash/i.test(`${m.id} ${m.label}`))
-    )
-  }
-  // 'pro'
-  return (
-    matchBy((m) => /neon.*\bhigh\b|\bpro\b/i.test(`${m.id} ${m.label}`)) ??
-    matchBy((m) => /neon|\bpro\b/i.test(`${m.id} ${m.label}`))
-  )
-}
-
-function parseCreateSessionWorktreeArg(raw: unknown): SessionWorktreeBindingInput | undefined {
-  if (raw === undefined || raw === null) return undefined
-  if (typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('Invalid worktree parameter: expected an object.')
-  }
-  const rec = raw as Record<string, unknown>
-  if (rec.mode === 'create') {
-    const allowed = new Set(['mode', 'branch', 'baseRef'])
-    for (const key of Object.keys(rec)) {
-      if (!allowed.has(key)) {
-        throw new Error(`Unsupported worktree property for mode "create": ${key}`)
-      }
-    }
-    let branch: string | undefined
-    if (rec.branch !== undefined && rec.branch !== null) {
-      if (typeof rec.branch !== 'string') {
-        throw new Error('Invalid worktree.branch: expected a string.')
-      }
-      const trimmed = rec.branch.trim()
-      if (trimmed.length > 200 || /[\x00-\x1f\x7f]/.test(trimmed)) {
-        throw new Error('Invalid worktree.branch: contains illegal characters or exceeds length limit.')
-      }
-      if (trimmed) branch = trimmed
-    }
-    let baseRef: string | undefined
-    if (rec.baseRef !== undefined && rec.baseRef !== null) {
-      if (typeof rec.baseRef !== 'string') {
-        throw new Error('Invalid worktree.baseRef: expected a string.')
-      }
-      const trimmed = rec.baseRef.trim()
-      if (trimmed.length > 200 || /[\x00-\x1f\x7f]/.test(trimmed)) {
-        throw new Error('Invalid worktree.baseRef: contains illegal characters or exceeds length limit.')
-      }
-      if (trimmed) baseRef = trimmed
-    }
-    return {
-      mode: 'create',
-      ...(branch !== undefined ? { branch } : {}),
-      ...(baseRef !== undefined ? { baseRef } : {}),
-      enforceLimit: true
-    }
-  }
-  if (rec.mode === 'existing') {
-    const allowed = new Set(['mode', 'worktreePath'])
-    for (const key of Object.keys(rec)) {
-      if (!allowed.has(key)) {
-        throw new Error(`Unsupported worktree property for mode "existing": ${key}`)
-      }
-    }
-    if (typeof rec.worktreePath !== 'string' || !rec.worktreePath.trim()) {
-      throw new Error('Invalid worktree.worktreePath: expected a non-empty string.')
-    }
-    const worktreePath = rec.worktreePath.trim()
-    if (worktreePath.length > 1024 || /[\x00-\x1f\x7f]/.test(worktreePath)) {
-      throw new Error('Invalid worktree.worktreePath: contains illegal characters or exceeds length limit.')
-    }
-    return { mode: 'existing', worktreePath }
-  }
-  throw new Error('Invalid worktree.mode: expected "create" or "existing".')
-}
-
-function formatSessionSummary(session: Session, projectName?: string) {
-  return {
-    id: session.id,
-    projectId: session.projectId,
-    ...(projectName !== undefined ? { projectName } : {}),
-    groupId: session.groupId,
-    title: session.title,
-    engine: session.engine,
-    model: session.model,
-    mode: session.mode,
-    status: session.status,
-    pinned: session.pinned,
-    tags: session.tags.filter((t) => t !== SIDE_CHAT_INTERNAL_TAG),
-    archived: session.archivedAt !== null,
-    archivedAt: session.archivedAt,
-    ...(session.worktreePath ? { worktreePath: session.worktreePath } : {}),
-    ...(session.worktreeBranch ? { worktreeBranch: session.worktreeBranch } : {}),
-    ...(session.worktreeBaseRef ? { worktreeBaseRef: session.worktreeBaseRef } : {}),
-    createdAt: session.createdAt,
-    lastActiveAt: session.lastActiveAt
-  }
-}
-
-const MCP_TOOL_DEFINITIONS = [
-  {
-    name: 'create_session',
-    title: 'Create Patchbay Session',
-    description:
-      'Create a new independent top-level session in Patchbay and optionally submit an initial prompt immediately (runs asynchronously in the background). Defaults to the calling session\'s project, engine, model, and mode.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        title: {
-          type: 'string',
-          description: 'Optional user-visible session title. Auto-derived from prompt when omitted.'
-        },
-        prompt: {
-          description:
-            'Optional initial prompt to send immediately after creation. Accepts either a string or an array of { "text": "..." } items.',
-          oneOf: [
-            { type: 'string' },
-            {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: { text: { type: 'string' } },
-                required: ['text']
-              }
-            }
-          ]
-        },
-        projectId: {
-          type: 'string',
-          description: 'Optional target Patchbay project ID. Defaults to the current session\'s project.'
-        },
-        engine: {
-          type: 'string',
-          enum: ['agy', 'codex'],
-          description: 'Optional agent engine ("agy" or "codex"). Defaults to the project default.'
-        },
-        model: {
-          type: 'string',
-          description:
-            'Optional model ID (or "flash_lite" / "flash" / "pro" alias for agy). Defaults to the project default.'
-        },
-        mode: {
-          type: 'string',
-          enum: ['read-only', 'approve-edits', 'auto', 'turbo'],
-          description:
-            'Optional permission mode. Defaults to the project default. Cannot escalate to "turbo" unless the calling session is already in "turbo" mode.'
-        },
-        tags: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Optional tags to attach to the new session.'
-        },
-        groupId: {
-          type: 'string',
-          description: 'Optional session group ID within the target project.'
-        },
-        worktree: {
-          description:
-            'Optional Git worktree binding (Git projects only). Use { "mode": "create", "branch"?: string, "baseRef"?: string } to create a new isolated worktree (enforcing the per-project managed limit), or { "mode": "existing", "worktreePath": string } to attach to an existing registered worktree.',
-          oneOf: [
-            {
-              type: 'object',
-              properties: {
-                mode: { type: 'string', const: 'create' },
-                branch: {
-                  type: 'string',
-                  description:
-                    'Optional new branch name. Auto-generated (wt/<slug>-<4hex>) when omitted.'
-                },
-                baseRef: {
-                  type: 'string',
-                  description: 'Optional base git ref to branch from (defaults to HEAD).'
-                }
-              },
-              required: ['mode'],
-              additionalProperties: false
-            },
-            {
-              type: 'object',
-              properties: {
-                mode: { type: 'string', const: 'existing' },
-                worktreePath: {
-                  type: 'string',
-                  description:
-                    'Absolute path of an existing registered worktree (obtained from list_worktrees).'
-                }
-              },
-              required: ['mode', 'worktreePath'],
-              additionalProperties: false
-            }
-          ]
-        }
-      },
-      additionalProperties: false
-    },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: false
-    }
-  },
-  {
-    name: 'list_sessions',
-    title: 'List Patchbay Sessions',
-    description:
-      'List visible top-level Patchbay sessions (most recently active first). Defaults to the current project unless projectId or allProjects is specified.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        projectId: {
-          type: 'string',
-          description: 'Filter sessions to a specific project ID.'
-        },
-        allProjects: {
-          type: 'boolean',
-          description: 'If true, list sessions across all Patchbay projects.'
-        },
-        includeArchived: {
-          type: 'boolean',
-          description: 'If true, include archived sessions (default false).'
-        },
-        tags: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Only return sessions containing all listed tags.'
-        },
-        limit: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 100,
-          description: 'Maximum number of sessions to return (default 20, max 100).'
-        }
-      },
-      additionalProperties: false
-    },
-    annotations: {
-      readOnlyHint: true,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: false
-    }
-  },
-  {
-    name: 'get_session',
-    title: 'Get Patchbay Session',
-    description:
-      'Read metadata, live run state, pending approvals count, and message summary for a Patchbay session. Defaults to the calling session when sessionId is omitted.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        sessionId: {
-          type: 'string',
-          description: 'Target Patchbay session ID (defaults to current session).'
-        }
-      },
-      additionalProperties: false
-    },
-    annotations: {
-      readOnlyHint: true,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: false
-    }
-  },
-  {
-    name: 'get_session_messages',
-    title: 'Get Patchbay Session Messages',
-    description:
-      'Read canonical dialogue messages (user, assistant, checkpoint) from a Patchbay session with 0-based offset/limit pagination or keyword search. Use this to inspect omitted or truncated turns of referenced sessions.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        sessionId: {
-          type: 'string',
-          description: 'Target Patchbay session ID (defaults to current session).'
-        },
-        offset: {
-          type: 'integer',
-          minimum: 0,
-          description: '0-based message offset (matches <omitted_turns_index> offsets, default 0).'
-        },
-        limit: {
-          type: 'integer',
-          minimum: 1,
-          maximum: MCP_MESSAGES_MAX_LIMIT,
-          description: `Maximum number of messages to return (default ${MCP_MESSAGES_DEFAULT_LIMIT}, max ${MCP_MESSAGES_MAX_LIMIT}).`
-        },
-        query: {
-          type: 'string',
-          description: 'Optional case-insensitive space-separated AND keywords to filter matching messages.'
-        },
-        includeToolSummaries: {
-          type: 'boolean',
-          description: 'If true, include compact tool call names, args, and output previews (default false).'
-        },
-        maxCharsPerMessage: {
-          type: 'integer',
-          minimum: 200,
-          maximum: MCP_MESSAGES_MAX_CHARS,
-          description: `Maximum characters per message body (default ${MCP_MESSAGES_DEFAULT_MAX_CHARS}, max ${MCP_MESSAGES_MAX_CHARS}).`
-        }
-      },
-      additionalProperties: false
-    },
-    annotations: {
-      readOnlyHint: true,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: false
-    }
-  },
-  {
-    name: 'update_session',
-    title: 'Update Patchbay Session',
-    description:
-      'Update user-editable metadata on a Patchbay session (title, pinned, archived, tags, or groupId). Defaults to the calling session when sessionId is omitted.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        sessionId: {
-          type: 'string',
-          description: 'Target Patchbay session ID (defaults to current session).'
-        },
-        title: { type: 'string', description: 'New session title.' },
-        pinned: { type: 'boolean', description: 'Pin or unpin the session.' },
-        archived: { type: 'boolean', description: 'Archive (true) or restore (false) the session.' },
-        tags: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Replace visible tags on the session.'
-        },
-        groupId: {
-          type: ['string', 'null'],
-          description: 'Session group ID within the session\'s project, or empty string / null to clear.'
-        }
-      },
-      additionalProperties: false
-    },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: false
-    }
-  },
-  {
-    name: 'list_projects',
-    title: 'List Patchbay Projects',
-    description: 'List all projects configured in Patchbay along with their default engine and mode.',
-    inputSchema: {
-      type: 'object',
-      properties: {},
-      additionalProperties: false
-    },
-    annotations: {
-      readOnlyHint: true,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: false
-    }
-  },
-  {
-    name: 'list_worktrees',
-    title: 'List Git Worktrees',
-    description:
-      'List Git worktrees (main repository and linked worktrees) for a Patchbay Git project, including branch, status, and bound Patchbay session IDs. Read-only.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        projectId: {
-          type: 'string',
-          description: 'Optional target Patchbay project ID. Defaults to the current session\'s project.'
-        },
-        includeStatus: {
-          type: 'boolean',
-          description:
-            'Whether to inspect dirty file count, ahead/behind counts, and merge status for each worktree (default true).'
-        }
-      },
-      additionalProperties: false
-    },
-    annotations: {
-      readOnlyHint: true,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: false
-    }
-  }
-] as const
 
 export const DEFAULT_HOST_MCP_START_TIMEOUT_MS = 5_000
 
@@ -627,8 +95,9 @@ export interface PatchbayHostMcpServerOptions {
 }
 
 /**
- * Pure Node.js loopback Streamable HTTP MCP server exposing Patchbay session management
- * tools to embedded `agy acp` and `codex app-server` sessions (Invariant #10: zero Electron imports).
+ * Pure Node.js loopback Streamable HTTP MCP server exposing Patchbay workspace,
+ * session orchestration, review, and status tools to embedded `agy acp` and
+ * `codex app-server` sessions (Invariant #10: zero Electron imports).
  */
 export class PatchbayHostMcpServer {
   private server: http.Server | null = null
@@ -641,6 +110,7 @@ export class PatchbayHostMcpServer {
   ) => http.Server
   private readonly tokensBySession = new Map<string, string>()
   private readonly createTimestampsBySession = new Map<string, number[]>()
+  private hostDispatchTimestamps: number[] = []
 
   constructor(
     private readonly core: PatchbayHostMcpCore,
@@ -658,7 +128,8 @@ export class PatchbayHostMcpServer {
         nowOrOptions.startTimeoutMs > 0
           ? nowOrOptions.startTimeoutMs
           : DEFAULT_HOST_MCP_START_TIMEOUT_MS
-      this.createServerFn = nowOrOptions?.createServer ?? ((listener) => http.createServer(listener))
+      this.createServerFn =
+        nowOrOptions?.createServer ?? ((listener) => http.createServer(listener))
     }
   }
 
@@ -789,12 +260,14 @@ export class PatchbayHostMcpServer {
   revokeAllSessionEndpoints(): void {
     this.tokensBySession.clear()
     this.createTimestampsBySession.clear()
+    this.hostDispatchTimestamps = []
   }
 
   async stop(): Promise<void> {
     this.stopped = true
     this.tokensBySession.clear()
     this.createTimestampsBySession.clear()
+    this.hostDispatchTimestamps = []
     const srv = this.server
     this.server = null
     if (!srv) return
@@ -812,6 +285,7 @@ export class PatchbayHostMcpServer {
     this.stopped = true
     this.tokensBySession.clear()
     this.createTimestampsBySession.clear()
+    this.hostDispatchTimestamps = []
     const srv = this.server
     this.server = null
     if (!srv) return
@@ -838,7 +312,6 @@ export class PatchbayHostMcpServer {
   }
 
   private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    // Belt-and-suspenders loopback + Origin isolation (block browser cross-origin / DNS-rebinding requests)
     if (!isLoopbackAddress(req.socket.remoteAddress)) {
       this.sendJson(res, 403, { error: 'Forbidden' })
       return
@@ -929,7 +402,6 @@ export class PatchbayHostMcpServer {
     const rpc = parsed as JsonRpcRequest
     const mcpSessionHeaders = { 'Mcp-Session-Id': `patchbay-${callingSessionId}` }
 
-    // JSON-RPC notifications have no `id` -> Streamable HTTP requires 202 Accepted
     if (rpc.id === undefined) {
       res.writeHead(202, { 'Cache-Control': 'no-store', ...mcpSessionHeaders })
       res.end()
@@ -984,7 +456,7 @@ export class PatchbayHostMcpServer {
           serverInfo: {
             name: PATCHBAY_HOST_MCP_SERVER_NAME,
             title: 'Patchbay Host',
-            version: '1.0.0'
+            version: '1.1.0'
           },
           instructions: PATCHBAY_HOST_SYSTEM_INSTRUCTION
         }
@@ -1047,40 +519,99 @@ export class PatchbayHostMcpServer {
         return this.handleGetSession(callingSessionId, args)
       case 'get_session_messages':
         return this.handleGetSessionMessages(callingSessionId, args)
+      case 'search_sessions':
+        return this.handleSearchSessions(callingSessionId, args)
       case 'update_session':
         return this.handleUpdateSession(callingSessionId, args)
+      case 'send_session_prompt':
+        return this.handleSendSessionPrompt(callingSessionId, args)
+      case 'fork_session':
+        return this.handleForkSession(callingSessionId, args)
       case 'list_projects':
         return this.handleListProjects(callingSessionId)
+      case 'manage_project_groups':
+        return this.handleManageProjectGroups(callingSessionId, args)
+      case 'update_project':
+        return this.handleUpdateProject(callingSessionId, args)
+      case 'manage_session_groups':
+        return this.handleManageSessionGroups(callingSessionId, args)
       case 'list_worktrees':
         return this.handleListWorktrees(callingSessionId, args)
+      case 'get_session_review':
+        return this.handleGetSessionReview(callingSessionId, args)
+      case 'get_engine_status':
+        return this.handleGetEngineStatus(callingSessionId, args)
       default:
         throw new Error(`Unknown Patchbay tool: ${toolName}`)
     }
   }
 
-  private enforceCreateRateLimit(callingSessionId: string): void {
+  private requireCallingSession(callingSessionId: string): Session {
+    const callingSession = this.core.getSession(callingSessionId)
+    if (!callingSession) {
+      throw new Error(`Calling session not found: ${callingSessionId}`)
+    }
+    return callingSession
+  }
+
+  private requireMutableCaller(callingSessionId: string, actionLabel: string): Session {
+    const callingSession = this.requireCallingSession(callingSessionId)
+    if (callingSession.mode === 'read-only') {
+      throw new Error(`只读模式会话禁止通过宿主 MCP ${actionLabel}（仅允许只读查询工具）。`)
+    }
+    return callingSession
+  }
+
+  private assertDispatchRateLimit(callingSessionId: string): {
+    now: number
+    recentSession: number[]
+    recentHost: number[]
+  } {
     const now = this.now()
     const cutoff = now - CREATE_RATE_WINDOW_MS
-    const recent = (this.createTimestampsBySession.get(callingSessionId) ?? []).filter(
+    const recentSession = (this.createTimestampsBySession.get(callingSessionId) ?? []).filter(
       (ts) => ts >= cutoff
     )
-    if (recent.length >= CREATE_RATE_LIMIT) {
+    if (recentSession.length >= CREATE_RATE_LIMIT) {
       throw new Error(
-        `创建会话过于频繁（单会话每分钟上限 ${CREATE_RATE_LIMIT} 个），请稍后再试。`
+        `创建或派发会话过于频繁（单会话每分钟上限 ${CREATE_RATE_LIMIT} 次），请稍后再试。`
       )
     }
-    recent.push(now)
-    this.createTimestampsBySession.set(callingSessionId, recent)
+    const recentHost = this.hostDispatchTimestamps.filter((ts) => ts >= cutoff)
+    if (recentHost.length >= HOST_DISPATCH_RATE_LIMIT) {
+      throw new Error(
+        `主机全局会话派发过于频繁（每分钟全局上限 ${HOST_DISPATCH_RATE_LIMIT} 次），请稍后再试。`
+      )
+    }
+    return { now, recentSession, recentHost }
   }
+
+  private enforceDispatchRateLimit(callingSessionId: string): void {
+    const { now, recentSession, recentHost } = this.assertDispatchRateLimit(callingSessionId)
+    recentSession.push(now)
+    this.createTimestampsBySession.set(callingSessionId, recentSession)
+    recentHost.push(now)
+    this.hostDispatchTimestamps = recentHost
+  }
+
+  private buildPromptSecurityOpts(security: HostMcpTurnSecurityContext) {
+    return security.isRemoteTriggered || security.forceApproval
+      ? {
+          isRemoteTriggered: security.isRemoteTriggered,
+          forceApproval: security.forceApproval,
+          allowRemoteTurbo: security.allowRemoteTurbo === true,
+          ...(security.remoteDeviceId ? { remoteDeviceId: security.remoteDeviceId } : {})
+        }
+      : undefined
+  }
+
+  // ---------------- Session Creation, Update, Prompt & Fork ----------------
 
   private async handleCreateSession(
     callingSessionId: string,
     args: Record<string, unknown>
   ): Promise<unknown> {
-    const callingSession = this.core.getSession(callingSessionId)
-    if (!callingSession) {
-      throw new Error(`Calling session not found: ${callingSessionId}`)
-    }
+    const callingSession = this.requireMutableCaller(callingSessionId, '创建或启动新会话')
 
     const targetProjectId =
       typeof args.projectId === 'string' && args.projectId.trim()
@@ -1102,7 +633,9 @@ export class PatchbayHostMcpServer {
         throw new Error(`Session group not found in project: ${requestedGroupId}`)
       }
       if (targetGroup.archivedAt !== null) {
-        throw new Error(`Session group is archived and cannot accept new sessions: ${requestedGroupId}`)
+        throw new Error(
+          `Session group is archived and cannot accept new sessions: ${requestedGroupId}`
+        )
       }
       groupId = requestedGroupId
     }
@@ -1128,15 +661,6 @@ export class PatchbayHostMcpServer {
     const tags = sanitizeTags(args.tags)
     const worktree = parseCreateSessionWorktreeArg(args.worktree)
 
-    // Security guardrails on permission mode:
-    // 1. Strict privilege ordering: read-only (0) < approve-edits (1) < auto (2) < turbo (3).
-    // 2. read-only sessions are forbidden from calling mutating session tools (create_session).
-    // 3. Remote-triggered turns with forceApproval cannot spawn auto/turbo sessions.
-    // 4. approve-edits sessions cannot escalate to auto/turbo; non-turbo sessions cannot escalate to turbo.
-    if (callingSession.mode === 'read-only') {
-      throw new Error('只读模式会话禁止通过宿主 MCP 创建或启动新会话（仅允许只读查询工具）。')
-    }
-
     if (worktree && targetProject.vcsType !== 'git') {
       throw new Error(
         `当前项目「${targetProject.name}」的 VCS 类型为「${targetProject.vcsType}」，仅 Git 仓库支持 Worktree（WORKTREE_UNSUPPORTED_VCS）。`
@@ -1145,44 +669,29 @@ export class PatchbayHostMcpServer {
 
     const security = this.core.getTurnSecurityContext(callingSessionId)
     if (worktree && security.isRemoteTriggered && security.allowRemoteWorktree !== true) {
-      throw new Error('主机远端策略未开启「允许远端托管 Worktree」，禁止通过宿主 MCP 创建或绑定 Worktree。')
+      throw new Error(
+        '主机远端策略未开启「允许远端托管 Worktree」，禁止通过宿主 MCP 创建或绑定 Worktree。'
+      )
     }
-    let requestedMode = normalizeNullableUnifiedMode(args.mode) ?? undefined
-    if (args.mode !== undefined && args.mode !== null && args.mode !== '' && !requestedMode) {
+
+    const parsedMode = normalizeNullableUnifiedMode(args.mode) ?? undefined
+    if (args.mode !== undefined && args.mode !== null && args.mode !== '' && !parsedMode) {
       throw new Error(`Unsupported mode: ${String(args.mode)}`)
     }
 
-    let modeClampedReason: string | undefined
     const resolvedDefaultMode =
       this.core.resolveProjectDefaultMode?.(targetProject.id) ??
       targetProject.defaultMode ??
       'approve-edits'
-    const effectiveCandidate = requestedMode ?? resolvedDefaultMode
-    if (security.forceApproval) {
-      if (effectiveCandidate === 'auto' || effectiveCandidate === 'turbo') {
-        requestedMode = 'approve-edits'
-        modeClampedReason = '远端受控策略已将新会话权限钳制为 approve-edits。'
-      }
-    } else if (
-      callingSession.mode === 'approve-edits' &&
-      (effectiveCandidate === 'auto' || effectiveCandidate === 'turbo')
-    ) {
-      requestedMode = 'approve-edits'
-      modeClampedReason =
-        '为防止权限提升，审批模式会话不可创建 auto 或 turbo 会话，已降级为 approve-edits。'
-    } else if (effectiveCandidate === 'turbo' && callingSession.mode !== 'turbo') {
-      requestedMode = 'approve-edits'
-      modeClampedReason = '为防止权限提升，非完全权限会话不可创建 turbo 会话，已降级为 approve-edits。'
-    } else if (
-      effectiveCandidate === 'turbo' &&
-      security.isRemoteTriggered &&
-      security.allowRemoteTurbo !== true
-    ) {
-      requestedMode = 'auto'
-      modeClampedReason = '主机未授权远端完全权限（turbo），新会话已钳制为 auto。'
-    }
+    const clamped = clampPrivilegeMode({
+      callingMode: callingSession.mode,
+      security,
+      requestedMode: parsedMode,
+      fallbackMode: resolvedDefaultMode
+    })
 
-    const effectiveEngineForModel: EngineId = engine ?? targetProject.defaultEngine ?? callingSession.engine
+    const effectiveEngineForModel: EngineId =
+      engine ?? targetProject.defaultEngine ?? callingSession.engine
     const resolvedModel =
       typeof args.model === 'string' && args.model.trim()
         ? resolveTierAliasModel(
@@ -1192,7 +701,7 @@ export class PatchbayHostMcpServer {
           )
         : undefined
 
-    this.enforceCreateRateLimit(callingSessionId)
+    this.enforceDispatchRateLimit(callingSessionId)
 
     let created = await this.core.createSession({
       projectId: targetProject.id,
@@ -1200,7 +709,7 @@ export class PatchbayHostMcpServer {
       ...(title !== undefined ? { title } : {}),
       ...(engine !== undefined ? { engine } : {}),
       ...(resolvedModel !== undefined ? { model: resolvedModel } : {}),
-      ...(requestedMode !== undefined ? { mode: requestedMode } : {}),
+      ...(clamped.mode !== undefined ? { mode: clamped.mode } : {}),
       ...(worktree !== undefined ? { worktree } : {})
     })
 
@@ -1208,7 +717,6 @@ export class PatchbayHostMcpServer {
       created = this.core.updateSession(created.id, { tags })
     }
 
-    // Notify all windows & remote clients so the new session appears in the sidebar immediately
     this.core.notifySessionWorkspaceMeta(created)
 
     let promptSubmitted = false
@@ -1222,14 +730,7 @@ export class PatchbayHostMcpServer {
             mode: created.mode,
             model: created.model
           },
-          security.isRemoteTriggered || security.forceApproval
-            ? {
-                isRemoteTriggered: security.isRemoteTriggered,
-                forceApproval: security.forceApproval,
-                allowRemoteTurbo: security.allowRemoteTurbo === true,
-                ...(security.remoteDeviceId ? { remoteDeviceId: security.remoteDeviceId } : {})
-              }
-            : undefined
+          this.buildPromptSecurityOpts(security)
         )
         promptSubmitted = true
         created = this.core.getSession(created.id) ?? created
@@ -1243,18 +744,332 @@ export class PatchbayHostMcpServer {
       session: formatSessionSummary(created, targetProject.name),
       promptSubmitted,
       ...(promptError ? { promptError } : {}),
-      ...(modeClampedReason ? { warning: modeClampedReason } : {})
+      ...(clamped.warning ? { warning: clamped.warning } : {})
     }
   }
+
+  private handleUpdateSession(
+    callingSessionId: string,
+    args: Record<string, unknown>
+  ): unknown {
+    this.requireMutableCaller(callingSessionId, '修改会话元数据')
+
+    const targetId =
+      typeof args.sessionId === 'string' && args.sessionId.trim()
+        ? args.sessionId.trim()
+        : callingSessionId
+    const existing = this.core.getSession(targetId)
+    if (!existing || isSideChatSession(existing)) {
+      throw new Error(`Session not found: ${targetId}`)
+    }
+
+    const patch: Partial<Pick<Session, 'title' | 'groupId' | 'pinned' | 'tags' | 'archivedAt'>> =
+      {}
+    if (typeof args.title === 'string' && args.title.trim()) {
+      patch.title = args.title.trim().slice(0, MAX_TITLE_CHARS)
+    }
+    if (typeof args.pinned === 'boolean') {
+      patch.pinned = args.pinned
+    }
+    if (typeof args.archived === 'boolean') {
+      patch.archivedAt = args.archived ? this.now() : null
+    }
+    if (args.tags !== undefined) {
+      patch.tags = sanitizeTags(args.tags) ?? []
+    }
+    if (args.groupId !== undefined) {
+      if (args.groupId === null || args.groupId === '') {
+        patch.groupId = null
+      } else if (typeof args.groupId === 'string' && args.groupId.trim()) {
+        const nextGroupId = args.groupId.trim()
+        const ws = this.core.getWorkspace()
+        const targetGroup = ws.sessionGroups.find(
+          (g) => g.id === nextGroupId && g.projectId === existing.projectId
+        )
+        if (!targetGroup) {
+          throw new Error(`Session group not found in project: ${nextGroupId}`)
+        }
+        if (targetGroup.archivedAt !== null) {
+          throw new Error(
+            `Session group is archived and cannot accept sessions: ${nextGroupId}`
+          )
+        }
+        patch.groupId = nextGroupId
+      } else {
+        throw new Error('Invalid groupId: expected a string or null.')
+      }
+    }
+
+    const updated =
+      Object.keys(patch).length > 0 ? this.core.updateSession(existing.id, patch) : existing
+    if (Object.keys(patch).length > 0) {
+      this.core.notifySessionWorkspaceMeta(updated)
+    }
+    const project = this.core.getProject(updated.projectId)
+    return {
+      ok: true,
+      session: formatSessionSummary(updated, project?.name)
+    }
+  }
+
+  private async handleSendSessionPrompt(
+    callingSessionId: string,
+    args: Record<string, unknown>
+  ): Promise<unknown> {
+    const callingSession = this.requireMutableCaller(callingSessionId, '向其他会话发送消息')
+
+    const targetId = typeof args.sessionId === 'string' ? args.sessionId.trim() : ''
+    if (!targetId) {
+      throw new Error('Missing required parameter: sessionId')
+    }
+    if (targetId === callingSession.id) {
+      throw new Error('禁止向当前调用会话自身发送 Prompt（请直接回复或使用其他目标会话）。')
+    }
+    const targetSession = this.core.getSession(targetId)
+    if (!targetSession || isSideChatSession(targetSession)) {
+      throw new Error(`Session not found: ${targetId}`)
+    }
+    if (targetSession.archivedAt !== null) {
+      throw new Error(`目标会话已归档，请先恢复后再发送消息: ${targetId}`)
+    }
+
+    const promptText = extractPromptText(args.prompt)
+    if (!promptText) {
+      throw new Error('Missing required parameter: prompt (must be non-empty).')
+    }
+    if (promptText.length > MAX_PROMPT_CHARS) {
+      throw new Error(`Prompt exceeds maximum length (${MAX_PROMPT_CHARS} characters).`)
+    }
+
+    const steer = args.steer === true
+    if (args.steer !== undefined && typeof args.steer !== 'boolean') {
+      throw new Error('Invalid steer parameter: expected a boolean.')
+    }
+
+    const security = this.core.getTurnSecurityContext(callingSessionId)
+    const targetProject = this.core.getProject(targetSession.projectId)
+
+    if (this.core.hasActiveTurn(targetSession.id)) {
+      if (!steer) {
+        throw new Error(
+          `目标会话「${targetSession.title}」正在运行中；请通过 get_session 等待完成，或传 steer: true 进行运行中补充。`
+        )
+      }
+      if (!this.core.steerSession) {
+        throw new Error('Steer is not available on this host.')
+      }
+      const activeTurnPolicy = this.core.getActiveTurnPolicyContext?.(targetSession.id)
+      assertCanSteerTargetMode(
+        callingSession.mode,
+        targetSession.mode,
+        security,
+        activeTurnPolicy
+      )
+      this.enforceDispatchRateLimit(callingSessionId)
+      const steerResult = await this.core.steerSession({
+        sessionId: targetSession.id,
+        text: promptText
+      })
+      if (!steerResult.accepted) {
+        throw new Error(
+          `Steer 失败（${steerResult.reason ?? 'rejected'}）：${steerResult.errorMessage ?? '目标会话暂不支持运行中补充。'}`
+        )
+      }
+      return {
+        ok: true,
+        action: 'steered',
+        session: formatSessionSummary(targetSession, targetProject?.name),
+        steerResult
+      }
+    }
+
+    const parsedMode = normalizeNullableUnifiedMode(args.mode) ?? undefined
+    if (args.mode !== undefined && args.mode !== null && args.mode !== '' && !parsedMode) {
+      throw new Error(`Unsupported mode: ${String(args.mode)}`)
+    }
+    const clamped = clampTargetSessionMode({
+      callingMode: callingSession.mode,
+      targetMode: targetSession.mode,
+      security,
+      requestedMode: parsedMode
+    })
+    const effectiveMode = clamped.mode
+    const resolvedModel =
+      typeof args.model === 'string' && args.model.trim()
+        ? resolveTierAliasModel(
+            args.model,
+            targetSession.engine,
+            this.core.getCachedEngineModels(targetSession.engine)
+          )
+        : targetSession.model
+
+    this.enforceDispatchRateLimit(callingSessionId)
+    await this.core.startPromptAsync(
+      {
+        sessionId: targetSession.id,
+        text: promptText,
+        mode: effectiveMode,
+        model: resolvedModel ?? targetSession.model
+      },
+      this.buildPromptSecurityOpts(security)
+    )
+    const refreshed = this.core.getSession(targetSession.id) ?? targetSession
+    return {
+      ok: true,
+      action: 'started',
+      session: formatSessionSummary(refreshed, targetProject?.name),
+      promptSubmitted: true,
+      ...(clamped.warning ? { warning: clamped.warning } : {})
+    }
+  }
+
+  private async handleForkSession(
+    callingSessionId: string,
+    args: Record<string, unknown>
+  ): Promise<unknown> {
+    const callingSession = this.requireMutableCaller(callingSessionId, '分叉会话')
+    if (!this.core.forkSessionFromMessage) {
+      throw new Error('Session forking is not available on this host.')
+    }
+
+    const sourceId =
+      typeof args.sourceSessionId === 'string' && args.sourceSessionId.trim()
+        ? args.sourceSessionId.trim()
+        : callingSession.id
+    const sourceSession = this.core.getSession(sourceId)
+    if (!sourceSession || isSideChatSession(sourceSession)) {
+      throw new Error(`Session not found: ${sourceId}`)
+    }
+    const targetProject = this.core.getProject(sourceSession.projectId)
+    if (!targetProject) {
+      throw new Error(`Project not found: ${sourceSession.projectId}`)
+    }
+
+    // Fail fast on rate limits before reading/parsing full session message history from disk
+    this.assertDispatchRateLimit(callingSessionId)
+
+    let targetEngine: EngineId | undefined
+    if (args.targetEngine !== undefined && args.targetEngine !== null && args.targetEngine !== '') {
+      if (args.targetEngine !== 'agy' && args.targetEngine !== 'codex') {
+        throw new Error(
+          `Unsupported targetEngine: ${String(args.targetEngine)} (expected "agy" or "codex")`
+        )
+      }
+      targetEngine = args.targetEngine
+    }
+
+    const title =
+      typeof args.title === 'string' && args.title.trim()
+        ? args.title.trim().slice(0, MAX_TITLE_CHARS)
+        : undefined
+    const promptText = extractPromptText(args.prompt)
+    if (promptText && promptText.length > MAX_PROMPT_CHARS) {
+      throw new Error(`Prompt exceeds maximum length (${MAX_PROMPT_CHARS} characters).`)
+    }
+
+    const worktree = parseCreateSessionWorktreeArg(args.worktree)
+    if (worktree && targetProject.vcsType !== 'git') {
+      throw new Error(
+        `当前项目「${targetProject.name}」的 VCS 类型为「${targetProject.vcsType}」，仅 Git 仓库支持 Worktree（WORKTREE_UNSUPPORTED_VCS）。`
+      )
+    }
+
+    const security = this.core.getTurnSecurityContext(callingSessionId)
+    const effectiveUsesWorktree = Boolean(worktree || sourceSession.worktreePath?.trim())
+    if (
+      effectiveUsesWorktree &&
+      security.isRemoteTriggered &&
+      security.allowRemoteWorktree !== true
+    ) {
+      throw new Error(
+        '主机远端策略未开启「允许远端托管 Worktree」，禁止通过宿主 MCP 创建、绑定或继承 Worktree。'
+      )
+    }
+
+    const parsedMode = normalizeNullableUnifiedMode(args.mode) ?? undefined
+    if (args.mode !== undefined && args.mode !== null && args.mode !== '' && !parsedMode) {
+      throw new Error(`Unsupported mode: ${String(args.mode)}`)
+    }
+    const clamped = clampPrivilegeMode({
+      callingMode: callingSession.mode,
+      security,
+      requestedMode: parsedMode,
+      fallbackMode: sourceSession.mode
+    })
+    const effectiveMode = clamped.mode ?? sourceSession.mode
+
+    let upToMessageId =
+      typeof args.upToMessageId === 'string' && args.upToMessageId.trim()
+        ? args.upToMessageId.trim()
+        : undefined
+    if (!upToMessageId) {
+      const messages = this.core.readSessionMessages
+        ? await this.core.readSessionMessages(sourceSession.id)
+        : []
+      const last = messages[messages.length - 1]
+      if (!last) {
+        throw new Error(
+          `源会话「${sourceSession.title}」尚无对话消息可分叉，请先产生消息或使用 create_session。`
+        )
+      }
+      upToMessageId = last.id
+    }
+
+    this.enforceDispatchRateLimit(callingSessionId)
+
+    const result = await this.core.forkSessionFromMessage({
+      sourceSessionId: sourceSession.id,
+      upToMessageId,
+      ...(title !== undefined ? { title } : {}),
+      ...(targetEngine !== undefined ? { targetEngine } : {}),
+      mode: effectiveMode,
+      ...(worktree !== undefined ? { worktree } : {})
+    })
+
+    let forked = result.newSession
+    this.core.notifySessionWorkspaceMeta(forked)
+
+    let promptSubmitted = false
+    let promptError: string | undefined
+    if (promptText) {
+      try {
+        await this.core.startPromptAsync(
+          {
+            sessionId: forked.id,
+            text: promptText,
+            mode: forked.mode,
+            model: forked.model
+          },
+          this.buildPromptSecurityOpts(security)
+        )
+        promptSubmitted = true
+        forked = this.core.getSession(forked.id) ?? forked
+      } catch (err) {
+        promptError = err instanceof Error ? err.message : String(err)
+      }
+    }
+
+    return {
+      ok: true,
+      session: formatSessionSummary(forked, targetProject.name),
+      sourceSessionId: result.sourceSessionId,
+      upToMessageId: result.upToMessageId,
+      copiedMessageCount: result.copiedMessageCount,
+      forkMode: result.forkMode ?? 'handoff',
+      handoff: result.handoff,
+      promptSubmitted,
+      ...(promptError ? { promptError } : {}),
+      ...(clamped.warning ? { warning: clamped.warning } : {})
+    }
+  }
+
+  // ---------------- Session Listing, Inspection & Search ----------------
 
   private handleListSessions(
     callingSessionId: string,
     args: Record<string, unknown>
   ): unknown {
-    const callingSession = this.core.getSession(callingSessionId)
-    if (!callingSession) {
-      throw new Error(`Calling session not found: ${callingSessionId}`)
-    }
+    const callingSession = this.requireCallingSession(callingSessionId)
     const ws = this.core.getWorkspace()
     const projectMap = new Map(ws.projects.map((p) => [p.id, p]))
     const allProjects = args.allProjects === true
@@ -1266,21 +1081,29 @@ export class PatchbayHostMcpServer {
           : callingSession.projectId
     const includeArchived = args.includeArchived === true
     const requiredTags = sanitizeTags(args.tags) ?? []
-    const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.floor(args.limit) : 20
+    const rawLimit =
+      typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.floor(args.limit) : 20
     const limit = Math.max(1, Math.min(100, rawLimit))
 
     const filtered = ws.sessions
-      .filter((s) => !s.tags.includes(SIDE_CHAT_INTERNAL_TAG))
+      .filter((s) => !isSideChatSession(s))
       .filter((s) => (filterProjectId ? s.projectId === filterProjectId : true))
       .filter((s) => (includeArchived ? true : s.archivedAt === null))
       .filter((s) => requiredTags.every((tag) => s.tags.includes(tag)))
       .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+
+    const sessionGroups = ws.sessionGroups
+      .filter((g) => (filterProjectId ? g.projectId === filterProjectId : true))
+      .filter((g) => (includeArchived ? true : g.archivedAt === null))
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt)
+      .map(formatSessionGroupSummary)
 
     return {
       ok: true,
       currentSessionId: callingSession.id,
       currentProjectId: callingSession.projectId,
       total: filtered.length,
+      sessionGroups,
       sessions: filtered
         .slice(0, limit)
         .map((s) => formatSessionSummary(s, projectMap.get(s.projectId)?.name))
@@ -1296,7 +1119,7 @@ export class PatchbayHostMcpServer {
         ? args.sessionId.trim()
         : callingSessionId
     const session = this.core.getSession(targetId)
-    if (!session || session.tags.includes(SIDE_CHAT_INTERNAL_TAG)) {
+    if (!session || isSideChatSession(session)) {
       throw new Error(`Session not found: ${targetId}`)
     }
     const project = this.core.getProject(session.projectId)
@@ -1324,7 +1147,7 @@ export class PatchbayHostMcpServer {
         ? args.sessionId.trim()
         : callingSessionId
     const session = this.core.getSession(targetId)
-    if (!session || session.tags.includes(SIDE_CHAT_INTERNAL_TAG)) {
+    if (!session || isSideChatSession(session)) {
       throw new Error(`Session not found: ${targetId}`)
     }
     const project = this.core.getProject(session.projectId)
@@ -1347,96 +1170,600 @@ export class PatchbayHostMcpServer {
     }
   }
 
-  private handleUpdateSession(
+  private async handleSearchSessions(
     callingSessionId: string,
     args: Record<string, unknown>
-  ): unknown {
-    const callingSession = this.core.getSession(callingSessionId)
-    if (!callingSession) {
-      throw new Error(`Calling session not found: ${callingSessionId}`)
+  ): Promise<unknown> {
+    this.requireCallingSession(callingSessionId)
+    if (!this.core.searchSessionMessages) {
+      throw new Error('Cross-session full-text search is not available on this host.')
     }
-    if (callingSession.mode === 'read-only') {
-      throw new Error('只读模式会话禁止通过宿主 MCP 修改会话元数据（仅允许只读查询工具）。')
+    const query = typeof args.query === 'string' ? args.query.trim() : ''
+    if (!query) {
+      throw new Error('Missing required parameter: query (must be non-empty).')
     }
-
-    const targetId =
-      typeof args.sessionId === 'string' && args.sessionId.trim()
-        ? args.sessionId.trim()
-        : callingSessionId
-    const existing = this.core.getSession(targetId)
-    if (!existing || existing.tags.includes(SIDE_CHAT_INTERNAL_TAG)) {
-      throw new Error(`Session not found: ${targetId}`)
+    if (query.length > 500) {
+      throw new Error('Search query exceeds maximum length (500 characters).')
     }
 
-    const patch: Partial<Pick<Session, 'title' | 'groupId' | 'pinned' | 'tags' | 'archivedAt'>> = {}
-    if (typeof args.title === 'string' && args.title.trim()) {
-      patch.title = args.title.trim().slice(0, MAX_TITLE_CHARS)
-    }
-    if (typeof args.pinned === 'boolean') {
-      patch.pinned = args.pinned
-    }
-    if (typeof args.archived === 'boolean') {
-      patch.archivedAt = args.archived ? this.now() : null
-    }
-    if (args.tags !== undefined) {
-      patch.tags = sanitizeTags(args.tags) ?? []
-    }
-    if (args.groupId !== undefined) {
-      if (args.groupId === null || args.groupId === '') {
-        patch.groupId = null
-      } else if (typeof args.groupId === 'string' && args.groupId.trim()) {
-        const nextGroupId = args.groupId.trim()
-        const ws = this.core.getWorkspace()
-        const exists = ws.sessionGroups.some(
-          (g) => g.id === nextGroupId && g.projectId === existing.projectId
-        )
-        if (!exists) {
-          throw new Error(`Session group not found in project: ${nextGroupId}`)
-        }
-        patch.groupId = nextGroupId
+    let projectId: string | null = null
+    if (args.projectId !== undefined && args.projectId !== null && args.projectId !== '') {
+      if (typeof args.projectId !== 'string' || !args.projectId.trim()) {
+        throw new Error('Invalid projectId parameter.')
       }
+      const trimmedId = args.projectId.trim()
+      if (!this.core.getProject(trimmedId)) {
+        throw new Error(`Project not found: ${trimmedId}`)
+      }
+      projectId = trimmedId
     }
 
-    const updated =
-      Object.keys(patch).length > 0 ? this.core.updateSession(existing.id, patch) : existing
-    if (Object.keys(patch).length > 0) {
-      this.core.notifySessionWorkspaceMeta(updated)
+    let engine: EngineId | null = null
+    if (args.engine !== undefined && args.engine !== null && args.engine !== '') {
+      if (args.engine !== 'agy' && args.engine !== 'codex') {
+        throw new Error(`Unsupported engine: ${String(args.engine)} (expected "agy" or "codex")`)
+      }
+      engine = args.engine
     }
-    const project = this.core.getProject(updated.projectId)
+
+    const includeArchived = args.includeArchived === true
+    const rawLimit =
+      typeof args.limit === 'number' && Number.isFinite(args.limit)
+        ? Math.floor(args.limit)
+        : DEFAULT_SEARCH_LIMIT
+    const limit = Math.max(1, Math.min(MAX_SEARCH_LIMIT, rawLimit))
+
+    const res = await this.core.searchSessionMessages({
+      query,
+      projectId,
+      engine,
+      includeArchived,
+      includeSideChats: false,
+      limit
+    })
+
     return {
       ok: true,
-      session: formatSessionSummary(updated, project?.name)
+      query: res.query,
+      searchEngine: res.searchEngine ?? 'memory-fallback',
+      totalMatches: res.totalMatches,
+      truncated: res.truncated,
+      scannedSessions: res.scannedSessions,
+      hits: res.hits.map((h) => ({
+        sessionId: h.sessionId,
+        projectId: h.projectId,
+        projectName: h.projectName,
+        sessionTitle: h.sessionTitle,
+        engine: h.engine,
+        archived: h.archived,
+        messageIndex: h.messageIndex,
+        messageId: h.messageId,
+        role: h.role,
+        timestamp: h.timestamp,
+        snippet: h.snippet,
+        matchedField: h.matchedField
+      }))
     }
   }
+
+  // ---------------- Projects, Project Groups & Session Groups ----------------
 
   private handleListProjects(callingSessionId: string): unknown {
     const callingSession = this.core.getSession(callingSessionId)
     const currentProjectId = callingSession?.projectId ?? null
     const ws = this.core.getWorkspace()
+    const projectGroups = [...(ws.projectGroups ?? [])]
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt)
+      .map(formatProjectGroupSummary)
+    const projects = [...ws.projects]
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt)
+      .map((p) => formatProjectSummary(p, currentProjectId))
     return {
       ok: true,
       currentProjectId,
-      projects: ws.projects.map((p) => ({
-        id: p.id,
-        name: p.name,
-        rootPath: p.rootPath,
-        vcsType: p.vcsType,
-        defaultEngine: p.defaultEngine,
-        defaultModel: p.defaultModel,
-        defaultMode: p.defaultMode,
-        isCurrentProject: p.id === currentProjectId
-      }))
+      projectGroups,
+      projects
     }
   }
+
+  private handleManageProjectGroups(
+    callingSessionId: string,
+    args: Record<string, unknown>
+  ): unknown {
+    const callingSession = this.requireMutableCaller(callingSessionId, '管理项目分组')
+    const action = typeof args.action === 'string' ? args.action.trim() : ''
+
+    if (action === 'create') {
+      if (!this.core.createProjectGroup) {
+        throw new Error('Project group creation is not available on this host.')
+      }
+      const name = validateBoundedName(args.name, 'name')
+      const color = args.color !== undefined && args.color !== null ? validateHexColor(args.color) : undefined
+      if (args.collapsed !== undefined && typeof args.collapsed !== 'boolean') {
+        throw new Error('Invalid collapsed parameter: expected a boolean.')
+      }
+      let created = this.core.createProjectGroup({ name, ...(color ? { color } : {}) })
+      if (args.collapsed === true && this.core.updateProjectGroup) {
+        created = this.core.updateProjectGroup(created.id, { collapsed: true })
+      }
+      this.core.notifySessionWorkspaceMeta(callingSession)
+      return {
+        ok: true,
+        action: 'create',
+        group: formatProjectGroupSummary(created)
+      }
+    }
+
+    if (action === 'update') {
+      if (!this.core.updateProjectGroup) {
+        throw new Error('Project group update is not available on this host.')
+      }
+      const groupId = typeof args.groupId === 'string' ? args.groupId.trim() : ''
+      if (!groupId) throw new Error('Missing required parameter: groupId')
+      const ws = this.core.getWorkspace()
+      const existing = (ws.projectGroups ?? []).find((g) => g.id === groupId)
+      if (!existing) throw new Error(`ProjectGroup not found: ${groupId}`)
+
+      const patch: Partial<Pick<ProjectGroup, 'name' | 'color' | 'sortOrder' | 'collapsed'>> = {}
+      if (args.name !== undefined) patch.name = validateBoundedName(args.name, 'name')
+      if (args.color !== undefined) patch.color = validateHexColor(args.color)
+      if (args.collapsed !== undefined) {
+        if (typeof args.collapsed !== 'boolean') {
+          throw new Error('Invalid collapsed parameter: expected a boolean.')
+        }
+        patch.collapsed = args.collapsed
+      }
+      if (args.sortOrder !== undefined) {
+        patch.sortOrder = parseNonNegativeInt(args.sortOrder, 'sortOrder')
+      }
+
+      const updated =
+        Object.keys(patch).length > 0 ? this.core.updateProjectGroup(groupId, patch) : existing
+      if (Object.keys(patch).length > 0) {
+        this.core.notifySessionWorkspaceMeta(callingSession)
+      }
+      return {
+        ok: true,
+        action: 'update',
+        group: formatProjectGroupSummary(updated)
+      }
+    }
+
+    if (action === 'reorder') {
+      if (!this.core.reorderProjectGroups) {
+        throw new Error('Project group reordering is not available on this host.')
+      }
+      if (!Array.isArray(args.orderedIds) || args.orderedIds.length === 0) {
+        throw new Error('Missing required parameter: orderedIds (must be a non-empty array).')
+      }
+      const ws = this.core.getWorkspace()
+      const existingGroups = ws.projectGroups ?? []
+      const existingIds = new Set(existingGroups.map((g) => g.id))
+      const requested: string[] = []
+      const seen = new Set<string>()
+      for (const rawId of args.orderedIds) {
+        if (typeof rawId !== 'string' || !rawId.trim()) {
+          throw new Error('Invalid orderedIds element: expected non-empty string.')
+        }
+        const id = rawId.trim()
+        if (seen.has(id)) throw new Error(`Duplicate groupId in orderedIds: ${id}`)
+        if (!existingIds.has(id)) throw new Error(`ProjectGroup not found: ${id}`)
+        seen.add(id)
+        requested.push(id)
+      }
+      const remaining = existingGroups
+        .filter((g) => !seen.has(g.id))
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt)
+        .map((g) => g.id)
+      const fullOrder = [...requested, ...remaining]
+      this.core.reorderProjectGroups(fullOrder)
+      this.core.notifySessionWorkspaceMeta(callingSession)
+      const updatedGroups = [...(this.core.getWorkspace().projectGroups ?? [])]
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt)
+        .map(formatProjectGroupSummary)
+      return {
+        ok: true,
+        action: 'reorder',
+        projectGroups: updatedGroups
+      }
+    }
+
+    throw new Error(`Unsupported action: "${action}" (expected "create", "update", or "reorder").`)
+  }
+
+  private handleUpdateProject(
+    callingSessionId: string,
+    args: Record<string, unknown>
+  ): unknown {
+    const callingSession = this.requireMutableCaller(callingSessionId, '修改项目配置或分组归属')
+    const security = this.core.getTurnSecurityContext(callingSessionId)
+    const ws = this.core.getWorkspace()
+    const validGroupIds = new Set((ws.projectGroups ?? []).map((g) => g.id))
+
+    if (args.assignments !== undefined) {
+      if (!this.core.reorderProjects) {
+        throw new Error('Batch project assignment is not available on this host.')
+      }
+      if (
+        args.projectId !== undefined ||
+        args.name !== undefined ||
+        args.defaultEngine !== undefined ||
+        args.defaultModel !== undefined ||
+        args.defaultMode !== undefined
+      ) {
+        throw new Error(
+          'Cannot combine batch "assignments" with single-project update fields in the same call.'
+        )
+      }
+      if (!Array.isArray(args.assignments) || args.assignments.length === 0) {
+        throw new Error('Invalid assignments: expected a non-empty array.')
+      }
+      if (args.assignments.length > MAX_BATCH_PROJECT_ASSIGNMENTS) {
+        throw new Error(
+          `Batch assignments exceed maximum size (${MAX_BATCH_PROJECT_ASSIGNMENTS}).`
+        )
+      }
+
+      const seenProjects = new Set<string>()
+      const seenExplicitOrdersByBucket = new Map<string, Set<number>>()
+      const requestedEntries: Array<{
+        id: string
+        groupId: string | null
+        explicitSortOrder?: number
+        inputIndex: number
+      }> = []
+
+      for (let i = 0; i < args.assignments.length; i++) {
+        const rawEntry = args.assignments[i]
+        if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+          throw new Error('Invalid assignment item: expected an object.')
+        }
+        const entry = rawEntry as Record<string, unknown>
+        const pid = typeof entry.projectId === 'string' ? entry.projectId.trim() : ''
+        if (!pid) throw new Error('Assignment item missing valid projectId.')
+        if (seenProjects.has(pid)) throw new Error(`Duplicate projectId in assignments: ${pid}`)
+        if (!this.core.getProject(pid)) throw new Error(`Project not found: ${pid}`)
+        seenProjects.add(pid)
+
+        let groupId: string | null
+        if (entry.groupId === null || entry.groupId === '') {
+          groupId = null
+        } else if (typeof entry.groupId === 'string' && entry.groupId.trim()) {
+          const gid = entry.groupId.trim()
+          if (!validGroupIds.has(gid)) {
+            throw new Error(`ProjectGroup not found: ${gid}`)
+          }
+          groupId = gid
+        } else {
+          throw new Error(`Invalid groupId for project ${pid}: expected string or null.`)
+        }
+
+        const bucketKey = groupId ?? '__ungrouped__'
+        let explicitSortOrder: number | undefined
+        if (entry.sortOrder !== undefined) {
+          explicitSortOrder = parseNonNegativeInt(entry.sortOrder, 'sortOrder')
+          let bucketOrders = seenExplicitOrdersByBucket.get(bucketKey)
+          if (!bucketOrders) {
+            bucketOrders = new Set<number>()
+            seenExplicitOrdersByBucket.set(bucketKey, bucketOrders)
+          }
+          if (bucketOrders.has(explicitSortOrder)) {
+            throw new Error(
+              `Duplicate sortOrder (${explicitSortOrder}) within target group "${groupId ?? 'ungrouped'}".`
+            )
+          }
+          bucketOrders.add(explicitSortOrder)
+        }
+
+        requestedEntries.push({
+          id: pid,
+          groupId,
+          ...(explicitSortOrder !== undefined ? { explicitSortOrder } : {}),
+          inputIndex: i
+        })
+      }
+
+      // Compute contiguous, collision-free sortOrder across all members of every touched group
+      const touchedGroups = new Set<string | null>()
+      for (const req of requestedEntries) {
+        touchedGroups.add(req.groupId)
+        const prev = this.core.getProject(req.id)
+        if (prev && prev.groupId !== req.groupId) {
+          touchedGroups.add(prev.groupId)
+        }
+      }
+
+      const reorderItems: Array<{ id: string; groupId: string | null; sortOrder: number }> = []
+      for (const groupId of touchedGroups) {
+        const assignedHere = requestedEntries.filter((e) => e.groupId === groupId)
+        const untouchedHere = ws.projects
+          .filter((p) => p.groupId === groupId && !seenProjects.has(p.id))
+          .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt)
+
+        const explicitAssigned = assignedHere
+          .filter((e) => e.explicitSortOrder !== undefined)
+          .sort((a, b) => a.explicitSortOrder! - b.explicitSortOrder! || a.inputIndex - b.inputIndex)
+        const implicitAssigned = assignedHere
+          .filter((e) => e.explicitSortOrder === undefined)
+          .sort((a, b) => a.inputIndex - b.inputIndex)
+
+        const baseQueue: string[] = [
+          ...implicitAssigned.map((e) => e.id),
+          ...untouchedHere.map((p) => p.id)
+        ]
+        const finalIds: string[] = [...baseQueue]
+        for (const item of explicitAssigned) {
+          const insertIdx = Math.min(item.explicitSortOrder!, finalIds.length)
+          finalIds.splice(insertIdx, 0, item.id)
+        }
+
+        finalIds.forEach((id, idx) => {
+          reorderItems.push({ id, groupId, sortOrder: idx })
+        })
+      }
+
+      this.core.reorderProjects(reorderItems)
+      this.core.notifySessionWorkspaceMeta(callingSession)
+
+      const updatedProjects = requestedEntries
+        .map((item) => this.core.getProject(item.id))
+        .filter((p): p is Project => p !== null)
+        .map((p) => formatProjectSummary(p, callingSession.projectId))
+
+      return {
+        ok: true,
+        updatedCount: updatedProjects.length,
+        projects: updatedProjects
+      }
+    }
+
+    if (security.isRemoteTriggered) {
+      throw new Error(
+        '远端受控策略禁止通过宿主 MCP 修改单项目配置（仅允许桌面本地修改或使用 assignments 批量整理分组）。'
+      )
+    }
+
+    if (!this.core.updateProject) {
+      throw new Error('Project update is not available on this host.')
+    }
+    const projectId =
+      typeof args.projectId === 'string' && args.projectId.trim()
+        ? args.projectId.trim()
+        : callingSession.projectId
+    const existing = this.core.getProject(projectId)
+    if (!existing) throw new Error(`Project not found: ${projectId}`)
+
+    const patch: Partial<
+      Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine' | 'defaultModel' | 'defaultMode'>
+    > = {}
+    let warning: string | undefined
+
+    if (args.name !== undefined) {
+      patch.name = validateBoundedName(args.name, 'name', MAX_PROJECT_NAME_CHARS)
+    }
+    if (args.groupId !== undefined) {
+      if (args.groupId === null || args.groupId === '') {
+        patch.groupId = null
+      } else if (typeof args.groupId === 'string' && args.groupId.trim()) {
+        const gid = args.groupId.trim()
+        if (!validGroupIds.has(gid)) throw new Error(`ProjectGroup not found: ${gid}`)
+        patch.groupId = gid
+      } else {
+        throw new Error('Invalid groupId: expected a string or null.')
+      }
+    }
+    if (args.sortOrder !== undefined) {
+      patch.sortOrder = parseNonNegativeInt(args.sortOrder, 'sortOrder')
+    }
+    if (args.defaultEngine !== undefined) {
+      if (args.defaultEngine !== 'agy' && args.defaultEngine !== 'codex') {
+        throw new Error(
+          `Unsupported defaultEngine: ${String(args.defaultEngine)} (expected "agy" or "codex")`
+        )
+      }
+      patch.defaultEngine = args.defaultEngine
+    }
+    if (args.defaultModel !== undefined) {
+      if (args.defaultModel === null || args.defaultModel === '') {
+        patch.defaultModel = null
+      } else if (typeof args.defaultModel === 'string' && args.defaultModel.trim()) {
+        const trimmedModel = args.defaultModel.trim()
+        const engineForModel = patch.defaultEngine ?? existing.defaultEngine
+        const resolved = resolveTierAliasModel(
+          trimmedModel,
+          engineForModel,
+          this.core.getCachedEngineModels(engineForModel)
+        )
+        if (!resolved && engineForModel === 'agy' && isAgyTierAlias(trimmedModel)) {
+          throw new Error(
+            `模型别名「${trimmedModel}」当前无法解析为已缓存的 agy 模型 ID，请先调用 get_engine_status(refreshModels: true) 或传入完整模型 ID。`
+          )
+        }
+        patch.defaultModel = resolved ?? trimmedModel
+      } else {
+        throw new Error('Invalid defaultModel: expected a string or null.')
+      }
+    }
+    if (args.defaultMode !== undefined) {
+      if (args.defaultMode === null || args.defaultMode === '') {
+        const inheritedGlobalMode = this.core.getGlobalDefaultMode?.() ?? 'approve-edits'
+        const globalCheck = clampPrivilegeMode({
+          callingMode: callingSession.mode,
+          security,
+          requestedMode: inheritedGlobalMode,
+          fallbackMode: inheritedGlobalMode
+        })
+        if (globalCheck.warning) {
+          throw new Error(
+            `当前全局默认权限（${inheritedGlobalMode}）高于调用会话权限（${callingSession.mode}），禁止清空项目 defaultMode 以免间接提权。`
+          )
+        }
+        patch.defaultMode = null
+      } else {
+        const parsedMode = normalizeNullableUnifiedMode(args.defaultMode)
+        if (!parsedMode) {
+          throw new Error(`Unsupported defaultMode: ${String(args.defaultMode)}`)
+        }
+        const clamped = clampPrivilegeMode({
+          callingMode: callingSession.mode,
+          security,
+          requestedMode: parsedMode,
+          fallbackMode: parsedMode
+        })
+        patch.defaultMode = clamped.mode ?? parsedMode
+        warning = clamped.warning
+      }
+    }
+
+    const updated =
+      Object.keys(patch).length > 0 ? this.core.updateProject(existing.id, patch) : existing
+    if (Object.keys(patch).length > 0) {
+      this.core.notifySessionWorkspaceMeta(callingSession)
+    }
+
+    return {
+      ok: true,
+      project: formatProjectSummary(updated, callingSession.projectId),
+      ...(warning ? { warning } : {})
+    }
+  }
+
+  private handleManageSessionGroups(
+    callingSessionId: string,
+    args: Record<string, unknown>
+  ): unknown {
+    const callingSession = this.requireMutableCaller(callingSessionId, '管理会话分组')
+    const action = typeof args.action === 'string' ? args.action.trim() : ''
+
+    if (action === 'create') {
+      if (!this.core.createSessionGroup) {
+        throw new Error('Session group creation is not available on this host.')
+      }
+      const targetProjectId =
+        typeof args.projectId === 'string' && args.projectId.trim()
+          ? args.projectId.trim()
+          : callingSession.projectId
+      if (!this.core.getProject(targetProjectId)) {
+        throw new Error(`Project not found: ${targetProjectId}`)
+      }
+      const name = validateBoundedName(args.name, 'name')
+      if (args.collapsed !== undefined && typeof args.collapsed !== 'boolean') {
+        throw new Error('Invalid collapsed parameter: expected a boolean.')
+      }
+      let created = this.core.createSessionGroup({ projectId: targetProjectId, name })
+      if (args.collapsed === true && this.core.updateSessionGroup) {
+        created = this.core.updateSessionGroup(created.id, { collapsed: true })
+      }
+      this.core.notifySessionWorkspaceMeta(callingSession)
+      return {
+        ok: true,
+        action: 'create',
+        group: formatSessionGroupSummary(created)
+      }
+    }
+
+    if (action === 'update') {
+      if (!this.core.updateSessionGroup) {
+        throw new Error('Session group update is not available on this host.')
+      }
+      const groupId = typeof args.groupId === 'string' ? args.groupId.trim() : ''
+      if (!groupId) throw new Error('Missing required parameter: groupId')
+      const ws = this.core.getWorkspace()
+      const existing = ws.sessionGroups.find((g) => g.id === groupId)
+      if (!existing) throw new Error(`SessionGroup not found: ${groupId}`)
+
+      const patch: Partial<Pick<SessionGroup, 'name' | 'sortOrder' | 'collapsed' | 'archivedAt'>> =
+        {}
+      if (args.name !== undefined) patch.name = validateBoundedName(args.name, 'name')
+      if (args.collapsed !== undefined) {
+        if (typeof args.collapsed !== 'boolean') {
+          throw new Error('Invalid collapsed parameter: expected a boolean.')
+        }
+        patch.collapsed = args.collapsed
+      }
+      if (args.archived !== undefined) {
+        if (typeof args.archived !== 'boolean') {
+          throw new Error('Invalid archived parameter: expected a boolean.')
+        }
+        patch.archivedAt = args.archived ? this.now() : null
+      }
+      if (args.sortOrder !== undefined) {
+        patch.sortOrder = parseNonNegativeInt(args.sortOrder, 'sortOrder')
+      }
+
+      const updated =
+        Object.keys(patch).length > 0 ? this.core.updateSessionGroup(groupId, patch) : existing
+      if (Object.keys(patch).length > 0) {
+        this.core.notifySessionWorkspaceMeta(callingSession)
+      }
+      return {
+        ok: true,
+        action: 'update',
+        group: formatSessionGroupSummary(updated)
+      }
+    }
+
+    if (action === 'reorder') {
+      if (!this.core.reorderSessionGroups) {
+        throw new Error('Session group reordering is not available on this host.')
+      }
+      const targetProjectId =
+        typeof args.projectId === 'string' && args.projectId.trim()
+          ? args.projectId.trim()
+          : callingSession.projectId
+      if (!this.core.getProject(targetProjectId)) {
+        throw new Error(`Project not found: ${targetProjectId}`)
+      }
+      if (!Array.isArray(args.orderedIds) || args.orderedIds.length === 0) {
+        throw new Error('Missing required parameter: orderedIds (must be a non-empty array).')
+      }
+      const ws = this.core.getWorkspace()
+      const projectGroups = ws.sessionGroups.filter((g) => g.projectId === targetProjectId)
+      const validIds = new Set(projectGroups.map((g) => g.id))
+      const requested: string[] = []
+      const seen = new Set<string>()
+      for (const rawId of args.orderedIds) {
+        if (typeof rawId !== 'string' || !rawId.trim()) {
+          throw new Error('Invalid orderedIds element: expected non-empty string.')
+        }
+        const id = rawId.trim()
+        if (seen.has(id)) throw new Error(`Duplicate groupId in orderedIds: ${id}`)
+        if (!validIds.has(id)) {
+          throw new Error(`SessionGroup not found in project: ${id}`)
+        }
+        seen.add(id)
+        requested.push(id)
+      }
+      const remaining = projectGroups
+        .filter((g) => !seen.has(g.id))
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt)
+        .map((g) => g.id)
+      const fullOrder = [...requested, ...remaining]
+      this.core.reorderSessionGroups(targetProjectId, fullOrder)
+      this.core.notifySessionWorkspaceMeta(callingSession)
+      const updatedGroups = this.core
+        .getWorkspace()
+        .sessionGroups.filter((g) => g.projectId === targetProjectId)
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt)
+        .map(formatSessionGroupSummary)
+      return {
+        ok: true,
+        action: 'reorder',
+        projectId: targetProjectId,
+        sessionGroups: updatedGroups
+      }
+    }
+
+    throw new Error(`Unsupported action: "${action}" (expected "create", "update", or "reorder").`)
+  }
+
+  // ---------------- Worktrees, Review Context & Engine Status ----------------
 
   private async handleListWorktrees(
     callingSessionId: string,
     args: Record<string, unknown>
   ): Promise<unknown> {
-    const callingSession = this.core.getSession(callingSessionId)
-    if (!callingSession) {
-      throw new Error(`Calling session not found: ${callingSessionId}`)
-    }
+    const callingSession = this.requireCallingSession(callingSessionId)
     const targetProjectId =
       typeof args.projectId === 'string' && args.projectId.trim()
         ? args.projectId.trim()
@@ -1458,7 +1785,7 @@ export class PatchbayHostMcpServer {
     const mainKey = normalizeWorktreePathKey(mainWorktree?.path ?? targetProject.rootPath)
     const boundByKey = new Map<string, string[]>()
     for (const s of ws.sessions) {
-      if (s.projectId !== targetProject.id || s.tags.includes(SIDE_CHAT_INTERNAL_TAG)) continue
+      if (s.projectId !== targetProject.id || isSideChatSession(s)) continue
       const key = s.worktreePath?.trim() ? normalizeWorktreePathKey(s.worktreePath) : mainKey
       if (!key) continue
       const list = boundByKey.get(key)
@@ -1492,6 +1819,194 @@ export class PatchbayHostMcpServer {
         mergeStatus: w.mergeStatus,
         boundSessionIds: boundByKey.get(normalizeWorktreePathKey(w.path)) ?? []
       }))
+    }
+  }
+
+  private async handleGetSessionReview(
+    callingSessionId: string,
+    args: Record<string, unknown>
+  ): Promise<unknown> {
+    this.requireCallingSession(callingSessionId)
+    const targetId =
+      typeof args.sessionId === 'string' && args.sessionId.trim()
+        ? args.sessionId.trim()
+        : callingSessionId
+    const session = this.core.getSession(targetId)
+    if (!session || isSideChatSession(session)) {
+      throw new Error(`Session not found: ${targetId}`)
+    }
+    const project = this.core.getProject(session.projectId)
+
+    const includeDiffs = args.includeDiffs !== false
+    const includeHandoffs = args.includeHandoffs !== false
+    const includeLineage = args.includeLineage !== false
+    const handoffFileName =
+      typeof args.handoffFileName === 'string' && args.handoffFileName.trim()
+        ? args.handoffFileName.trim()
+        : undefined
+
+    let diffs: FileDiffSummary[] | undefined
+    let diffTotals:
+      | {
+          totalFiles: number
+          pendingFiles: number
+          totalAddedLines: number
+          totalRemovedLines: number
+          conflictCount: number
+        }
+      | undefined
+    if (includeDiffs && this.core.listSessionDiffs) {
+      diffs = await this.core.listSessionDiffs(session.id)
+      diffTotals = {
+        totalFiles: diffs.length,
+        pendingFiles: diffs.filter((d) => d.status !== 'accepted' && d.status !== 'reverted').length,
+        totalAddedLines: diffs.reduce((acc, d) => acc + d.addedLineCount, 0),
+        totalRemovedLines: diffs.reduce((acc, d) => acc + d.removedLineCount, 0),
+        conflictCount: diffs.filter((d) => d.externalConflict).length
+      }
+    }
+
+    let handoffs: HandoffFileMeta[] | undefined
+    if (includeHandoffs && this.core.listSessionHandoffs) {
+      handoffs = this.core.listSessionHandoffs(session.id)
+    }
+
+    let handoffDocument:
+      | { fileName: string; sizeBytes: number; truncated: boolean; content: string }
+      | undefined
+    if (handoffFileName) {
+      if (!this.core.readSessionHandoff) {
+        throw new Error('Reading session handoffs is not available on this host.')
+      }
+      const doc = await this.core.readSessionHandoff(
+        session.id,
+        handoffFileName,
+        MAX_HANDOFF_CONTENT_CHARS * 4 + 64
+      )
+      const truncated = doc.bytesTruncated === true || doc.content.length > MAX_HANDOFF_CONTENT_CHARS
+      handoffDocument = {
+        fileName: doc.fileName,
+        sizeBytes: doc.size,
+        truncated,
+        content: doc.content.length > MAX_HANDOFF_CONTENT_CHARS
+          ? doc.content.slice(0, MAX_HANDOFF_CONTENT_CHARS)
+          : doc.content
+      }
+    }
+
+    let lineage:
+      | {
+          parent: ReturnType<typeof formatSessionSummary> | null
+          children: Array<ReturnType<typeof formatSessionSummary>>
+          handoffFileName: string | null
+        }
+      | undefined
+    if (includeLineage && this.core.getSessionLineage) {
+      const rawLineage = this.core.getSessionLineage(session.id)
+      const parent =
+        rawLineage.parent && !isSideChatSession(rawLineage.parent)
+          ? formatSessionSummary(
+              rawLineage.parent,
+              this.core.getProject(rawLineage.parent.projectId)?.name
+            )
+          : null
+      const children = rawLineage.children
+        .filter((c) => !isSideChatSession(c))
+        .map((c) => formatSessionSummary(c, this.core.getProject(c.projectId)?.name))
+      lineage = {
+        parent,
+        children,
+        handoffFileName: rawLineage.handoffFileName
+      }
+    }
+
+    return {
+      ok: true,
+      session: formatSessionSummary(session, project?.name),
+      ...(diffs !== undefined ? { diffTotals, diffs } : {}),
+      ...(handoffs !== undefined ? { handoffs } : {}),
+      ...(handoffDocument !== undefined ? { handoffDocument } : {}),
+      ...(lineage !== undefined ? { lineage } : {})
+    }
+  }
+
+  private async handleGetEngineStatus(
+    callingSessionId: string,
+    args: Record<string, unknown>
+  ): Promise<unknown> {
+    this.requireCallingSession(callingSessionId)
+
+    let targetEngines: EngineId[] = ['agy', 'codex']
+    if (args.engine !== undefined && args.engine !== null && args.engine !== '') {
+      if (args.engine !== 'agy' && args.engine !== 'codex') {
+        throw new Error(`Unsupported engine: ${String(args.engine)} (expected "agy" or "codex")`)
+      }
+      targetEngines = [args.engine]
+    }
+    const refreshModels = args.refreshModels === true
+    const refreshQuotas = args.refreshQuotas === true
+
+    const targetSessionId =
+      typeof args.sessionId === 'string' && args.sessionId.trim()
+        ? args.sessionId.trim()
+        : callingSessionId
+    const targetSession = this.core.getSession(targetSessionId)
+    if (!targetSession || isSideChatSession(targetSession)) {
+      throw new Error(`Session not found: ${targetSessionId}`)
+    }
+
+    const modelsByEngine = new Map<EngineId, ModelOption[]>()
+    for (const eng of targetEngines) {
+      if (refreshModels && this.core.listEngineModels) {
+        modelsByEngine.set(eng, await this.core.listEngineModels(eng, { refresh: true }))
+      } else {
+        modelsByEngine.set(eng, this.core.getCachedEngineModels(eng))
+      }
+    }
+
+    let quotaSnapshots: EngineQuotaSnapshot[] = []
+    if (refreshQuotas && this.core.refreshEngineQuotas) {
+      quotaSnapshots = await this.core.refreshEngineQuotas(targetEngines)
+    } else if (this.core.getCachedEngineQuotas) {
+      quotaSnapshots = this.core.getCachedEngineQuotas()
+    }
+    const quotaByEngine = new Map(quotaSnapshots.map((q) => [q.engine, q]))
+
+    const engines = targetEngines.map((eng) => {
+      const models = (modelsByEngine.get(eng) ?? []).map((m) => ({
+        id: m.id,
+        label: m.label,
+        ...(m.isDefault ? { isDefault: true } : {}),
+        ...(m.thoughtLevels?.length ? { thoughtLevels: m.thoughtLevels } : {}),
+        ...(m.defaultThoughtLevel ? { defaultThoughtLevel: m.defaultThoughtLevel } : {}),
+        ...(m.serviceTiers?.length ? { serviceTiers: m.serviceTiers } : {})
+      }))
+      const quota = quotaByEngine.get(eng)
+      return {
+        engine: eng,
+        modelCount: models.length,
+        models,
+        quota: quota
+          ? {
+              updatedAt: quota.updatedAt,
+              rateLimit: quota.rateLimit
+            }
+          : {
+              updatedAt: null,
+              rateLimit: null
+            }
+      }
+    })
+
+    const sessionUsage = this.core.getSessionUsageSummary
+      ? this.core.getSessionUsageSummary(targetSession.id)
+      : null
+
+    return {
+      ok: true,
+      engines,
+      sessionId: targetSession.id,
+      sessionUsage
     }
   }
 }
