@@ -113,6 +113,25 @@ export interface AgyAcpAdapterOptions extends StdioAdapterOptions {
 
 export class AgyAcpAdapter implements IAgentAdapter {
   private readonly abortRequested = new Set<string>()
+  private readonly promptSeq = new Map<string, number>()
+  private readonly abortedUpToSeq = new Map<string, number>()
+  private readonly closedUpToSeq = new Map<string, number>()
+
+  private isPromptAbortedOrSuperseded(sessionId: string, myPromptSeq: number): boolean {
+    return (
+      (this.abortedUpToSeq.get(sessionId) ?? 0) >= myPromptSeq ||
+      (this.promptSeq.get(sessionId) ?? 0) !== myPromptSeq
+    )
+  }
+
+  private assertPromptNotClosed(sessionId: string, myPromptSeq: number): void {
+    if (
+      (this.closedUpToSeq.get(sessionId) ?? 0) >= myPromptSeq &&
+      !this.isPromptAbortedOrSuperseded(sessionId, myPromptSeq)
+    ) {
+      throw new Error('Agy session closed during prompt execution')
+    }
+  }
   private readonly closedGenerations = new Map<string, number>()
   private disposed = false
   public readonly engine = 'agy' as const
@@ -247,14 +266,18 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
   private async ensureSessionInternal(
     params: AgentStartSessionParams & { requireResume?: boolean },
-    callbacks: AgentAdapterCallbacks
+    callbacks: AgentAdapterCallbacks,
+    inheritedExpectedGen?: number
   ): Promise<string> {
     if (this.disposed) {
       throw new Error('AgyAcpAdapter is disposed')
     }
     const wantTurbo = params.mode === 'turbo'
     const existing = this.sessions.get(params.sessionId)
-    let expectedGen = this.closedGenerations.get(params.sessionId) ?? 0
+    let expectedGen = inheritedExpectedGen ?? (this.closedGenerations.get(params.sessionId) ?? 0)
+    if (this.isStaleSession(params.sessionId, expectedGen)) {
+      throw new Error('AgyAcpAdapter closed or disposed before session start')
+    }
     if (existing && existing.client.isRunning()) {
       if (existing.turboProcess === wantTurbo) {
         existing.callbacks = callbacks
@@ -262,7 +285,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
       }
       const preservedExternalId = existing.externalSessionId
       expectedGen += 1
-      await this.closeSession(params.sessionId)
+      await this.closeSessionInternal(params.sessionId, true)
       if (this.isStaleSession(params.sessionId, expectedGen)) {
         throw new Error('AgyAcpAdapter closed or disposed during mode process switch')
       }
@@ -535,12 +558,17 @@ export class AgyAcpAdapter implements IAgentAdapter {
         if (pendingMode !== undefined) {
           this.pendingModes.delete(params.sessionId)
           if ((pendingMode === 'turbo') !== runtime.turboProcess) {
+            runtimeHolder.current = null
+            // Keep `startingClients` occupied while killing the superseded client so concurrent
+            // `closeSession` / eviction calls observe this startup and increment `closedGenerations`.
+            await client.kill().catch(() => {})
             if (this.startingClients.get(params.sessionId) === client) {
               this.startingClients.delete(params.sessionId)
             }
-            runtimeHolder.current = null
-            await client.kill().catch(() => {})
             this.clients.delete(client)
+            if (this.isStaleSession(params.sessionId, expectedGen)) {
+              throw new Error('Agy session closed or adapter disposed during mode process restart')
+            }
             return this.ensureSessionInternal(
               {
                 ...params,
@@ -549,7 +577,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
                 thoughtLevel: runtime.confirmedThoughtLevel,
                 externalSessionId
               },
-              callbacks
+              callbacks,
+              expectedGen
             )
           }
           if (pendingMode !== runtime.mode) {
@@ -594,6 +623,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
       return externalSessionId
     } catch (err) {
+      this.pendingModes.delete(params.sessionId)
       if (this.startingClients.get(params.sessionId) === client) {
         this.startingClients.delete(params.sessionId)
       }
@@ -607,6 +637,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
   }
 
   async sendPrompt(params: AgentPromptParams, callbacks: AgentAdapterCallbacks): Promise<void> {
+    const myPromptSeq = (this.promptSeq.get(params.sessionId) ?? 0) + 1
+    this.promptSeq.set(params.sessionId, myPromptSeq)
     this.abortRequested.delete(params.sessionId)
     const modeSeqBeforeEnsure = this.modeUpdateSeq.get(params.sessionId) ?? 0
     const { model: resolvedModel, thoughtLevel: resolvedThoughtLevel } =
@@ -623,9 +655,10 @@ export class AgyAcpAdapter implements IAgentAdapter {
       },
       callbacks
     )
+    if (this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)) return
+    this.assertPromptNotClosed(params.sessionId, myPromptSeq)
     let runtime = this.sessions.get(params.sessionId)
     if (!runtime) throw new Error('agy session runtime missing after initialization')
-    if (this.abortRequested.has(params.sessionId)) return
     runtime.callbacks = callbacks
     let reusedExistingRuntime = Boolean(preExistingRuntime && runtime === preExistingRuntime)
     const turnId = crypto.randomUUID()
@@ -635,6 +668,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
     for (let attempt = 0; attempt < 2; attempt++) {
       let retryWithReloadedRuntime = false
       try {
+        // Protect runtime from idle eviction and mid-turn setMode process restarts while pre-prompt RPCs run.
+        runtime.hasActiveTurn = true
         if (
           (this.modeUpdateSeq.get(params.sessionId) ?? 0) === modeSeqBeforeEnsure &&
           runtime.mode !== params.mode
@@ -650,8 +685,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
           await this.applyThoughtLevel(runtime, resolvedThoughtLevel)
         }
 
-        if (this.abortRequested.has(params.sessionId)) return
-        runtime.hasActiveTurn = true
+        if (this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)) return
+        this.assertPromptNotClosed(params.sessionId, myPromptSeq)
         runtime.activeTurnForceApproval = params.forceApproval === true
         runtime.lastStepsSignature = undefined
         runtime.lastFocusText = undefined
@@ -752,7 +787,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
             hasQuestionsOutput: Boolean(runtime.activeTurnHasQuestionsOutput),
             toolCallCount: runtime.activeTurnToolCallIds?.size ?? 0,
             readOnlyBlockedTools: runtime.activeTurnReadOnlyBlockedTools ?? [],
-            abortedByUser: this.abortRequested.has(params.sessionId)
+            abortedByUser: this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)
           })
         if (prematureWarning) {
           callbacks.onEvent(params.sessionId, {
@@ -777,7 +812,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
           runtime.supportsLoadSession &&
           Boolean(runtime.externalSessionId) &&
           !runtime.activeTurnOutputEmitted &&
-          !this.abortRequested.has(params.sessionId) &&
+          !this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq) &&
           isAgySessionNotFoundError(err)
 
         if (canAutoReloadStaleSession) {
@@ -804,7 +839,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
               callbacks
             )
           } catch (reloadErr) {
-            if (this.abortRequested.has(params.sessionId)) return
+            if (this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)) return
             const classifiedReload = classifyAgyRpcError(reloadErr)
             callbacks.onEvent(params.sessionId, {
               type: 'error',
@@ -816,7 +851,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
             throw reloadErr
           }
 
-          if (this.abortRequested.has(params.sessionId)) return
+          if (this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)) return
           const reloadedRuntime = this.sessions.get(params.sessionId)
           if (!reloadedRuntime) {
             throw new Error('agy session runtime missing after stale-session reload')
@@ -828,7 +863,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
             '检测到 Antigravity 底层工作进程连接失效，已自动重启进程并恢复原会话上下文。'
           retryWithReloadedRuntime = true
         } else {
-          if (!runtime.terminalErrorEmitted && this.sessions.get(params.sessionId) === runtime) {
+          const ownsPrompt = this.promptSeq.get(params.sessionId) === myPromptSeq
+          if (ownsPrompt && !runtime.terminalErrorEmitted && this.sessions.get(params.sessionId) === runtime) {
             const classified = classifyAgyRpcError(err)
             if (classified.retireSession) {
               runtime.terminalErrorEmitted = true
@@ -845,10 +881,12 @@ export class AgyAcpAdapter implements IAgentAdapter {
               fatal: classified.fatal
             })
           }
+          if (!ownsPrompt) return
           throw err
         }
       } finally {
-        if (!retryWithReloadedRuntime) {
+        const ownsPrompt = this.promptSeq.get(params.sessionId) === myPromptSeq
+        if (!retryWithReloadedRuntime && ownsPrompt) {
           this.cancelPendingApprovals(runtime)
           runtime.hasActiveTurn = false
           runtime.activeTurnForceApproval = false
@@ -866,7 +904,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
     this.modeUpdateSeq.set(sessionId, ++this.nextModeSeq)
     const runtime = this.sessions.get(sessionId)
     if (!runtime || !runtime.client.isRunning()) {
-      if (this.startingClients.has(sessionId)) {
+      if (this.startingClients.has(sessionId) || this.ensuringSessions.has(sessionId)) {
         this.pendingModes.set(sessionId, mode)
       }
       return
@@ -966,6 +1004,8 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
   async abortTurn(sessionId: string): Promise<void> {
     this.abortRequested.add(sessionId)
+    const currentSeq = this.promptSeq.get(sessionId) ?? 0
+    this.abortedUpToSeq.set(sessionId, Math.max(this.abortedUpToSeq.get(sessionId) ?? 0, currentSeq))
     const runtime = this.sessions.get(sessionId)
     if (!runtime) return
     this.cancelPendingApprovals(runtime)
@@ -1327,6 +1367,10 @@ export class AgyAcpAdapter implements IAgentAdapter {
   }
 
   async closeSession(sessionId: string): Promise<void> {
+    await this.closeSessionInternal(sessionId, false)
+  }
+
+  private async closeSessionInternal(sessionId: string, preservePromptSeq: boolean): Promise<void> {
     this.closedGenerations.set(sessionId, (this.closedGenerations.get(sessionId) ?? 0) + 1)
     this.pendingModes.delete(sessionId)
     const starting = this.startingClients.get(sessionId)
@@ -1335,6 +1379,12 @@ export class AgyAcpAdapter implements IAgentAdapter {
       await starting.kill()
     }
     this.abortRequested.delete(sessionId)
+    if (!preservePromptSeq) {
+      const currentSeq = this.promptSeq.get(sessionId) ?? 0
+      if (currentSeq > 0) {
+        this.closedUpToSeq.set(sessionId, Math.max(this.closedUpToSeq.get(sessionId) ?? 0, currentSeq))
+      }
+    }
     const runtime = this.sessions.get(sessionId)
     if (!runtime) return
     this.retireRuntime(runtime)

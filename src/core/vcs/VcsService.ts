@@ -225,9 +225,20 @@ export class VcsService {
               await provider.revertFile(repoPath, relPath)
             }
           } finally {
-            if (item.meta.indexMode !== undefined) item.meta.afterIndex = await this.git.indexSignature(repoPath, relPath)
-            item.meta.afterDiskSha256 = await fingerprintAsync(item.absPath)
-            await fs.promises.writeFile(trashPath + '.meta.json', JSON.stringify(item.meta))
+            try {
+              item.meta.afterDiskSha256 = await fingerprintAsync(item.absPath)
+              await fs.promises.writeFile(trashPath + '.meta.json', JSON.stringify(item.meta))
+            } catch {
+              // Do not mask the primary revertFile error if disk/metadata is transiently locked
+            }
+            if (item.meta.indexMode !== undefined && typeof item.meta.afterDiskSha256 === 'string') {
+              try {
+                item.meta.afterIndex = await this.git.indexSignature(repoPath, relPath)
+                await fs.promises.writeFile(trashPath + '.meta.json', JSON.stringify(item.meta))
+              } catch {
+                // Keep valid afterDiskSha256 metadata on disk even if git index is transiently locked
+              }
+            }
           }
         }
         return prepared.map(item => item.result)

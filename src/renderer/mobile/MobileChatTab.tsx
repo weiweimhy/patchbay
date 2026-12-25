@@ -70,6 +70,7 @@ interface MobileChatTabProps {
   readOnlyDegraded?: boolean
   onBackToBoard?: () => void
   onOpenChanges?: () => void
+  onOpenFile?: (projectId: string, relPath: string) => void
   onComposerFocusChange?: (focused: boolean) => void
 }
 
@@ -479,6 +480,7 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   readOnlyDegraded = false,
   onBackToBoard,
   onOpenChanges,
+  onOpenFile,
   onComposerFocusChange
 }) => {
   const { projects, sessions, activeSessionId, refreshWorkspace, selectSession } = useWorkspaceStore(
@@ -498,11 +500,13 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
     isSendingInStore,
     isResuming,
     sessionError,
+    sessionLoadError,
     recoverableError,
     loadSession,
     sendPrompt,
     setMode,
     respondApproval,
+    respondUserInput,
     abortTurn,
     forceStopSession,
     resumeSession,
@@ -516,11 +520,13 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
       isSendingInStore: activeSessionId ? Boolean(s.sendingBySession[activeSessionId]) : false,
       isResuming: activeSessionId ? Boolean(s.resumingBySession[activeSessionId]) : false,
       sessionError: activeSessionId ? s.errorBySession[activeSessionId] ?? null : null,
+      sessionLoadError: activeSessionId ? s.sessionLoadErrorBySession[activeSessionId] ?? null : null,
       recoverableError: activeSessionId ? s.recoverableErrorBySession[activeSessionId] ?? null : null,
       loadSession: s.loadSession,
       sendPrompt: s.sendPrompt,
       setMode: s.setMode,
       respondApproval: s.respondApproval,
+      respondUserInput: s.respondUserInput,
       abortTurn: s.abortTurn,
       forceStopSession: s.forceStopSession,
       resumeSession: s.resumeSession,
@@ -719,11 +725,27 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
   const isSending = activeSessionId
     ? Boolean(isSendingInStore || activeSession?.status === 'running')
     : false
+  const streamingParsedQuestions = useMemo(
+    () => (streaming?.questions?.length ? normalizeQuestionItems(streaming.questions) : []),
+    [streaming?.questions]
+  )
+  const activeStreamingQuestionRequest = useMemo(
+    () =>
+      streaming?.questionRequestId && streamingParsedQuestions.length > 0
+        ? {
+            requestId: streaming.questionRequestId,
+            questions: streamingParsedQuestions
+          }
+        : null,
+    [streaming?.questionRequestId, streamingParsedQuestions]
+  )
   const canStopTurn = activeSessionId
     ? Boolean(
         isSending ||
           activeSession?.status === 'waiting-approval' ||
-          approvals.length > 0
+          activeSession?.status === 'waiting-input' ||
+          approvals.length > 0 ||
+          activeStreamingQuestionRequest
       )
     : false
 
@@ -803,10 +825,29 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
       setRetryingTurn(false)
     }
   }
+  const activeQuestionDockKey =
+    activeStreamingQuestionRequest?.requestId ?? activePendingQuestions?.messageId ?? null
   const [questionDockCollapsed, setQuestionDockCollapsed] = useState(false)
   useEffect(() => {
     setQuestionDockCollapsed(false)
-  }, [activeSessionId, activePendingQuestions?.messageId])
+  }, [activeSessionId, activeQuestionDockKey])
+
+  const handleSubmitStreamingQuestionAnswers = async (
+    answersByQuestionId: Record<string, string[]>
+  ): Promise<boolean> => {
+    if (!activeSession || !activeStreamingQuestionRequest || readOnlyDegraded) return false
+    const targetSessionId = activeSession.id
+    setLocalError(null)
+    const ok = await respondUserInput(
+      targetSessionId,
+      activeStreamingQuestionRequest.requestId,
+      answersByQuestionId
+    )
+    if (!ok && mountedRef.current && activeSessionIdRef.current === targetSessionId) {
+      setLocalError('提交问题回答失败，请重试。')
+    }
+    return ok
+  }
 
   const handleSubmitQuestionAnswers = async (answerPromptText: string): Promise<boolean> => {
     const trimmed = answerPromptText.trim()
@@ -1154,6 +1195,10 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
 
     if (!target.closest('.md-body a')) return
     void handleMarkdownLink(event, activeProject?.id, (rel, range) => {
+      if (onOpenFile && activeProject?.id) {
+        onOpenFile(activeProject.id, rel)
+        return
+      }
       setLinkLocation(
         `${activeProject?.name} / ${rel}${range.startLine ? ':' + range.startLine : ''}`
       )
@@ -1293,6 +1338,21 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
           {(localError || (sessionError && !recoverableError)) && (
             <div className="mobile-error-banner mobile-dismissible-banner">
               <span>{localError ?? sessionError}</span>
+              {sessionLoadError && !localError && (
+                <button
+                  type="button"
+                  className="ghost mobile-link-action-btn"
+                  onClick={() => {
+                    void loadSession(activeSession.id).catch((err) => {
+                      if (mountedRef.current && activeSessionIdRef.current === activeSession.id) {
+                        setLocalError(err instanceof Error ? err.message : String(err))
+                      }
+                    })
+                  }}
+                >
+                  重新同步
+                </button>
+              )}
               {localError && (
                 <button
                   type="button"
@@ -1548,19 +1608,32 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
       )}
 
       {/* Interactive Ask-Question Dock above mobile composer */}
-      {activePendingQuestions && (
+      {activeStreamingQuestionRequest ? (
         <AgentQuestionDock
-          messageId={activePendingQuestions.messageId}
-          questions={activePendingQuestions.questions}
-          disabled={isSending || readOnlyDegraded}
+          messageId={`req:${activeStreamingQuestionRequest.requestId}`}
+          questions={activeStreamingQuestionRequest.questions}
+          disabled={readOnlyDegraded}
           collapsed={questionDockCollapsed}
           onCollapsedChange={setQuestionDockCollapsed}
           compact
           onSubmitAnswers={handleSubmitQuestionAnswers}
-          onFocusComposer={() => {
-            window.requestAnimationFrame(() => textareaRef.current?.focus())
-          }}
+          onSubmitStructuredAnswers={handleSubmitStreamingQuestionAnswers}
         />
+      ) : (
+        activePendingQuestions && (
+          <AgentQuestionDock
+            messageId={activePendingQuestions.messageId}
+            questions={activePendingQuestions.questions}
+            disabled={isSending || readOnlyDegraded}
+            collapsed={questionDockCollapsed}
+            onCollapsedChange={setQuestionDockCollapsed}
+            compact
+            onSubmitAnswers={handleSubmitQuestionAnswers}
+            onFocusComposer={() => {
+              window.requestAnimationFrame(() => textareaRef.current?.focus())
+            }}
+          />
+        )
       )}
 
       {/* Vertical Quick Follow-Up Composer (attachments strip + gallery picker + 16px textarea) */}

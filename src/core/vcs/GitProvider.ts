@@ -11,6 +11,12 @@ import { resolveTrustedExecutableAsync } from '../utils/resolveExecutable'
 import { runBoundedVcsCommand } from './runVcsCommand'
 import type { IVcsProvider } from './types'
 
+const renamedCommitDiffOldPaths = new WeakMap<VcsFileDiff, string>()
+
+export function getRenamedCommitDiffOldPath(diff: VcsFileDiff): string | undefined {
+  return renamedCommitDiffOldPaths.get(diff)
+}
+
 export const GIT_NON_INTERACTIVE_ENV = {
   GIT_TERMINAL_PROMPT: '0',
   GCM_INTERACTIVE: 'never'
@@ -303,12 +309,16 @@ export class GitProvider implements IVcsProvider {
 
       const oldDecoded = oldBuf ? decodeTextBuffer(oldBuf) : null
       const newDecoded = newBuf ? decodeTextBuffer(newBuf) : null
-      diffs.push({
+      const entry: VcsFileDiff = {
         relPath,
         status,
         oldContent: oldDecoded && !oldDecoded.isBinary ? oldDecoded.content : '',
         newContent: newDecoded && !newDecoded.isBinary ? newDecoded.content : ''
-      })
+      }
+      if (rename && oldPath && oldPath !== relPath) {
+        renamedCommitDiffOldPaths.set(entry, oldPath)
+      }
+      diffs.push(entry)
     }
     return diffs
   }

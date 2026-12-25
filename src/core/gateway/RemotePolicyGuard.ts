@@ -75,21 +75,25 @@ const sessionPatch = new Set([
 const sessionGroupPatch = new Set(['name', 'sortOrder', 'collapsed', 'archivedAt'])
 const reasoningSummaryLevels = new Set<unknown>(['auto', 'concise', 'detailed', 'none'])
 const sessionCreate = new Set(['projectId', 'groupId', 'title', 'engine', 'model', 'mode', 'worktree'])
+const sessionFork = new Set(['sourceSessionId', 'upToMessageId', 'title', 'targetEngine', 'mode', 'worktree'])
 const standardModes = new Set<unknown>(['auto', 'approve-edits', 'read-only'])
 const allModes = new Set<unknown>(['auto', 'approve-edits', 'read-only', 'turbo'])
 const REMOTE_QUICK_EDIT_MAX_CONTENT_CHARS = 2 * 1024 * 1024
 
 function isValidRemoteWorktreeCreateOptions(value: unknown): boolean {
   if (!record(value)) return false
-  const allowedKeys = new Set(['branchName', 'baseRef', 'dirName'])
+  const allowedKeys = new Set(['branch', 'slug', 'baseRef', 'useExistingBranch'])
   if (Object.keys(value).some((k) => !allowedKeys.has(k))) return false
-  for (const key of ['branchName', 'baseRef', 'dirName'] as const) {
+  for (const key of ['branch', 'slug', 'baseRef'] as const) {
     const v = value[key]
     if (v !== undefined) {
       if (typeof v !== 'string' || v.length > 256 || REMOTE_CONTROL_OR_NEWLINE_RE.test(v)) {
         return false
       }
     }
+  }
+  if (value.useExistingBranch !== undefined && typeof value.useExistingBranch !== 'boolean') {
+    return false
   }
   return true
 }
@@ -107,10 +111,10 @@ function isValidRemoteWorktreeBinding(value: unknown): boolean {
       !REMOTE_CONTROL_OR_NEWLINE_RE.test(value.worktreePath)
     )
   }
-  if (value.mode === 'new') {
-    const allowedKeys = new Set(['mode', 'branchName', 'baseRef', 'dirName'])
+  if (value.mode === 'create') {
+    const allowedKeys = new Set(['mode', 'branch', 'slug', 'baseRef', 'useExistingBranch'])
     if (Object.keys(value).some((k) => !allowedKeys.has(k))) return false
-    for (const key of ['branchName', 'baseRef', 'dirName'] as const) {
+    for (const key of ['branch', 'slug', 'baseRef'] as const) {
       const v = value[key]
       if (v !== undefined) {
         if (typeof v !== 'string' || v.length > 256 || REMOTE_CONTROL_OR_NEWLINE_RE.test(v)) {
@@ -118,9 +122,24 @@ function isValidRemoteWorktreeBinding(value: unknown): boolean {
         }
       }
     }
+    if (value.useExistingBranch !== undefined && typeof value.useExistingBranch !== 'boolean') {
+      return false
+    }
     return true
   }
   return false
+}
+
+function sanitizeRemoteWorktreeBinding(value: unknown): unknown {
+  if (!record(value) || value.mode !== 'create') return value
+  return {
+    mode: 'create' as const,
+    ...(value.branch !== undefined ? { branch: value.branch } : {}),
+    ...(value.slug !== undefined ? { slug: value.slug } : {}),
+    ...(value.baseRef !== undefined ? { baseRef: value.baseRef } : {}),
+    ...(value.useExistingBranch !== undefined ? { useExistingBranch: value.useExistingBranch } : {}),
+    enforceLimit: true
+  }
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -160,6 +179,8 @@ export interface RemoteActiveTurnPolicyContext {
   active?: boolean
   turnMode?: UnifiedMode
   forceApproval?: boolean
+  /** True when the target source session for `forkSessionFromMessage` is bound to a worktree. */
+  sourceSessionHasWorktree?: boolean
 }
 
 export interface RemotePolicyGuardOptions {
@@ -558,7 +579,16 @@ export class RemotePolicyGuard {
       if (rawCreateOpts !== undefined && !isValidRemoteWorktreeCreateOptions(rawCreateOpts)) {
         return deny('L2')
       }
-      return allow('L2', rawCreateOpts !== undefined ? [args[0], rawCreateOpts] : [args[0]])
+      const sanitizedCreateOpts: Record<string, unknown> = { enforceLimit: true }
+      if (record(rawCreateOpts)) {
+        if (rawCreateOpts.branch !== undefined) sanitizedCreateOpts.branch = rawCreateOpts.branch
+        if (rawCreateOpts.slug !== undefined) sanitizedCreateOpts.slug = rawCreateOpts.slug
+        if (rawCreateOpts.baseRef !== undefined) sanitizedCreateOpts.baseRef = rawCreateOpts.baseRef
+        if (rawCreateOpts.useExistingBranch !== undefined) {
+          sanitizedCreateOpts.useExistingBranch = rawCreateOpts.useExistingBranch
+        }
+      }
+      return allow('L2', [args[0], sanitizedCreateOpts])
     }
     if (hostWrites.has(method)) return deny('L2')
     if (!controlled.has(method)) return deny('L3')
@@ -635,23 +665,36 @@ export class RemotePolicyGuard {
         }
         if (
           method === 'forkSessionFromMessage' &&
-          (typeof input.sourceSessionId !== 'string' ||
+          (Object.keys(input).some((key) => !sessionFork.has(key)) ||
+            typeof input.sourceSessionId !== 'string' ||
             typeof input.upToMessageId !== 'string' ||
+            (input.title != null && typeof input.title !== 'string') ||
             (input.worktree !== undefined &&
               (config.allowRemoteWorktree !== true || !isValidRemoteWorktreeBinding(input.worktree))) ||
+            (input.worktree === undefined &&
+              activeTurnContext?.sourceSessionHasWorktree === true &&
+              config.allowRemoteWorktree !== true) ||
             (input.targetEngine != null &&
               input.targetEngine !== 'codex' &&
               input.targetEngine !== 'agy'))
         ) {
           return deny('L1')
         }
+        const nextInput =
+          (method === 'createSession' || method === 'forkSessionFromMessage') &&
+          input.worktree !== undefined
+            ? { ...input, worktree: sanitizeRemoteWorktreeBinding(input.worktree) }
+            : input
         // Omitting mode must not inherit an automatic or unsandboxed turbo host/session default unless authorized.
         if (config.forceApprovalForRemote) {
-          const mode = method === 'sendPrompt' && inheritedMode === 'read-only' ? inheritedMode : input.mode ?? inheritedMode
-          return allow('L1', [{ ...input, mode: mode === 'read-only' ? 'read-only' : 'approve-edits' }])
+          const mode = method === 'sendPrompt' && inheritedMode === 'read-only' ? inheritedMode : nextInput.mode ?? inheritedMode
+          return allow('L1', [{ ...nextInput, mode: mode === 'read-only' ? 'read-only' : 'approve-edits' }])
         }
-        if (input.mode == null && inheritedMode === 'turbo' && !turboAllowed) {
-          return allow('L1', [{ ...input, mode: 'auto' }])
+        if (nextInput.mode == null && inheritedMode === 'turbo' && !turboAllowed) {
+          return allow('L1', [{ ...nextInput, mode: 'auto' }])
+        }
+        if (nextInput !== input) {
+          return allow('L1', [nextInput])
         }
         break
       }

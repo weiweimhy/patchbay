@@ -939,6 +939,9 @@ export class TurnExecutionService {
     if (this.forceStoppingSessions.has(input.sessionId)) {
       throw new Error('当前会话正在强杀进程，请稍候重试。')
     }
+    if (this.abortingTurns.has(input.sessionId)) {
+      throw new Error('当前会话正在中止上一回合，请稍候重试。')
+    }
     if (this.resumingSessions.has(input.sessionId)) {
       throw new Error('当前会话正在恢复，请等待恢复完成。')
     }
@@ -1595,40 +1598,62 @@ export class TurnExecutionService {
         const persistedTurnId =
           turn.externalTurnId ??
           (turnId && turnId !== turn.assistantMessageId ? turnId : undefined)
-        this.deps.messageStore.appendMessage(sessionId, {
-          id: turn.assistantMessageId,
-          sessionId,
-          role: 'assistant',
-          content: turn.text,
-          thinking: turn.thinking || undefined,
-          steps: turn.steps.length > 0 ? turn.steps : undefined,
-          stepsExplanation: turn.steps.length > 0 ? turn.stepsExplanation : undefined,
-          questions: turn.questions.length > 0 ? turn.questions : undefined,
-          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
-          warnings: warnings.length > 0 ? warnings : undefined,
-          usage: messageUsage,
-          durationMs: durationMs ?? undefined,
-          ...(persistedTurnId ? { turnId: persistedTurnId } : {}),
-          createdAt: Date.now()
-        })
+        try {
+          this.deps.messageStore.appendMessage(sessionId, {
+            id: turn.assistantMessageId,
+            sessionId,
+            role: 'assistant',
+            content: turn.text,
+            thinking: turn.thinking || undefined,
+            steps: turn.steps.length > 0 ? turn.steps : undefined,
+            stepsExplanation: turn.steps.length > 0 ? turn.stepsExplanation : undefined,
+            questions: turn.questions.length > 0 ? turn.questions : undefined,
+            toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+            warnings: warnings.length > 0 ? warnings : undefined,
+            usage: messageUsage,
+            durationMs: durationMs ?? undefined,
+            ...(persistedTurnId ? { turnId: persistedTurnId } : {}),
+            createdAt: Date.now()
+          })
+        } catch (persistErr) {
+          const reason = persistErr instanceof Error ? persistErr.message : String(persistErr)
+          if (!this.deps.isDbClosed()) {
+            this.deps.emitSessionEvent(sessionId, {
+              type: 'error',
+              code: 'unknown',
+              fatal: false,
+              message: `本回合助手回复写入本地历史失败，请检查磁盘空间或历史文件完整性：${reason}`
+            })
+          }
+        }
       }
       if (this.activeTurns.get(sessionId) === turn && (turn.settled || !turn.aborted)) {
         this.activeTurns.delete(sessionId)
       }
     }
 
-    if (session && resolved.billable && project) {
-      this.persistBillableUsageIdempotent({
-        operationId: turn?.operationId ?? (turnId && turnId.trim() ? turnId.trim() : crypto.randomUUID()),
-        session,
-        projectId: project.id,
-        turn,
-        turnId,
-        billableUsage: resolved.billable,
-        contextUsage: resolved.context,
-        eventModel,
-        durationMs
-      })
+    if (!this.deps.isDbClosed() && session && resolved.billable && project) {
+      try {
+        this.persistBillableUsageIdempotent({
+          operationId: turn?.operationId ?? (turnId && turnId.trim() ? turnId.trim() : crypto.randomUUID()),
+          session,
+          projectId: project.id,
+          turn,
+          turnId,
+          billableUsage: resolved.billable,
+          contextUsage: resolved.context,
+          eventModel,
+          durationMs
+        })
+      } catch (usageErr) {
+        if (!this.deps.isDbClosed()) {
+          const reason = usageErr instanceof Error ? usageErr.message : String(usageErr)
+          this.deps.emitSessionEvent(sessionId, {
+            type: 'warning',
+            message: `本回合用量账本写入失败（不影响当前对话）：${reason}`
+          })
+        }
+      }
     }
     return true
   }
@@ -1661,13 +1686,17 @@ export class TurnExecutionService {
             })
           ).catch(() => {})
         : Promise.resolve()
+      let abortTimedOut = false
       try {
         let abortTimer: ReturnType<typeof setTimeout> | undefined
         try {
           await Promise.race([
             this.deps.adapters[session.engine].abortTurn(sessionId),
             new Promise<void>((resolve) => {
-              abortTimer = setTimeout(resolve, 8_000)
+              abortTimer = setTimeout(() => {
+                abortTimedOut = true
+                resolve()
+              }, 8_000)
               abortTimer.unref?.()
             })
           ])
@@ -1675,6 +1704,17 @@ export class TurnExecutionService {
           if (abortTimer) clearTimeout(abortTimer)
         }
       } finally {
+        const noNewerActiveTurn =
+          !this.activeTurns.has(sessionId) || this.activeTurns.get(sessionId) === turn
+        if (abortTimedOut && noNewerActiveTurn) {
+          await this.deps.adapters[session.engine].closeSession(sessionId).catch(() => {})
+          if (!this.deps.isDbClosed()) {
+            this.deps.emitSessionEvent(sessionId, {
+              type: 'warning',
+              message: '底层进程在 8 秒内未响应中止指令，已自动终止旧进程并释放会话运行锁。'
+            })
+          }
+        }
         await preAbortDiscover
         if (turnToken) {
           await this.deps
@@ -1699,10 +1739,14 @@ export class TurnExecutionService {
           if (!turn.usagePersisted) {
             turn.lateUsageDeadline = Date.now() + 5_000
           }
-          if (turn.settled && this.activeTurns.get(sessionId) === turn) {
+          // Detach the aborted turn by reference equality even if the hung CLI prompt has not yet
+          // settled, so the session never gets permanently locked in `activeTurns`.
+          if (this.activeTurns.get(sessionId) === turn) {
             this.activeTurns.delete(sessionId)
           }
-          if (didFinalize && !this.deps.isDbClosed()) {
+          const stillOwnsSession =
+            !this.activeTurns.has(sessionId) || this.activeTurns.get(sessionId) === turn
+          if (didFinalize && stillOwnsSession && !this.deps.isDbClosed()) {
             this.deps.emitSessionEvent(sessionId, {
               type: 'turn.completed',
               turnId: turn.assistantMessageId,

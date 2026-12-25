@@ -25,9 +25,15 @@ import { formatByteSize } from '../utils/workbenchHelpers'
 
 interface MobileFilesTabProps {
   readOnlyDegraded: boolean
+  pendingOpenFile?: { projectId: string; relPath: string; nonce: number } | null
+  onConsumePendingOpenFile?: () => void
 }
 
-export const MobileFilesTab: React.FC<MobileFilesTabProps> = ({ readOnlyDegraded }) => {
+export const MobileFilesTab: React.FC<MobileFilesTabProps> = ({
+  readOnlyDegraded,
+  pendingOpenFile = null,
+  onConsumePendingOpenFile
+}) => {
   const { projects, selectedProjectId, activeSessionId, sessions } = useWorkspaceStore(
     useShallow((s) => ({
       projects: s.projects,
@@ -151,15 +157,20 @@ export const MobileFilesTab: React.FC<MobileFilesTabProps> = ({ readOnlyDegraded
   }, [projectId, searchQuery, effectiveWorktreePath])
 
   const openFilePreview = useCallback(
-    async (relPath: string) => {
-      if (!projectId) return
+    async (relPath: string, overrideProjectId?: string) => {
+      const targetProjectId = overrideProjectId ?? projectId
+      if (!targetProjectId) return
+      const targetWorktreePath =
+        activeSession && activeSession.projectId === targetProjectId
+          ? activeSession.worktreePath ?? null
+          : null
       const seq = ++previewSeqRef.current
       setPreviewPath(relPath)
       setPreviewFile(null)
       setPreviewError(null)
       setLoadingPreview(true)
       try {
-        const file = await transport.readProjectFile(projectId, relPath, effectiveWorktreePath)
+        const file = await transport.readProjectFile(targetProjectId, relPath, targetWorktreePath)
         if (seq !== previewSeqRef.current) return
         setPreviewFile(file)
       } catch (err) {
@@ -169,8 +180,20 @@ export const MobileFilesTab: React.FC<MobileFilesTabProps> = ({ readOnlyDegraded
         if (seq === previewSeqRef.current) setLoadingPreview(false)
       }
     },
-    [projectId, effectiveWorktreePath]
+    [projectId, activeSession]
   )
+
+  useEffect(() => {
+    if (!pendingOpenFile) return
+    const { projectId: targetProjectId, relPath } = pendingOpenFile
+    onConsumePendingOpenFile?.()
+    if (targetProjectId && targetProjectId !== projectId) {
+      setProjectId(targetProjectId)
+    }
+    const lastSlash = relPath.lastIndexOf('/')
+    setRelDir(lastSlash > 0 ? relPath.slice(0, lastSlash) : '')
+    void openFilePreview(relPath, targetProjectId)
+  }, [pendingOpenFile, projectId, openFilePreview, onConsumePendingOpenFile])
 
   const handleDownloadCurrent = async () => {
     if (!projectId || !previewPath || !canDownload || downloading) return

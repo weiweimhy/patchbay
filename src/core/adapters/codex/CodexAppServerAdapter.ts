@@ -11,7 +11,8 @@ import {
   type ApprovalDiffPreview,
   type ToolAutoReviewInfo,
   type ToolMutationScope,
-  type UnifiedMode
+  type UnifiedMode,
+  type UnifiedUsage
 } from '@shared/events'
 import { CodexThreadUsageTracker } from './codexUsageTracker'
 import { classifyCodexItem, mergeToolMutationScopes } from '../../diff/toolMutationClassifier'
@@ -156,6 +157,11 @@ interface CodexSessionRuntime {
   confirmedModel: string | null
   activeTurnModel: string | null
   activeTurnId: string | null
+  activePromptSeq?: number
+  confirmedActiveTurnSeq?: number
+  inFlightTurnStarts?: Set<number>
+  staleTurnIds?: Set<string>
+  earlyCompletedTurns?: Map<string, { usage?: UnifiedUsage; model?: string; stopReason: string }>
   activeTurnForceApproval?: boolean
   compacting?: boolean
   compactObservedTurnCompleted?: boolean
@@ -180,6 +186,46 @@ interface CodexSessionRuntime {
 
 export class CodexAppServerAdapter implements IAgentAdapter {
   private readonly abortRequested = new Set<string>()
+  private readonly promptSeq = new Map<string, number>()
+  private readonly abortedUpToSeq = new Map<string, number>()
+  private readonly closedUpToSeq = new Map<string, number>()
+
+  private isPromptAbortedOrSuperseded(sessionId: string, myPromptSeq: number): boolean {
+    return (this.abortedUpToSeq.get(sessionId) ?? 0) >= myPromptSeq || (this.promptSeq.get(sessionId) ?? 0) !== myPromptSeq
+  }
+
+  private assertPromptNotClosed(sessionId: string, myPromptSeq: number): void {
+    if ((this.closedUpToSeq.get(sessionId) ?? 0) >= myPromptSeq && !this.isPromptAbortedOrSuperseded(sessionId, myPromptSeq)) {
+      throw new Error('Codex session closed during prompt execution')
+    }
+  }
+
+  private hasForeignInFlightTurnStart(runtime: CodexSessionRuntime): boolean {
+    return Boolean(runtime.inFlightTurnStarts && [...runtime.inFlightTurnStarts].some((seq) => seq !== runtime.activePromptSeq))
+  }
+
+  private interruptTurnBestEffort(runtime: CodexSessionRuntime, turnId: string): void {
+    if (!runtime.client.isRunning()) return
+    void runtime.client.request('turn/interrupt', { threadId: runtime.threadId, turnId }, 5_000).catch(() => {})
+  }
+
+  private finishActiveTurn(runtime: CodexSessionRuntime, turnId: string, stopReason: string, usage?: UnifiedUsage, model?: string): void {
+    if (model) runtime.confirmedModel = model
+    runtime.activeTurnModel = null
+    runtime.toolMutations?.clear()
+    this.clearTurnReviewState(runtime)
+    this.cancelPendingTurnRequests(runtime)
+    runtime.activeTurnId = null
+    runtime.client.stopHeartbeat()
+    const resolve = runtime.pendingTurnResolve
+    runtime.pendingTurnResolve = undefined
+    runtime.pendingTurnReject = undefined
+    try {
+      runtime.callbacks.onEvent(runtime.sessionId, { type: 'turn.completed', turnId, usage, ...(model ? { model } : {}), stopReason })
+    } finally {
+      resolve?.()
+    }
+  }
   private readonly closedGenerations = new Map<string, number>()
   private disposed = false
   public readonly engine = 'codex' as const
@@ -584,6 +630,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       void this.fetchAvailableModels(runtime)
       return threadId
     } catch (err) {
+      this.pendingModes.delete(params.sessionId)
       if (this.startingClients.get(params.sessionId) === client) {
         this.startingClients.delete(params.sessionId)
       }
@@ -597,6 +644,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   }
 
   async sendPrompt(params: AgentPromptParams, callbacks: AgentAdapterCallbacks): Promise<void> {
+    const myPromptSeq = (this.promptSeq.get(params.sessionId) ?? 0) + 1
+    this.promptSeq.set(params.sessionId, myPromptSeq)
     this.abortRequested.delete(params.sessionId)
     const modeSeqBeforeEnsure = this.modeUpdateSeq.get(params.sessionId) ?? 0
     await this.ensureSession(
@@ -611,9 +660,25 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       },
       callbacks
     )
+    if (this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)) return
+    this.assertPromptNotClosed(params.sessionId, myPromptSeq)
     const runtime = this.sessions.get(params.sessionId)
     if (!runtime) throw new Error('codex session runtime missing after initialization')
-    if (this.abortRequested.has(params.sessionId)) return
+    // If an aborted earlier turn has not yet received turn/completed, quarantine its turnId
+    // and unblock its promise before taking ownership of single-slot runtime turn state.
+    if (runtime.activeTurnId) {
+      if (!runtime.staleTurnIds) runtime.staleTurnIds = new Set()
+      runtime.staleTurnIds.add(runtime.activeTurnId)
+      runtime.activeTurnId = null
+    }
+    runtime.confirmedActiveTurnSeq = undefined
+    if (runtime.pendingTurnResolve) {
+      const prevResolve = runtime.pendingTurnResolve
+      runtime.pendingTurnResolve = undefined
+      runtime.pendingTurnReject = undefined
+      prevResolve()
+    }
+    runtime.activePromptSeq = myPromptSeq
     runtime.callbacks = callbacks
     runtime.compactPendingCompletion = false
     if (runtime.compactPendingTimer) {
@@ -673,46 +738,79 @@ export class CodexAppServerAdapter implements IAgentAdapter {
 
     try {
       runtime.usageTracker.onTurnStarting()
+      if (!runtime.inFlightTurnStarts) runtime.inFlightTurnStarts = new Set()
+      runtime.inFlightTurnStarts.add(myPromptSeq)
       // Register both rejection handlers before the start reply: the server can exit
       // (or complete a whole turn) before acknowledging turn/start.
-      const start = runtime.client.request('turn/start', turnParams, 0).then((result) => {
-        if (!runtime.pendingTurnResolve || runtime.activeTurnId) return
-        const started = asRecord(result)
-        const turnObj = asRecord(started.turn)
-        const turnModel =
-          typeof turnObj.model === 'string' && turnObj.model.trim()
-            ? turnObj.model.trim()
-            : typeof started.model === 'string' && started.model.trim()
-              ? started.model.trim()
-              : null
-        if (turnModel) {
-          runtime.activeTurnModel = turnModel
-          if (turnModel !== runtime.confirmedModel) {
-            runtime.confirmedModel = turnModel
-            callbacks.onEvent(params.sessionId, {
-              type: 'session.meta',
-              activeModel: turnModel
-            })
+      const start = runtime.client
+        .request('turn/start', turnParams, 0)
+        .then((result) => {
+          const started = asRecord(result)
+          const turnObj = asRecord(started.turn)
+          const serverTurnId =
+            (typeof turnObj.id === 'string' && turnObj.id.trim()) ||
+            (typeof started.turnId === 'string' && started.turnId.trim()) ||
+            null
+          if (runtime.activePromptSeq !== myPromptSeq) {
+            if (serverTurnId) {
+              ;(runtime.staleTurnIds ??= new Set()).add(serverTurnId)
+              runtime.earlyCompletedTurns?.delete(serverTurnId)
+              if (runtime.activeTurnId === serverTurnId) runtime.activeTurnId = null
+              this.interruptTurnBestEffort(runtime, serverTurnId)
+            }
+            return
           }
-        }
-        const serverTurnId =
-          typeof turnObj.id === 'string' && turnObj.id.trim()
-            ? turnObj.id.trim()
-            : typeof started.turnId === 'string' && started.turnId.trim()
-              ? started.turnId.trim()
-              : null
-        if (!serverTurnId) {
-          if (this.abortRequested.has(params.sessionId)) void this.abortTurn(params.sessionId)
-          return
-        }
-        runtime.activeTurnId = serverTurnId
-        runtime.usageTracker.onTurnStarted(serverTurnId)
-        if (this.abortRequested.has(params.sessionId)) void this.abortTurn(params.sessionId)
-        callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: serverTurnId })
-      })
+          if (this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)) {
+            if (serverTurnId) {
+              runtime.activeTurnId = serverTurnId
+              runtime.confirmedActiveTurnSeq = myPromptSeq
+              if (runtime.earlyCompletedTurns?.delete(serverTurnId)) {
+                const resolve = runtime.pendingTurnResolve
+                runtime.pendingTurnResolve = undefined
+                runtime.pendingTurnReject = undefined
+                runtime.activeTurnId = null
+                runtime.client.stopHeartbeat()
+                resolve?.()
+              } else {
+                this.interruptTurnBestEffort(runtime, serverTurnId)
+              }
+            }
+            return
+          }
+          if (!runtime.pendingTurnResolve) return
+          const turnModel =
+            (typeof turnObj.model === 'string' && turnObj.model.trim()) ||
+            (typeof started.model === 'string' && started.model.trim()) ||
+            null
+          if (turnModel) {
+            runtime.activeTurnModel = turnModel
+            if (turnModel !== runtime.confirmedModel) {
+              runtime.confirmedModel = turnModel
+              callbacks.onEvent(params.sessionId, { type: 'session.meta', activeModel: turnModel })
+            }
+          }
+          if (!serverTurnId) return
+          const alreadyAdopted = runtime.activeTurnId === serverTurnId && runtime.confirmedActiveTurnSeq === myPromptSeq
+          runtime.activeTurnId = serverTurnId
+          runtime.confirmedActiveTurnSeq = myPromptSeq
+          const early = runtime.earlyCompletedTurns?.get(serverTurnId)
+          if (early) {
+            runtime.earlyCompletedTurns?.delete(serverTurnId)
+            this.finishActiveTurn(runtime, serverTurnId, early.stopReason, early.usage, early.model)
+            return
+          }
+          if (alreadyAdopted) return
+          runtime.usageTracker.onTurnStarted(serverTurnId)
+          callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId: serverTurnId })
+        })
+        .finally(() => {
+          runtime.inFlightTurnStarts?.delete(myPromptSeq)
+        })
       runtime.startingTurnPromise = start.catch(() => {})
       await Promise.all([start, turnPromise])
     } catch (err) {
+      const ownsRuntimeTurn = runtime.activePromptSeq === myPromptSeq
+      if (!ownsRuntimeTurn) return
       runtime.pendingTurnResolve = undefined
       runtime.pendingTurnReject = undefined
       if (!runtime.terminalErrorEmitted && this.sessions.get(params.sessionId) === runtime) {
@@ -724,16 +822,19 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       }
       throw err
     } finally {
-      this.cancelPendingTurnRequests(runtime)
-      runtime.usageTracker.onTurnEndedWithoutCompletion()
-      runtime.startingTurnPromise = undefined
-      runtime.activeTurnId = null
-      runtime.activeTurnModel = null
-      runtime.activeTurnForceApproval = false
-      runtime.client.stopHeartbeat()
-      if (this.sessions.get(params.sessionId) === runtime) {
-        this.idleReaper.touch(params.sessionId)
-        this.idleReaper.sweep()
+      if (runtime.activePromptSeq === myPromptSeq) {
+        this.cancelPendingTurnRequests(runtime)
+        runtime.usageTracker.onTurnEndedWithoutCompletion()
+        runtime.startingTurnPromise = undefined
+        runtime.activeTurnId = null
+        runtime.confirmedActiveTurnSeq = undefined
+        runtime.activeTurnModel = null
+        runtime.activeTurnForceApproval = false
+        runtime.client.stopHeartbeat()
+        if (this.sessions.get(params.sessionId) === runtime) {
+          this.idleReaper.touch(params.sessionId)
+          this.idleReaper.sweep()
+        }
       }
     }
   }
@@ -776,7 +877,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     this.modeUpdateSeq.set(sessionId, ++this.nextModeSeq)
     const runtime = this.sessions.get(sessionId)
     if (!runtime || !runtime.client.isRunning()) {
-      if (this.startingClients.has(sessionId)) {
+      if (this.startingClients.has(sessionId) || this.ensuringSessions.has(sessionId)) {
         this.pendingModes.set(sessionId, mode)
       }
       return
@@ -942,6 +1043,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
 
   async abortTurn(sessionId: string): Promise<void> {
     this.abortRequested.add(sessionId)
+    const currentSeq = this.promptSeq.get(sessionId) ?? 0
+    this.abortedUpToSeq.set(sessionId, Math.max(this.abortedUpToSeq.get(sessionId) ?? 0, currentSeq))
     const runtime = this.sessions.get(sessionId)
     if (!runtime) return
     this.cancelPendingTurnRequests(runtime)
@@ -1240,6 +1343,10 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       await starting.kill()
     }
     this.abortRequested.delete(sessionId)
+    const currentSeq = this.promptSeq.get(sessionId) ?? 0
+    if (currentSeq > 0) {
+      this.closedUpToSeq.set(sessionId, Math.max(this.closedUpToSeq.get(sessionId) ?? 0, currentSeq))
+    }
     const runtime = this.sessions.get(sessionId)
     if (!runtime) return
     this.retireRuntime(runtime, '会话已关闭')
@@ -1426,8 +1533,12 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       case 'turn/started': {
         const turn = asRecord(params.turn)
         const turnId = typeof turn.id === 'string' ? turn.id : crypto.randomUUID()
+        if (runtime.staleTurnIds?.has(turnId)) break
+        if (this.hasForeignInFlightTurnStart(runtime) && runtime.confirmedActiveTurnSeq !== runtime.activePromptSeq) break
+        if (runtime.activeTurnId && runtime.confirmedActiveTurnSeq === runtime.activePromptSeq && runtime.activeTurnId !== turnId) break
         if (runtime.activeTurnId !== turnId) {
           runtime.activeTurnId = turnId
+          if (runtime.activePromptSeq !== undefined) runtime.confirmedActiveTurnSeq = runtime.activePromptSeq
           runtime.usageTracker.onTurnStarted(turnId)
           runtime.toolMutations?.clear()
           this.clearTurnReviewState(runtime)
@@ -1858,6 +1969,10 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       case 'turn/completed': {
         const turn = asRecord(params.turn)
         const incomingTurnId = typeof turn.id === 'string' && turn.id.trim() ? turn.id.trim() : null
+        if (incomingTurnId && runtime.staleTurnIds?.has(incomingTurnId)) {
+          runtime.staleTurnIds.delete(incomingTurnId)
+          break
+        }
         if (incomingTurnId && runtime.compactTurnId && incomingTurnId === runtime.compactTurnId) {
           runtime.compactTurnId = null
           runtime.compactPendingCompletion = false
@@ -1867,41 +1982,28 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           }
           break
         }
-        if (incomingTurnId && runtime.activeTurnId && incomingTurnId !== runtime.activeTurnId) {
-          // Ignore stale turn/completed from an unrelated/previous compact turn so an active user turn is never cut short
-          break
-        }
+        if (incomingTurnId && runtime.activeTurnId && incomingTurnId !== runtime.activeTurnId) break
         const turnId = incomingTurnId ?? runtime.activeTurnId ?? crypto.randomUUID()
         const stopReason = typeof turn.status === 'string' ? turn.status : 'completed'
-        const completedUsage = runtime.usageTracker?.onTurnCompleted(turnId)
         const completedModel =
-          (typeof turn.model === 'string' && turn.model.trim() ? turn.model.trim() : null) ??
-          runtime.activeTurnModel ??
-          runtime.confirmedModel ??
+          (typeof turn.model === 'string' && turn.model.trim()) ||
+          runtime.activeTurnModel ||
+          runtime.confirmedModel ||
           undefined
-        if (completedModel) {
-          runtime.confirmedModel = completedModel
+        if (
+          this.hasForeignInFlightTurnStart(runtime) &&
+          incomingTurnId &&
+          (runtime.confirmedActiveTurnSeq !== runtime.activePromptSeq || runtime.activeTurnId !== incomingTurnId)
+        ) {
+          setBoundedMapEntry(
+            (runtime.earlyCompletedTurns ??= new Map()),
+            incomingTurnId,
+            { usage: runtime.usageTracker?.onTurnCompleted(incomingTurnId), model: completedModel, stopReason },
+            16
+          )
+          break
         }
-        runtime.activeTurnModel = null
-        runtime.toolMutations?.clear()
-        this.clearTurnReviewState(runtime)
-        this.cancelPendingTurnRequests(runtime)
-        runtime.activeTurnId = null
-        runtime.client.stopHeartbeat()
-        const resolve = runtime.pendingTurnResolve
-        runtime.pendingTurnResolve = undefined
-        runtime.pendingTurnReject = undefined
-        try {
-          runtime.callbacks.onEvent(runtime.sessionId, {
-            type: 'turn.completed',
-            turnId,
-            usage: completedUsage,
-            ...(completedModel ? { model: completedModel } : {}),
-            stopReason
-          })
-        } finally {
-          resolve?.()
-        }
+        this.finishActiveTurn(runtime, turnId, stopReason, runtime.usageTracker?.onTurnCompleted(turnId), completedModel)
         break
       }
       default:

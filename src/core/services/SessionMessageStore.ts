@@ -114,10 +114,12 @@ export class SessionMessageStore {
   private readonly lastCorruptionBySession = new Map<string, SessionHistoryCorruption>()
   private readonly messageLocks = new Map<string, Promise<void>>()
   private readonly metaLocks = new Map<string, Promise<void>>()
-  private readonly activeMessageLockCount = new Map<string, number>()
-  private readonly activeMetaLockCount = new Map<string, number>()
-  private readonly pendingSyncMessageOps = new Map<string, PendingSyncMessageOp[]>()
-  private readonly pendingSyncMetaOps = new Map<string, PendingSyncMetaOp[]>()
+  private readonly syncMessageGen = new Map<string, number>()
+  private readonly syncMetaGen = new Map<string, number>()
+  private readonly activeWriteSyncMessageOps = new Map<string, PendingSyncMessageOp[]>()
+  private readonly activeWriteSyncMetaOps = new Map<string, PendingSyncMetaOp[]>()
+  private readonly unpersistedMessageOps = new Map<string, PendingSyncMessageOp[]>()
+  private readonly unpersistedMetaOps = new Map<string, PendingSyncMetaOp[]>()
   private onMessagesWritten?: (sessionId: string) => void
 
   constructor(private readonly paths: PatchbayPaths, options?: SessionMessageStoreOptions) {
@@ -139,7 +141,6 @@ export class SessionMessageStore {
 
   private async runWithSessionLock<T>(
     lockMap: Map<string, Promise<void>>,
-    activeCountMap: Map<string, number>,
     sessionId: string,
     task: () => Promise<T>
   ): Promise<T> {
@@ -151,16 +152,9 @@ export class SessionMessageStore {
     const tail = prev.catch(() => {}).then(() => current)
     lockMap.set(sessionId, tail)
     await prev.catch(() => {})
-    activeCountMap.set(sessionId, (activeCountMap.get(sessionId) ?? 0) + 1)
     try {
       return await task()
     } finally {
-      const nextCount = (activeCountMap.get(sessionId) ?? 1) - 1
-      if (nextCount <= 0) {
-        activeCountMap.delete(sessionId)
-      } else {
-        activeCountMap.set(sessionId, nextCount)
-      }
       release()
       if (lockMap.get(sessionId) === tail) {
         lockMap.delete(sessionId)
@@ -169,31 +163,70 @@ export class SessionMessageStore {
   }
 
   private withMessageLock<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
-    return this.runWithSessionLock(this.messageLocks, this.activeMessageLockCount, sessionId, task)
+    return this.runWithSessionLock(this.messageLocks, sessionId, task)
   }
 
   private withMetaLock<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
-    return this.runWithSessionLock(this.metaLocks, this.activeMetaLockCount, sessionId, task)
+    return this.runWithSessionLock(this.metaLocks, sessionId, task)
   }
 
-  private recordPendingSyncMessageOp(sessionId: string, op: PendingSyncMessageOp): void {
-    if ((this.activeMessageLockCount.get(sessionId) ?? 0) === 0) return
-    let queue = this.pendingSyncMessageOps.get(sessionId)
-    if (!queue) {
-      queue = []
-      this.pendingSyncMessageOps.set(sessionId, queue)
+  private applyMessageOps(
+    base: ChatMessage[],
+    ops: readonly PendingSyncMessageOp[]
+  ): ChatMessage[] {
+    let working = base
+    for (const op of ops) {
+      if (op.kind === 'save') {
+        working = [...op.messages]
+      } else if (op.kind === 'append') {
+        if (!working.some((m) => m.id === op.message.id)) {
+          working = [...working, op.message]
+        }
+      } else {
+        const idx = working.findIndex((m) => m.id === op.messageId)
+        if (idx >= 0) {
+          const nextMsg: ChatMessage = { ...working[idx]! }
+          if (op.feedback === null) {
+            delete nextMsg.feedback
+          } else {
+            nextMsg.feedback = op.feedback
+          }
+          const nextList = [...working]
+          nextList[idx] = nextMsg
+          working = nextList
+        }
+      }
     }
-    queue.push(op)
+    return working
   }
 
-  private recordPendingSyncMetaOp(sessionId: string, op: PendingSyncMetaOp): void {
-    if ((this.activeMetaLockCount.get(sessionId) ?? 0) === 0) return
-    let queue = this.pendingSyncMetaOps.get(sessionId)
-    if (!queue) {
-      queue = []
-      this.pendingSyncMetaOps.set(sessionId, queue)
+  private applyMetaOps(
+    base: SessionMetaFile | null,
+    ops: readonly PendingSyncMetaOp[]
+  ): SessionMetaFile | null {
+    let working = base
+    for (const op of ops) {
+      if (op.kind === 'handoffInjected') {
+        if (working) {
+          working = { ...working, handoffInjected: true }
+        }
+      } else {
+        working = this.mergeSessionMeta(op.session, working, op.opts)
+      }
     }
-    queue.push(op)
+    return working
+  }
+
+  private recordCommittedSyncMessageOp(sessionId: string, op: PendingSyncMessageOp): void {
+    this.syncMessageGen.set(sessionId, (this.syncMessageGen.get(sessionId) ?? 0) + 1)
+    this.unpersistedMessageOps.delete(sessionId)
+    this.activeWriteSyncMessageOps.get(sessionId)?.push(op)
+  }
+
+  private recordCommittedSyncMetaOp(sessionId: string, op: PendingSyncMetaOp): void {
+    this.syncMetaGen.set(sessionId, (this.syncMetaGen.get(sessionId) ?? 0) + 1)
+    this.unpersistedMetaOps.delete(sessionId)
+    this.activeWriteSyncMetaOps.get(sessionId)?.push(op)
   }
 
   async flushSession(sessionId: string): Promise<void> {
@@ -359,80 +392,15 @@ export class SessionMessageStore {
     if (outcome.kind === 'corrupt') {
       this.quarantineCorruptMeta(session.id)
     }
-    const prev = outcome.kind === 'ok' ? outcome.meta : null
-    const meta: SessionMetaFile = {
-      id: session.id,
-      projectId: session.projectId,
-      engine: session.engine,
-      lastActiveAt: session.lastActiveAt,
-      pinned: session.pinned,
-      neverExpire: session.neverExpire,
-      parentSessionId: session.parentSessionId,
-      handoffPath: session.handoffPath
-    }
-    const nextStatus = opts?.status !== undefined ? opts.status : prev?.status
-    if (nextStatus !== undefined) {
-      meta.status = nextStatus
-    }
-    const nextExternalSessionId =
-      opts?.externalSessionId !== undefined ? opts.externalSessionId : prev?.externalSessionId
-    if (nextExternalSessionId !== undefined) {
-      meta.externalSessionId = nextExternalSessionId
-    }
-    const nextInjected =
-      opts?.handoffInjected !== undefined ? opts.handoffInjected : prev?.handoffInjected
-    if (nextInjected !== undefined) {
-      meta.handoffInjected = nextInjected
-    }
-    const nextThoughtLevel =
-      opts?.thoughtLevel !== undefined ? opts.thoughtLevel : prev?.thoughtLevel
-    if (nextThoughtLevel !== undefined) {
-      meta.thoughtLevel = nextThoughtLevel
-    }
-    const nextServiceTier =
-      opts?.serviceTier !== undefined ? opts.serviceTier : prev?.serviceTier
-    if (nextServiceTier !== undefined) {
-      meta.serviceTier = nextServiceTier
-    }
-    const nextReasoningSummary =
-      opts?.reasoningSummary !== undefined ? opts.reasoningSummary : prev?.reasoningSummary
-    if (nextReasoningSummary !== undefined) {
-      meta.reasoningSummary = nextReasoningSummary
-    }
-    const nextImportHash =
-      opts?.importSourceHash !== undefined ? opts.importSourceHash : prev?.importSourceHash
-    if (nextImportHash !== undefined) {
-      meta.importSourceHash = nextImportHash
-    }
-    const nextImportedFrom =
-      opts?.importedFromPath !== undefined ? opts.importedFromPath : prev?.importedFromPath
-    if (nextImportedFrom !== undefined) {
-      meta.importedFromPath = nextImportedFrom
-    }
-    const nextImportedAt =
-      opts?.importedAt !== undefined ? opts.importedAt : prev?.importedAt
-    if (nextImportedAt !== undefined) {
-      meta.importedAt = nextImportedAt
-    }
-    const nextSnoozedUntil =
-      opts?.snoozedUntil !== undefined
-        ? normalizeSnoozedUntil(opts.snoozedUntil)
-        : normalizeSnoozedUntil(prev?.snoozedUntil)
-    if (nextSnoozedUntil !== null) {
-      meta.snoozedUntil = nextSnoozedUntil
-    }
-    const nextPinnedSkill =
-      opts?.pinnedSkill !== undefined
-        ? normalizePinnedSkillBinding(opts.pinnedSkill)
-        : normalizePinnedSkillBinding(prev?.pinnedSkill)
-    if (nextPinnedSkill !== null) {
-      meta.pinnedSkill = nextPinnedSkill
-    }
-    this.recordPendingSyncMetaOp(session.id, { kind: 'write', session, opts })
+    const diskPrev = outcome.kind === 'ok' ? outcome.meta : null
+    const unpersisted = this.unpersistedMetaOps.get(session.id)
+    const prev = unpersisted?.length ? this.applyMetaOps(diskPrev, unpersisted) : diskPrev
+    const meta = this.mergeSessionMeta(session, prev, opts)
     this.atomicWriteFileSync(
       this.paths.sessionMetaPath(session.id),
       `${JSON.stringify(meta, null, 2)}\n`
     )
+    this.recordCommittedSyncMetaOp(session.id, { kind: 'write', session, opts })
   }
 
   isHandoffInjected(sessionId: string): boolean {
@@ -446,15 +414,17 @@ export class SessionMessageStore {
   markHandoffInjected(sessionId: string): void {
     const outcome = this.readMetaOutcome(sessionId)
     if (outcome.kind !== 'ok') return
-    const prev = outcome.meta
-    if (prev.handoffInjected === true) return
+    const unpersisted = this.unpersistedMetaOps.get(sessionId)
+    const prev = unpersisted?.length ? this.applyMetaOps(outcome.meta, unpersisted) : outcome.meta
+    if (!prev) return
+    if (prev.handoffInjected === true && !unpersisted?.length) return
     const next: SessionMetaFile = { ...prev, handoffInjected: true }
     this.paths.ensureSessionDirs(sessionId)
-    this.recordPendingSyncMetaOp(sessionId, { kind: 'handoffInjected' })
     this.atomicWriteFileSync(
       this.paths.sessionMetaPath(sessionId),
       `${JSON.stringify(next, null, 2)}\n`
     )
+    this.recordCommittedSyncMetaOp(sessionId, { kind: 'handoffInjected' })
   }
 
   getLastCorruption(sessionId: string): SessionHistoryCorruption | null {
@@ -512,8 +482,10 @@ export class SessionMessageStore {
       opts?.importedAt !== undefined ? opts.importedAt : prev?.importedAt
     if (nextImportedAt !== undefined) meta.importedAt = nextImportedAt
     const nextSnoozedUntil =
-      opts?.snoozedUntil !== undefined ? opts.snoozedUntil : prev?.snoozedUntil
-    if (nextSnoozedUntil !== undefined) meta.snoozedUntil = nextSnoozedUntil
+      opts?.snoozedUntil !== undefined
+        ? normalizeSnoozedUntil(opts.snoozedUntil)
+        : normalizeSnoozedUntil(prev?.snoozedUntil)
+    if (nextSnoozedUntil !== null) meta.snoozedUntil = nextSnoozedUntil
     const nextPinnedSkill =
       opts?.pinnedSkill !== undefined
         ? normalizePinnedSkillBinding(opts.pinnedSkill)
@@ -522,26 +494,27 @@ export class SessionMessageStore {
     return meta
   }
 
-  private async reconcilePendingSyncMetaLocked(
+  private async reconcileActiveSyncMetaLocked(
     sessionId: string,
-    latestMeta: SessionMetaFile
+    latestMeta: SessionMetaFile,
+    capture: PendingSyncMetaOp[]
   ): Promise<void> {
     let working = latestMeta
-    for (;;) {
-      const pending = this.pendingSyncMetaOps.get(sessionId)
-      if (!pending || pending.length === 0) break
-      this.pendingSyncMetaOps.delete(sessionId)
-      for (const op of pending) {
-        if (op.kind === 'handoffInjected') {
-          working = { ...working, handoffInjected: true }
-        } else {
-          working = this.mergeSessionMeta(op.session, working, op.opts)
-        }
+    while (capture.length > 0) {
+      const pending = capture.splice(0, capture.length)
+      working = this.applyMetaOps(working, pending) ?? working
+      try {
+        await this.atomicWriteFileAsync(
+          this.paths.sessionMetaPath(sessionId),
+          `${JSON.stringify(working, null, 2)}\n`
+        )
+      } catch (err) {
+        // Carry unpersisted ops forward so the next sync or async write recovers them without leaking stale ops
+        const remaining = [...pending, ...capture.splice(0, capture.length)]
+        const existing = this.unpersistedMetaOps.get(sessionId) ?? []
+        this.unpersistedMetaOps.set(sessionId, [...existing, ...remaining])
+        throw err
       }
-      await this.atomicWriteFileAsync(
-        this.paths.sessionMetaPath(sessionId),
-        `${JSON.stringify(working, null, 2)}\n`
-      )
     }
   }
 
@@ -551,40 +524,75 @@ export class SessionMessageStore {
   ): Promise<void> {
     await this.withMetaLock(session.id, async () => {
       await this.ensureSessionDirsAsync(session.id)
-      // Drop pre-existing pending sync ops recorded before our fresh disk read inside the lock
-      this.pendingSyncMetaOps.delete(session.id)
-      const outcome = await this.readMetaOutcomeAsync(session.id)
-      if (outcome.kind === 'io-error') {
-        throw outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error))
+      let outcome: MetaReadOutcome
+      let capture: PendingSyncMetaOp[]
+      for (;;) {
+        const genBefore = this.syncMetaGen.get(session.id) ?? 0
+        outcome = await this.readMetaOutcomeAsync(session.id)
+        if ((this.syncMetaGen.get(session.id) ?? 0) === genBefore) {
+          capture = []
+          this.activeWriteSyncMetaOps.set(session.id, capture)
+          break
+        }
       }
-      if (outcome.kind === 'corrupt') {
-        const filePath = this.paths.sessionMetaPath(session.id)
-        await fs.promises.copyFile(filePath, `${filePath}.corrupt-${Date.now()}.bak`).catch(() => {})
+      try {
+        if (outcome.kind === 'io-error') {
+          throw outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error))
+        }
+        if (outcome.kind === 'corrupt') {
+          const filePath = this.paths.sessionMetaPath(session.id)
+          await fs.promises.copyFile(filePath, `${filePath}.corrupt-${Date.now()}.bak`).catch(() => {})
+        }
+        const diskPrev = outcome.kind === 'ok' ? outcome.meta : null
+        const unpersisted = this.unpersistedMetaOps.get(session.id)
+        const prev = unpersisted?.length ? this.applyMetaOps(diskPrev, unpersisted) : diskPrev
+        const meta = this.mergeSessionMeta(session, prev, opts)
+        await this.atomicWriteFileAsync(
+          this.paths.sessionMetaPath(session.id),
+          `${JSON.stringify(meta, null, 2)}\n`
+        )
+        this.unpersistedMetaOps.delete(session.id)
+        await this.reconcileActiveSyncMetaLocked(session.id, meta, capture)
+      } finally {
+        if (this.activeWriteSyncMetaOps.get(session.id) === capture) {
+          this.activeWriteSyncMetaOps.delete(session.id)
+        }
       }
-      const prev = outcome.kind === 'ok' ? outcome.meta : null
-      const meta = this.mergeSessionMeta(session, prev, opts)
-      await this.atomicWriteFileAsync(
-        this.paths.sessionMetaPath(session.id),
-        `${JSON.stringify(meta, null, 2)}\n`
-      )
-      await this.reconcilePendingSyncMetaLocked(session.id, meta)
     })
   }
 
   async markHandoffInjectedAsync(sessionId: string): Promise<void> {
     await this.withMetaLock(sessionId, async () => {
-      this.pendingSyncMetaOps.delete(sessionId)
-      const outcome = await this.readMetaOutcomeAsync(sessionId)
-      if (outcome.kind !== 'ok') return
-      const prev = outcome.meta
-      if (prev.handoffInjected === true) return
-      const next: SessionMetaFile = { ...prev, handoffInjected: true }
       await this.ensureSessionDirsAsync(sessionId)
-      await this.atomicWriteFileAsync(
-        this.paths.sessionMetaPath(sessionId),
-        `${JSON.stringify(next, null, 2)}\n`
-      )
-      await this.reconcilePendingSyncMetaLocked(sessionId, next)
+      let outcome: MetaReadOutcome
+      let capture: PendingSyncMetaOp[]
+      for (;;) {
+        const genBefore = this.syncMetaGen.get(sessionId) ?? 0
+        outcome = await this.readMetaOutcomeAsync(sessionId)
+        if ((this.syncMetaGen.get(sessionId) ?? 0) === genBefore) {
+          capture = []
+          this.activeWriteSyncMetaOps.set(sessionId, capture)
+          break
+        }
+      }
+      try {
+        if (outcome.kind !== 'ok') return
+        const unpersisted = this.unpersistedMetaOps.get(sessionId)
+        const prev = unpersisted?.length ? this.applyMetaOps(outcome.meta, unpersisted) : outcome.meta
+        if (!prev) return
+        if (prev.handoffInjected === true && !unpersisted?.length) return
+        const next: SessionMetaFile = { ...prev, handoffInjected: true }
+        await this.atomicWriteFileAsync(
+          this.paths.sessionMetaPath(sessionId),
+          `${JSON.stringify(next, null, 2)}\n`
+        )
+        this.unpersistedMetaOps.delete(sessionId)
+        await this.reconcileActiveSyncMetaLocked(sessionId, next, capture)
+      } finally {
+        if (this.activeWriteSyncMetaOps.get(sessionId) === capture) {
+          this.activeWriteSyncMetaOps.delete(sessionId)
+        }
+      }
     })
   }
 
@@ -771,47 +779,33 @@ export class SessionMessageStore {
   saveMessages(sessionId: string, messages: ChatMessage[]): void {
     this.paths.ensureSessionDirs(sessionId)
     const filePath = this.paths.sessionMessagesPath(sessionId)
-    this.recordPendingSyncMessageOp(sessionId, { kind: 'save', messages: [...messages] })
     this.atomicWriteFileSync(filePath, JSON.stringify(messages, null, 2))
+    this.recordCommittedSyncMessageOp(sessionId, { kind: 'save', messages: [...messages] })
     this.lastCorruptionBySession.delete(sessionId)
     this.notifyMessagesWritten(sessionId)
   }
 
-  private async reconcilePendingSyncMessagesLocked(
+  private async reconcileActiveSyncMessagesLocked(
     sessionId: string,
-    latestMessages: ChatMessage[]
+    latestMessages: ChatMessage[],
+    capture: PendingSyncMessageOp[]
   ): Promise<ChatMessage[]> {
     let working = latestMessages
-    for (;;) {
-      const pending = this.pendingSyncMessageOps.get(sessionId)
-      if (!pending || pending.length === 0) break
-      this.pendingSyncMessageOps.delete(sessionId)
-      for (const op of pending) {
-        if (op.kind === 'save') {
-          working = [...op.messages]
-        } else if (op.kind === 'append') {
-          if (!working.some((m) => m.id === op.message.id)) {
-            working = [...working, op.message]
-          }
-        } else {
-          const idx = working.findIndex((m) => m.id === op.messageId)
-          if (idx >= 0) {
-            const nextMsg: ChatMessage = { ...working[idx]! }
-            if (op.feedback === null) {
-              delete nextMsg.feedback
-            } else {
-              nextMsg.feedback = op.feedback
-            }
-            const nextList = [...working]
-            nextList[idx] = nextMsg
-            working = nextList
-          }
-        }
+    while (capture.length > 0) {
+      const pending = capture.splice(0, capture.length)
+      working = this.applyMessageOps(working, pending)
+      try {
+        await this.atomicWriteFileAsync(
+          this.paths.sessionMessagesPath(sessionId),
+          JSON.stringify(working, null, 2)
+        )
+      } catch (err) {
+        // Carry unpersisted ops forward so the next sync or async write recovers them without leaking stale ops
+        const remaining = [...pending, ...capture.splice(0, capture.length)]
+        const existing = this.unpersistedMessageOps.get(sessionId) ?? []
+        this.unpersistedMessageOps.set(sessionId, [...existing, ...remaining])
+        throw err
       }
-      await this.atomicWriteFileAsync(
-        this.paths.sessionMessagesPath(sessionId),
-        JSON.stringify(working, null, 2)
-      )
       this.lastCorruptionBySession.delete(sessionId)
     }
     return working
@@ -819,14 +813,24 @@ export class SessionMessageStore {
 
   async saveMessagesAsync(sessionId: string, messages: ChatMessage[]): Promise<void> {
     await this.withMessageLock(sessionId, async () => {
-      await this.ensureSessionDirsAsync(sessionId)
-      this.pendingSyncMessageOps.delete(sessionId)
-      const filePath = this.paths.sessionMessagesPath(sessionId)
-      const list = [...messages]
-      await this.atomicWriteFileAsync(filePath, JSON.stringify(list, null, 2))
-      this.lastCorruptionBySession.delete(sessionId)
-      await this.reconcilePendingSyncMessagesLocked(sessionId, list)
-      this.notifyMessagesWritten(sessionId)
+      // `messages` is an explicit pre-call snapshot: arm capture before the first await so
+      // concurrent sync writes arriving during dir creation or atomic write are reconciled.
+      const capture: PendingSyncMessageOp[] = []
+      this.activeWriteSyncMessageOps.set(sessionId, capture)
+      try {
+        await this.ensureSessionDirsAsync(sessionId)
+        const filePath = this.paths.sessionMessagesPath(sessionId)
+        const list = [...messages]
+        await this.atomicWriteFileAsync(filePath, JSON.stringify(list, null, 2))
+        this.unpersistedMessageOps.delete(sessionId)
+        this.lastCorruptionBySession.delete(sessionId)
+        await this.reconcileActiveSyncMessagesLocked(sessionId, list, capture)
+        this.notifyMessagesWritten(sessionId)
+      } finally {
+        if (this.activeWriteSyncMessageOps.get(sessionId) === capture) {
+          this.activeWriteSyncMessageOps.delete(sessionId)
+        }
+      }
     })
   }
 
@@ -837,11 +841,14 @@ export class SessionMessageStore {
         `无法读取历史消息，已保留原文件，请修复或从备份恢复：${res.corruption.filePath}`
       )
     }
-    const messages = res.messages
-    messages.push(message)
+    const unpersisted = this.unpersistedMessageOps.get(sessionId)
+    const messages = unpersisted?.length ? this.applyMessageOps(res.messages, unpersisted) : res.messages
+    if (!messages.some((m) => m.id === message.id)) {
+      messages.push(message)
+    }
     this.paths.ensureSessionDirs(sessionId)
-    this.recordPendingSyncMessageOp(sessionId, { kind: 'append', message })
     this.atomicWriteFileSync(this.paths.sessionMessagesPath(sessionId), JSON.stringify(messages, null, 2))
+    this.recordCommittedSyncMessageOp(sessionId, { kind: 'append', message })
     this.lastCorruptionBySession.delete(sessionId)
     this.notifyMessagesWritten(sessionId)
     return messages
@@ -850,25 +857,44 @@ export class SessionMessageStore {
   async appendMessageAsync(sessionId: string, message: ChatMessage): Promise<ChatMessage[]> {
     return this.withMessageLock(sessionId, async () => {
       await this.ensureSessionDirsAsync(sessionId)
-      this.pendingSyncMessageOps.delete(sessionId)
-      const res = await this.readMessagesWithStatusAsync(sessionId)
-      if (res.corruption) {
-        throw new Error(
-          `无法读取历史消息，已保留原文件，请修复或从备份恢复：${res.corruption.filePath}`
+      let res: SessionMessagesReadResult
+      let capture: PendingSyncMessageOp[]
+      for (;;) {
+        const genBefore = this.syncMessageGen.get(sessionId) ?? 0
+        res = await this.readMessagesWithStatusAsync(sessionId)
+        if ((this.syncMessageGen.get(sessionId) ?? 0) === genBefore) {
+          capture = []
+          this.activeWriteSyncMessageOps.set(sessionId, capture)
+          break
+        }
+      }
+      try {
+        if (res.corruption) {
+          throw new Error(
+            `无法读取历史消息，已保留原文件，请修复或从备份恢复：${res.corruption.filePath}`
+          )
+        }
+        const unpersisted = this.unpersistedMessageOps.get(sessionId)
+        const messages = unpersisted?.length
+          ? this.applyMessageOps(res.messages, unpersisted)
+          : res.messages
+        if (!messages.some((m) => m.id === message.id)) {
+          messages.push(message)
+        }
+        await this.atomicWriteFileAsync(
+          this.paths.sessionMessagesPath(sessionId),
+          JSON.stringify(messages, null, 2)
         )
+        this.unpersistedMessageOps.delete(sessionId)
+        this.lastCorruptionBySession.delete(sessionId)
+        const finalMessages = await this.reconcileActiveSyncMessagesLocked(sessionId, messages, capture)
+        this.notifyMessagesWritten(sessionId)
+        return finalMessages
+      } finally {
+        if (this.activeWriteSyncMessageOps.get(sessionId) === capture) {
+          this.activeWriteSyncMessageOps.delete(sessionId)
+        }
       }
-      const messages = res.messages
-      if (!messages.some((m) => m.id === message.id)) {
-        messages.push(message)
-      }
-      await this.atomicWriteFileAsync(
-        this.paths.sessionMessagesPath(sessionId),
-        JSON.stringify(messages, null, 2)
-      )
-      this.lastCorruptionBySession.delete(sessionId)
-      const finalMessages = await this.reconcilePendingSyncMessagesLocked(sessionId, messages)
-      this.notifyMessagesWritten(sessionId)
-      return finalMessages
     })
   }
 
@@ -883,7 +909,8 @@ export class SessionMessageStore {
         `无法读取历史消息，已保留原文件，请修复或从备份恢复：${res.corruption.filePath}`
       )
     }
-    const messages = res.messages
+    const unpersisted = this.unpersistedMessageOps.get(sessionId)
+    const messages = unpersisted?.length ? this.applyMessageOps(res.messages, unpersisted) : res.messages
     const idx = messages.findIndex((m) => m.id === messageId)
     if (idx < 0) {
       throw new Error(`Message not found: ${messageId}`)
@@ -898,11 +925,11 @@ export class SessionMessageStore {
     const nextMessages = [...messages]
     nextMessages[idx] = nextMessage
     this.paths.ensureSessionDirs(sessionId)
-    this.recordPendingSyncMessageOp(sessionId, { kind: 'feedback', messageId, feedback })
     this.atomicWriteFileSync(
       this.paths.sessionMessagesPath(sessionId),
       JSON.stringify(nextMessages, null, 2)
     )
+    this.recordCommittedSyncMessageOp(sessionId, { kind: 'feedback', messageId, feedback })
     this.lastCorruptionBySession.delete(sessionId)
     return nextMessage
   }

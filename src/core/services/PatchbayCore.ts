@@ -315,7 +315,9 @@ export class PatchbayCore {
           resolveRemoteTransferTargetAsync(await this.resolveProjectRootById(projectId, worktreePath), relPath, {
             resolveProjectFileAsync,
             isSensitiveProjectTargetAsync
-          })
+          }),
+        resolveProjectWorkRoot: (project, worktreePath) => this.worktreeRoots.resolveProjectWorkRoot(project, worktreePath),
+        resolveSessionWorkRoot: (session, project) => this.worktreeRoots.resolveSessionWorkRoot(session, project)
       },
       onStatusChanged: (status) => {
         const enriched = this.enrichGatewayStatus(status)

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import '../styles/03-chat-markdown.css'
 import '../styles/04a-lightbox.css'
 import '../styles/10-modals-settings.css'
@@ -117,6 +117,15 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
   const [retrying, setRetrying] = useState(false)
   const [nowTick, setNowTick] = useState(() => Date.now())
   const [composerFocused, setComposerFocused] = useState(false)
+  const [pendingOpenFile, setPendingOpenFile] = useState<{
+    projectId: string
+    relPath: string
+    nonce: number
+  } | null>(null)
+  const handleOpenFileFromChat = useCallback((projectId: string, relPath: string) => {
+    setPendingOpenFile((prev) => ({ projectId, relPath, nonce: (prev?.nonce ?? 0) + 1 }))
+    setActiveTab('files')
+  }, [])
 
   useEffect(() => {
     setVisitedTabs((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }))
@@ -414,6 +423,7 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
               readOnlyDegraded={weakNet.readOnlyHint}
               onBackToBoard={() => setActiveTab('board')}
               onOpenChanges={() => setActiveTab('changes')}
+              onOpenFile={handleOpenFileFromChat}
               onComposerFocusChange={setComposerFocused}
             />
           </div>
@@ -437,7 +447,11 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
             hidden={activeTab !== 'files'}
             aria-hidden={activeTab !== 'files'}
           >
-            <MobileFilesTab readOnlyDegraded={weakNet.readOnlyHint} />
+            <MobileFilesTab
+              readOnlyDegraded={weakNet.readOnlyHint}
+              pendingOpenFile={pendingOpenFile}
+              onConsumePendingOpenFile={() => setPendingOpenFile(null)}
+            />
           </div>
         )}
         {visitedTabs.terminal && canUseMobileTerminal && (

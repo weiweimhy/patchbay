@@ -63,6 +63,117 @@ export interface ProjectFileAccessOptions {
 }
 
 /**
+ * Lexical check for whether a project-relative path refers to a sensitive VCS/credential target
+ * (for filtering historical commit diffs or deleted file entries on remote access).
+ */
+export function isLexicallySensitiveRemoteRelPath(relPath: string): boolean {
+  const normalizedRel = normalizeRelPath(relPath)
+  if (!normalizedRel || escapesRoot(normalizedRel)) {
+    return true
+  }
+  if (isQuickEditSensitiveRelPath(normalizedRel)) {
+    return true
+  }
+  const baseLower = path.posix.basename(normalizedRel).replace(/[.\s]+$/g, '').toLowerCase()
+  const isExemptEnvTemplate = /^\.env\.(?:example|sample|template)$/i.test(baseLower)
+  if (!isExemptEnvTemplate && isCredentialBlacklistedPath(normalizedRel)) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Checks whether a project-relative target is sensitive for remote diff/VCS operations.
+ * Blocks VCS metadata dirs, credential dirs/files, NTFS ADS, trailing dot/space evasions,
+ * and symlinks/junctions (including dangling symlinks) escaping the root or targeting sensitive files.
+ * Permits genuinely deleted (ENOENT) non-sensitive files as long as the nearest existing ancestor
+ * directory resolves inside `projectRoot` without traversing a sensitive directory.
+ */
+export async function isSensitiveProjectPathForRemoteVcsAsync(
+  projectRoot: string,
+  relPath: string,
+  absPath: string
+): Promise<boolean> {
+  if (isLexicallySensitiveRemoteRelPath(relPath)) {
+    return true
+  }
+  const baseLower = path.basename(absPath).replace(/[.\s]+$/g, '').toLowerCase()
+  const isExemptEnvTemplate = /^\.env\.(?:example|sample|template)$/i.test(baseLower)
+  if (!isExemptEnvTemplate && isCredentialBlacklistedPath(absPath)) {
+    return true
+  }
+
+  const resolvedRoot = path.resolve(stripLocalNamespace(projectRoot))
+  let realRoot: string
+  try {
+    realRoot = await fs.promises.realpath(resolvedRoot)
+  } catch {
+    return true
+  }
+
+  let lstatEntry: fs.Stats | null = null
+  try {
+    lstatEntry = await fs.promises.lstat(absPath)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      return true
+    }
+  }
+
+  if (lstatEntry) {
+    try {
+      const realTarget = await fs.promises.realpath(absPath)
+      const realRel = normalizeRelPath(path.relative(realRoot, realTarget))
+      if (!realRel || escapesRoot(realRel)) {
+        return true
+      }
+      if (isQuickEditSensitiveRelPath(realRel) || hasSensitiveAbsoluteDirSegment(realTarget)) {
+        return true
+      }
+      const realBaseLower = path.basename(realTarget).replace(/[.\s]+$/g, '').toLowerCase()
+      const isRealExemptEnvTemplate = /^\.env\.(?:example|sample|template)$/i.test(realBaseLower)
+      if (!isRealExemptEnvTemplate && isCredentialBlacklistedPath(realTarget)) {
+        return true
+      }
+      return false
+    } catch {
+      // Dangling symlink or unresolvable existing entry -> fail closed
+      return true
+    }
+  }
+
+  // Missing/deleted file: walk up to nearest existing ancestor directory and validate realpath containment
+  let cur = path.dirname(path.resolve(stripLocalNamespace(absPath)))
+  while (true) {
+    try {
+      const realAncestor = await fs.promises.realpath(cur)
+      const relAncestor = normalizeRelPath(path.relative(realRoot, realAncestor))
+      if (escapesRoot(relAncestor)) {
+        return true
+      }
+      if (hasSensitiveAbsoluteDirSegment(realAncestor)) {
+        return true
+      }
+      if (relAncestor && isQuickEditSensitiveRelPath(relAncestor)) {
+        return true
+      }
+      return false
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        return true
+      }
+      const parent = path.dirname(cur)
+      if (parent === cur) {
+        return true
+      }
+      cur = parent
+    }
+  }
+}
+
+/**
  * Checks whether a project-relative target is sensitive for remote file browsing/preview/download.
  * Blocks VCS metadata dirs, credential dirs/files, NTFS ADS, trailing dot/space evasions,
  * and symlinks/junctions escaping the root or targeting sensitive files.

@@ -10,10 +10,16 @@ import type {
   GatewayAuthErrorCode, GatewayClientFrame, GatewayServerFrame, PairedDeviceInfo,
   RemoteAuditEntry, RemoteDeviceSecurityEvent, RemoteGatewayStatus
 } from '@shared/gateway'
-import type { FileTransferTicketRequest, FileTransferTicketResult, SwitchSessionEngineInput } from '@shared/types'
+import type { FileTransferTicketRequest, FileTransferTicketResult, Project, Session, SwitchSessionEngineInput, VcsFileDiff } from '@shared/types'
 import { validateGatewayPublicBaseUrl } from '@shared/gatewayUrl'
 import { DEFAULT_REMOTE_GATEWAY, type SettingsStore } from '../config/SettingsStore'
-import { resolveProjectFile, resolveSafeProjectPath } from '../files/FileTreeService'
+import {
+  isLexicallySensitiveRemoteRelPath,
+  isSensitiveProjectPathForRemoteVcsAsync,
+  resolveProjectFile,
+  resolveSafeProjectPath
+} from '../files/FileTreeService'
+import { getRenamedCommitDiffOldPath } from '../vcs/GitProvider'
 import { isSafeInlineStreamMimeType } from '../files/RichFilePreviewService'
 import {
   getSessionMessagesAsync,
@@ -110,6 +116,8 @@ interface RemoteFileHandlers {
     relPath: string,
     worktreePath?: string | null
   ) => Promise<RemoteTransferTarget>
+  resolveProjectWorkRoot?: (project: Project, worktreePath?: string | null) => Promise<string>
+  resolveSessionWorkRoot?: (session: Session, project: Project) => Promise<string>
 }
 
 interface GatewayOptions {
@@ -981,6 +989,21 @@ export class LocalGatewayServer {
         forceApproval: ctx.forceApproval
       }
     }
+    if (
+      method === 'forkSessionFromMessage' &&
+      typeof rawInput.sourceSessionId === 'string'
+    ) {
+      const sourceSession = core.repo.getSession(rawInput.sourceSessionId)
+      if (rawInput.mode == null) {
+        inheritedMode = sourceSession?.mode
+      }
+      if (sourceSession?.worktreePath?.trim()) {
+        activeTurnContext = {
+          ...(activeTurnContext ?? {}),
+          sourceSessionHasWorktree: true
+        }
+      }
+    }
     if (rawInput.mode == null) {
       if (method === 'createSession') {
         const project =
@@ -988,7 +1011,7 @@ export class LocalGatewayServer {
         inheritedMode = project?.defaultMode ?? core.getSettings().defaultMode
       }
       if (
-        (method === 'switchSessionEngine' || method === 'forkSessionFromMessage') &&
+        method === 'switchSessionEngine' &&
         typeof rawInput.sourceSessionId === 'string'
       ) {
         inheritedMode = core.repo.getSession(rawInput.sourceSessionId)?.mode
@@ -1023,7 +1046,7 @@ export class LocalGatewayServer {
       } else if (method === 'probeEnvironment') {
         data = await core.probeEnvironment()
       } else {
-        this.validateVcsOperands(method, args)
+        await this.validateVcsOperandsAsync(method, args)
         if ((method === 'sendPrompt' || method === 'steerSession') && input.attachments != null) {
           const tmp = core.paths.sessionTmpDir(input.sessionId as string)
           if (!Array.isArray(input.attachments)) throw new Error()
@@ -1096,6 +1119,21 @@ export class LocalGatewayServer {
           data = await getSessionMessagesAsync(core, args[0] as string)
         } else if (method === 'getWorkspace') {
           data = await getWorkspaceAsync(core)
+        } else if (method === 'getVcsCommitDiff') {
+          const rawDiffs = await core.getVcsCommitDiff(
+            args[0] as string,
+            args[1] as string,
+            args[2] as string | null | undefined
+          )
+          data = Array.isArray(rawDiffs)
+            ? rawDiffs.filter((entry: VcsFileDiff) => {
+                if (typeof entry?.relPath !== 'string') return false
+                if (isLexicallySensitiveRemoteRelPath(entry.relPath)) return false
+                const oldRelPath = getRenamedCommitDiffOldPath(entry)
+                if (oldRelPath && isLexicallySensitiveRemoteRelPath(oldRelPath)) return false
+                return true
+              })
+            : rawDiffs
         } else {
           data = await invoke.apply(core, args)
         }
@@ -1111,27 +1149,109 @@ export class LocalGatewayServer {
   }
 
   // Local UI callers pick paths from the project tree. Remote JSON has no such guarantee;
-  // check containment and ensure a path cannot be interpreted as a provider CLI option/URL.
-  private validateVcsOperands(method: string, args: unknown[]): void {
+  // check containment, effective worktree root, sensitive-file blocklist, and ensure a path
+  // cannot be interpreted as a provider CLI option/URL.
+  private async validateVcsOperandsAsync(method: string, args: unknown[]): Promise<void> {
     let files: unknown[]
+    let effectiveRoot: string
+    const resolveProjectRoot = async (project: Project, worktreePath?: unknown): Promise<string> => {
+      if (typeof worktreePath === 'string' && worktreePath.trim() && this.options.remoteFiles?.resolveProjectWorkRoot) {
+        return this.options.remoteFiles.resolveProjectWorkRoot(project, worktreePath)
+      }
+      return project.rootPath
+    }
+    const resolveSessionRoot = async (session: Session, project: Project): Promise<string> => {
+      if (session.worktreePath?.trim() && this.options.remoteFiles?.resolveSessionWorkRoot) {
+        return this.options.remoteFiles.resolveSessionWorkRoot(session, project)
+      }
+      return project.rootPath
+    }
+
     if (
+      method === 'captureBaseline' ||
+      method === 'acceptDiffHunk' ||
+      method === 'revertDiffHunk' ||
+      method === 'acceptAllDiff' ||
+      method === 'revertAllDiff' ||
+      method === 'undoDiffAction'
+    ) {
+      const file = args[1]
+      if (typeof file !== 'string' || /^[-/\\^]|[:\0]/.test(file)) {
+        throw new Error('Invalid project-relative operand')
+      }
+      if (isLexicallySensitiveRemoteRelPath(file)) {
+        throw new Error('Sensitive project path denied for remote access')
+      }
+      const session = this.options.core.repo.getSession(args[0] as string)
+      if (!session) return
+      const project = this.options.core.repo.getProject(session.projectId)
+      if (!project) throw new Error('Unknown project')
+      effectiveRoot = await resolveSessionRoot(session, project)
+      files = [file]
+    } else if (
       method === 'getVcsBlame' ||
       method === 'getFileDiff' ||
       method === 'revertVcsDiffHunk' ||
       method === 'revertAllVcsDiff' ||
-      method === 'undoVcsDiffAction'
-    ) files = [args[1]]
-    else if (method === 'getVcsLog' && object(args[1]) && args[1].filePath) files = [args[1].filePath]
-    else if (method === 'vcsCommit' || method === 'vcsRevertFiles') {
-      if (!Array.isArray(args[1])) throw new Error('Invalid file list')
-      files = args[1]
-    } else return
-    const project = this.options.core.repo.getProject(args[0] as string)
-    if (!project) throw new Error('Unknown project')
+      method === 'undoVcsDiffAction' ||
+      method === 'vcsRestoreTrash' ||
+      (method === 'getVcsLog' && object(args[1]) && args[1].filePath) ||
+      method === 'vcsCommit' ||
+      method === 'vcsRevertFiles'
+    ) {
+      const project = this.options.core.repo.getProject(args[0] as string)
+      if (!project) throw new Error('Unknown project')
+
+      if (method === 'getFileDiff') {
+        const opts = object(args[2]) ? args[2] : {}
+        let session: Session | null = null
+        if (typeof opts.sessionId === 'string' && opts.sessionId.trim()) {
+          session = this.options.core.repo.getSession(opts.sessionId)
+          if (!session || session.projectId !== project.id) {
+            throw new Error('Cross-project session diff denied')
+          }
+        }
+        effectiveRoot =
+          opts.source === 'session' && session
+            ? await resolveSessionRoot(session, project)
+            : opts.worktreePath !== undefined
+              ? await resolveProjectRoot(project, opts.worktreePath)
+              : session
+                ? await resolveSessionRoot(session, project)
+                : project.rootPath
+        files = [args[1]]
+      } else if (method === 'getVcsBlame') {
+        effectiveRoot = await resolveProjectRoot(project, args[2])
+        files = [args[1]]
+      } else if (method === 'revertVcsDiffHunk') {
+        effectiveRoot = await resolveProjectRoot(project, object(args[3]) ? args[3].worktreePath : undefined)
+        files = [args[1]]
+      } else if (method === 'revertAllVcsDiff' || method === 'undoVcsDiffAction') {
+        effectiveRoot = await resolveProjectRoot(project, object(args[2]) ? args[2].worktreePath : undefined)
+        files = [args[1]]
+      } else if (method === 'vcsRestoreTrash') {
+        effectiveRoot = await resolveProjectRoot(project, args[3])
+        files = [args[1]]
+      } else if (method === 'getVcsLog') {
+        const opts = object(args[1]) ? args[1] : {}
+        effectiveRoot = await resolveProjectRoot(project, opts.worktreePath)
+        files = [opts.filePath]
+      } else {
+        if (!Array.isArray(args[1])) throw new Error('Invalid file list')
+        effectiveRoot = await resolveProjectRoot(project, args[3])
+        files = args[1]
+      }
+    } else {
+      return
+    }
+
     for (const file of files) {
       if (typeof file !== 'string' || /^[-/\\^]|[:\0]/.test(file)) throw new Error('Invalid project-relative operand')
-      const { relPath } = resolveProjectFile(project.rootPath, file)
+      const { absPath, relPath } = resolveProjectFile(effectiveRoot, file)
       if (relPath.startsWith('-')) throw new Error('Invalid CLI operand')
+      if (await isSensitiveProjectPathForRemoteVcsAsync(effectiveRoot, relPath, absPath)) {
+        throw new Error('Sensitive project path denied for remote access')
+      }
     }
   }
 
