@@ -2,6 +2,30 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.6] - 2026-12-25
+
+新增远程网关额外浏览器来源白名单与 Caddy / EasyTier 隧道探测，并补齐常驻客户端周期与窗口聚焦自动检查更新及冷却退避机制（Windows x64）：
+
+### Added
+
+- **远程网关额外浏览器来源白名单（`extraAllowedOrigins`）**：
+  - 在 `RemoteGatewayConfig` 与设置中心「远程访问」面板新增可选额外允许来源配置（支持换行/逗号/分号分隔，最多 8 条精确根路径 `Origin`），支持放行本地端口转发回环地址或备用 HTTPS 入口；
+  - 同步接入 `SettingsStore` 持久化净化、`DataBackupService` 脱敏导出、`DiagnosticBundleService` 诊断摘要与 `protocol/v1` 网关契约清单。
+- **Caddy 与 EasyTier 隧道探测**：
+  - `TunnelProbeService` 新增 `caddy`（`self-hosted-https`，适合 IPv6 直连 + DNS-01 反代场景）与 `easytier`（`private-p2p`，自动解析 `easytier-cli peer` 的 JSON/表格输出识别本机虚拟 IP 与直连/中继节点数）探测支持，并在远程网关面板提供对应状态卡片与推荐命令。
+
+### Fixed
+
+- **常驻客户端周期与聚焦自动检查更新及冷却退避加固**：
+  - 将 `AppUpdateService` 自动检查冷却从 24 小时调整为 2 小时，新增 10 分钟失败重试退避冷却，并在静默检查失败时保留既有已发现的新版本快照避免界面状态回退；
+  - 新增 `appUpdateUiHelpers` 调度常驻桌面端定时检查、窗口恢复聚焦及网络重新联机时的自动检查更新，避免长期不重启应用漏报新版。
+
+### Security & Hardening
+
+- `validateGatewayExtraAllowedOrigins` 与 `LocalGatewayServer` 严格拒绝通配符 `*`、非根路径/查询参数、内嵌凭证及非安全协议来源，且 LAN TLS 通道继续全量拒绝浏览器 `Origin` 请求头，确保额外来源配置不扩大跨域攻击面。
+
+完整提交对比：[v0.2.5...v0.2.6](https://github.com/weiweimhy/patchbay/compare/v0.2.5...v0.2.6)
+
 ## [0.2.5] - 2026-12-24
 
 新增应用内安装包下载、SHA-256 强制校验与 Windows 一键更新重启，并优化设置中心「常规与外观」页面排版布局（Windows x64）：
