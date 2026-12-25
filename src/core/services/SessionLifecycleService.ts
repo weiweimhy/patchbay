@@ -1324,6 +1324,13 @@ export class SessionLifecycleService {
     try {
       this.deps.assertNotClosing()
       if (this.deletingProjects.has(project.id)) throw new Error('项目正在删除')
+      if (this.relocatingProjects.has(project.id)) throw new Error('项目路径正在修改，请稍候')
+      if (
+        binding.worktreePath &&
+        (this.isWorktreeRemoving(binding.worktreePath) || this.isWorktreeRemoving(binding.effectiveRoot))
+      ) {
+        throw new Error('目标 Worktree 正在删除中，请稍候重试')
+      }
       const { worktree: _ignoredWorktree, ...repoInput } = input
       const session = this.deps.repo.createSession({
         ...repoInput,
@@ -1653,7 +1660,19 @@ export class SessionLifecycleService {
         input.title ?? sourceSession.title
       )
     } else if (sourceSession.worktreePath?.trim()) {
+      if (this.isWorktreeRemoving(sourceSession.worktreePath)) {
+        throw new Error('源会话绑定的 Worktree 正在删除中，请稍候重试')
+      }
       const effectiveRoot = await this.deps.resolveSessionWorkRoot(sourceSession, project)
+      if (
+        this.isWorktreeRemoving(sourceSession.worktreePath) ||
+        this.isWorktreeRemoving(effectiveRoot)
+      ) {
+        throw new Error('源会话绑定的 Worktree 正在删除中，请稍候重试')
+      }
+      if (!fs.existsSync(effectiveRoot)) {
+        throw new WorktreeError('WORKTREE_NOT_FOUND', `Worktree 目录已缺失：${effectiveRoot}`)
+      }
       binding = {
         worktreePath: sourceSession.worktreePath,
         worktreeBranch: sourceSession.worktreeBranch ?? null,
@@ -1721,9 +1740,9 @@ export class SessionLifecycleService {
           if (this.deps.isDbClosed()) throw err
           // Fall through to HandoffPackService Markdown handoff fork
         }
-        this.deps.assertNotClosing()
         if (nativeFork?.externalSessionId) {
           try {
+            this.deps.assertNotClosing()
             return this.deps.handoffPack.createNativeForkedSession({
               input,
               newSessionId,
@@ -1731,10 +1750,12 @@ export class SessionLifecycleService {
               worktreeBinding: worktreeMeta
             })
           } catch (err) {
+            await adapter.closeSession(newSessionId).catch(() => {})
             this.deps.hostMcp.revokeSessionEndpoint(newSessionId)
             throw err
           }
         }
+        this.deps.assertNotClosing()
         this.deps.hostMcp.revokeSessionEndpoint(newSessionId)
       }
 

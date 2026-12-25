@@ -1142,8 +1142,13 @@ export class PatchbayCore {
   async writeProjectFile(input: WriteProjectFileInput): Promise<WriteProjectFileResult> {
     this.assertNotClosing()
     return this.quickEdit.writeProjectFile(input, {
-      getProject: (id) => this.repo.getProject(id),
-      resolveProjectWorkRoot: (project, worktreePath) => this.worktreeRoots.resolveProjectWorkRoot(project, worktreePath)
+      getProject: (id) => (this.sessionLifecycle.isDeletingProject(id) ? null : this.repo.getProject(id)),
+      resolveProjectWorkRoot: async (project, worktreePath) => {
+        if (worktreePath && this.sessionLifecycle.isWorktreeRemoving(worktreePath)) throw new Error('目标 Worktree 正在删除中')
+        const resolved = await this.worktreeRoots.resolveProjectWorkRoot(project, worktreePath)
+        if (worktreePath && this.sessionLifecycle.isWorktreeRemoving(resolved)) throw new Error('目标 Worktree 正在删除中')
+        return resolved
+      }
     })
   }
   async searchProjectFiles(projectId: string, query: string, limit = 40, options?: { includeDirectories?: boolean; worktreePath?: string | null }): Promise<FileSearchMatch[]> {
@@ -1270,7 +1275,12 @@ export class PatchbayCore {
     const project = this.sessionLifecycle.requireProject(projectId)
     const shellPreset = this.settings.get().workbench?.terminalShell ?? 'auto'
     const res = typeof worktreePath === 'string' && worktreePath.trim()
-      ? this.worktreeRoots.resolveProjectWorkRoot(project, worktreePath).then((root) => this.terminals.create(projectId, root, title, shellPreset))
+      ? (this.sessionLifecycle.isWorktreeRemoving(worktreePath)
+          ? Promise.reject(new Error('目标 Worktree 正在删除中，无法打开终端'))
+          : this.worktreeRoots.resolveProjectWorkRoot(project, worktreePath).then((root) => {
+              if (this.sessionLifecycle.isWorktreeRemoving(worktreePath) || this.sessionLifecycle.isWorktreeRemoving(root)) throw new Error('目标 Worktree 正在删除中，无法打开终端')
+              return this.terminals.create(projectId, root, title, shellPreset)
+            }))
       : this.terminals.create(projectId, project.rootPath, title, shellPreset)
     return res as W extends string ? Promise<TerminalTabInfo> : TerminalTabInfo
   }

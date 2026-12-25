@@ -667,7 +667,22 @@ export class QuickEditService {
           await fh.datasync()
         } catch (writeErr) {
           if (!mutated) {
-            return mapFsIoError(writeErr, '写入磁盘失败')
+            // Even on the first write call, the OS may have partially mutated bytes before failing.
+            // Verify disk bytes still equal originalBytes before skipping rollback.
+            let stillOriginal = false
+            try {
+              const check = await readBoundedHandleBytes(
+                fh,
+                Math.max(originalBytes.length, targetBytes.length, 1),
+                Math.max(originalBytes.length, targetBytes.length)
+              )
+              stillOriginal = !check.tooLarge && check.buf.equals(originalBytes)
+            } catch {
+              stillOriginal = false
+            }
+            if (stillOriginal) {
+              return mapFsIoError(writeErr, '写入磁盘失败')
+            }
           }
           const restored = await tryRestoreOriginalBytes(fh, originalBytes)
           if (restored) {

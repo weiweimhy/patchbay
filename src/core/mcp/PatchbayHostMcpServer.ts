@@ -623,7 +623,10 @@ export class PatchbayHostMcpServer {
     }
 
     let groupId: string | null | undefined = undefined
-    if (typeof args.groupId === 'string' && args.groupId.trim()) {
+    if (args.groupId !== undefined && args.groupId !== null && args.groupId !== '') {
+      if (typeof args.groupId !== 'string' || !args.groupId.trim()) {
+        throw new Error('Invalid groupId: expected a string or null.')
+      }
       const requestedGroupId = args.groupId.trim()
       const ws = this.core.getWorkspace()
       const targetGroup = ws.sessionGroups.find(
@@ -649,8 +652,8 @@ export class PatchbayHostMcpServer {
     }
 
     const title =
-      typeof args.title === 'string' && args.title.trim()
-        ? args.title.trim().slice(0, MAX_TITLE_CHARS)
+      typeof args.title === 'string'
+        ? args.title.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, MAX_TITLE_CHARS) || undefined
         : undefined
 
     const promptText = extractPromptText(args.prompt)
@@ -765,13 +768,30 @@ export class PatchbayHostMcpServer {
 
     const patch: Partial<Pick<Session, 'title' | 'groupId' | 'pinned' | 'tags' | 'archivedAt'>> =
       {}
-    if (typeof args.title === 'string' && args.title.trim()) {
-      patch.title = args.title.trim().slice(0, MAX_TITLE_CHARS)
+    if (args.title !== undefined) {
+      if (typeof args.title !== 'string') {
+        throw new Error('Invalid title: expected a string.')
+      }
+      const cleanedTitle = args.title.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, MAX_TITLE_CHARS)
+      if (cleanedTitle) {
+        patch.title = cleanedTitle
+      }
     }
-    if (typeof args.pinned === 'boolean') {
+    if (args.pinned !== undefined) {
+      if (typeof args.pinned !== 'boolean') {
+        throw new Error('Invalid pinned parameter: expected a boolean.')
+      }
       patch.pinned = args.pinned
     }
-    if (typeof args.archived === 'boolean') {
+    if (args.archived !== undefined) {
+      if (typeof args.archived !== 'boolean') {
+        throw new Error('Invalid archived parameter: expected a boolean.')
+      }
+      if (args.archived && this.core.hasActiveTurn(existing.id)) {
+        throw new Error(
+          `目标会话「${existing.title}」正在运行中，请先等待完成或停止后再归档。`
+        )
+      }
       patch.archivedAt = args.archived ? this.now() : null
     }
     if (args.tags !== undefined) {
@@ -959,8 +979,8 @@ export class PatchbayHostMcpServer {
     }
 
     const title =
-      typeof args.title === 'string' && args.title.trim()
-        ? args.title.trim().slice(0, MAX_TITLE_CHARS)
+      typeof args.title === 'string'
+        ? args.title.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, MAX_TITLE_CHARS) || undefined
         : undefined
     const promptText = extractPromptText(args.prompt)
     if (promptText && promptText.length > MAX_PROMPT_CHARS) {
@@ -1387,6 +1407,8 @@ export class PatchbayHostMcpServer {
       if (
         args.projectId !== undefined ||
         args.name !== undefined ||
+        args.groupId !== undefined ||
+        args.sortOrder !== undefined ||
         args.defaultEngine !== undefined ||
         args.defaultModel !== undefined ||
         args.defaultMode !== undefined
@@ -1884,13 +1906,21 @@ export class PatchbayHostMcpServer {
         MAX_HANDOFF_CONTENT_CHARS * 4 + 64
       )
       const truncated = doc.bytesTruncated === true || doc.content.length > MAX_HANDOFF_CONTENT_CHARS
+      let boundedContent = doc.content
+      if (boundedContent.length > MAX_HANDOFF_CONTENT_CHARS) {
+        let cut = MAX_HANDOFF_CONTENT_CHARS
+        const lastCode = boundedContent.charCodeAt(cut - 1)
+        const nextCode = boundedContent.charCodeAt(cut)
+        if (lastCode >= 0xd800 && lastCode <= 0xdbff && nextCode >= 0xdc00 && nextCode <= 0xdfff) {
+          cut -= 1
+        }
+        boundedContent = boundedContent.slice(0, cut)
+      }
       handoffDocument = {
         fileName: doc.fileName,
         sizeBytes: doc.size,
         truncated,
-        content: doc.content.length > MAX_HANDOFF_CONTENT_CHARS
-          ? doc.content.slice(0, MAX_HANDOFF_CONTENT_CHARS)
-          : doc.content
+        content: boundedContent
       }
     }
 

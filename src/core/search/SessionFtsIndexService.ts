@@ -2303,11 +2303,9 @@ export class SessionFtsIndexService {
             flushedCount += 1
             if (res.status === 'db-error' || res.status === 'cancelled') return null
             if (res.status === 'superseded') {
-              if (this.dirtyVersionBySession.has(session.id)) {
-                unindexedSessions.push(session)
-              } else {
-                indexedSessionIds.push(session.id)
-              }
+              // Always fall back to live streaming scan when superseded so a cold unindexed
+              // session whose concurrent indexing has not committed yet is never silently skipped.
+              unindexedSessions.push(session)
               continue
             }
             if (res.status === 'missing') continue
