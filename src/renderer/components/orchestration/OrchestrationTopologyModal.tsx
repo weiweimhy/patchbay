@@ -68,31 +68,43 @@ export const OrchestrationTopologyModal: React.FC = () => {
   const [error, setError] = useState<string | null>(null)
   const [confirmAbortId, setConfirmAbortId] = useState<string | null>(null)
   const [abortingId, setAbortingId] = useState<string | null>(null)
-  const requestSeqRef = useRef(0)
+  const dataSeqRef = useRef(0)
+  const foregroundSeqRef = useRef(0)
+  const foregroundInFlightRef = useRef(false)
+  const silentInFlightRef = useRef(false)
   const selectedRootIdRef = useRef<string | null>(null)
   selectedRootIdRef.current = selectedRootId
 
   const loadSnapshot = useCallback(async (targetSessionId: string, opts?: { silent?: boolean }) => {
-    const seq = ++requestSeqRef.current
-    if (!opts?.silent) {
+    const isSilent = opts?.silent === true
+    if (isSilent && (foregroundInFlightRef.current || silentInFlightRef.current)) return
+    const dataSeq = ++dataSeqRef.current
+    const fgSeq = isSilent ? foregroundSeqRef.current : ++foregroundSeqRef.current
+    if (isSilent) {
+      silentInFlightRef.current = true
+    } else {
+      foregroundInFlightRef.current = true
       setLoading(true)
       setError(null)
     }
     try {
       const next = await transport.getOrchestrationTree(targetSessionId)
-      if (seq !== requestSeqRef.current) return
+      if (dataSeq !== dataSeqRef.current) return
       setSnapshot(next)
       if (next) {
         selectedRootIdRef.current = next.summary.rootSessionId
         setSelectedRootId(next.summary.rootSessionId)
       }
     } catch (err) {
-      if (seq !== requestSeqRef.current) return
-      if (!opts?.silent) {
+      if (dataSeq !== dataSeqRef.current) return
+      if (!isSilent) {
         setError(err instanceof Error ? err.message : String(err))
       }
     } finally {
-      if (seq === requestSeqRef.current && !opts?.silent) {
+      if (isSilent) {
+        silentInFlightRef.current = false
+      } else if (fgSeq === foregroundSeqRef.current) {
+        foregroundInFlightRef.current = false
         setLoading(false)
       }
     }
@@ -100,8 +112,14 @@ export const OrchestrationTopologyModal: React.FC = () => {
 
   const refreshAll = useCallback(
     async (opts?: { preferFocus?: boolean; silent?: boolean }) => {
-      const seq = ++requestSeqRef.current
-      if (!opts?.silent) {
+      const isSilent = opts?.silent === true
+      if (isSilent && (foregroundInFlightRef.current || silentInFlightRef.current)) return
+      const dataSeq = ++dataSeqRef.current
+      const fgSeq = isSilent ? foregroundSeqRef.current : ++foregroundSeqRef.current
+      if (isSilent) {
+        silentInFlightRef.current = true
+      } else {
+        foregroundInFlightRef.current = true
         setLoading(true)
         setError(null)
       }
@@ -110,7 +128,7 @@ export const OrchestrationTopologyModal: React.FC = () => {
           transport.listActiveOrchestrationTrees({ includeArchived, limit: 30 }),
           focusSessionId ? transport.getOrchestrationTree(focusSessionId) : Promise.resolve(null)
         ])
-        if (seq !== requestSeqRef.current) return
+        if (dataSeq !== dataSeqRef.current) return
         setTrees(listed)
         const currentSelected = opts?.preferFocus ? null : selectedRootIdRef.current
         const preferredRoot =
@@ -123,18 +141,21 @@ export const OrchestrationTopologyModal: React.FC = () => {
           setSnapshot(focusTree)
         } else if (preferredRoot) {
           const fetched = await transport.getOrchestrationTree(preferredRoot)
-          if (seq !== requestSeqRef.current) return
+          if (dataSeq !== dataSeqRef.current) return
           setSnapshot(fetched)
         } else {
           setSnapshot(null)
         }
       } catch (err) {
-        if (seq !== requestSeqRef.current) return
-        if (!opts?.silent) {
+        if (dataSeq !== dataSeqRef.current) return
+        if (!isSilent) {
           setError(err instanceof Error ? err.message : String(err))
         }
       } finally {
-        if (seq === requestSeqRef.current && !opts?.silent) {
+        if (isSilent) {
+          silentInFlightRef.current = false
+        } else if (fgSeq === foregroundSeqRef.current) {
+          foregroundInFlightRef.current = false
           setLoading(false)
         }
       }
@@ -416,7 +437,7 @@ export const OrchestrationTopologyModal: React.FC = () => {
 
               {(snapshot.summary.truncated || snapshot.summary.cycleDetected) && (
                 <div className="orch-banner is-warn" style={{ margin: '10px 16px 0' }}>
-                  {snapshot.summary.truncated && '拓扑节点超过展示上限（最多 64 节点 / 8 层），已自动截断。'}
+                  {snapshot.summary.truncated && '拓扑节点超过展示上限（最多 64 节点 / 12 层），已自动截断展示（顶部统计与一键止损仍覆盖整棵子树）。'}
                   {snapshot.summary.cycleDetected && ' 检测到循环引用元数据，已通过防环保护安全收敛。'}
                 </div>
               )}

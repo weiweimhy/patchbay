@@ -21,7 +21,8 @@ import type {
   RunbookRunRecord,
   RunbookTemplate,
   RunbookWorktreeStrategy,
-  SaveRunbookInput
+  SaveRunbookInput,
+  WorktreeInfo
 } from '@shared/types'
 import { useRemoteCapabilities } from '../../stores/remoteHostStore'
 import { pushToast } from '../../stores/toastStore'
@@ -72,12 +73,17 @@ export const RunbookCenterModal: React.FC = () => {
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
   const [targetProjectId, setTargetProjectId] = useState<string>(selectedProjectId ?? '')
   const [strategyOverride, setStrategyOverride] = useState<RunbookWorktreeStrategy>('create-isolated')
+  const [linkedWorktrees, setLinkedWorktrees] = useState<WorktreeInfo[]>([])
+  const [selectedWorktreePath, setSelectedWorktreePath] = useState<string>('')
   const [userGoal, setUserGoal] = useState('')
   const [editingDraft, setEditingDraft] = useState<SaveRunbookInput | null>(null)
   const [loading, setLoading] = useState(false)
   const [busyAction, setBusyAction] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const requestSeqRef = useRef(0)
+  const dataSeqRef = useRef(0)
+  const foregroundSeqRef = useRef(0)
+  const foregroundInFlightRef = useRef(false)
+  const silentInFlightRef = useRef(false)
 
   const handleClose = useCallback(() => {
     setEditingDraft(null)
@@ -85,8 +91,14 @@ export const RunbookCenterModal: React.FC = () => {
   }, [setRunbookModalOpen])
 
   const refreshData = useCallback(async (opts?: { silent?: boolean }) => {
-    const seq = ++requestSeqRef.current
-    if (!opts?.silent) {
+    const isSilent = opts?.silent === true
+    if (isSilent && (foregroundInFlightRef.current || silentInFlightRef.current)) return
+    const dataSeq = ++dataSeqRef.current
+    const fgSeq = isSilent ? foregroundSeqRef.current : ++foregroundSeqRef.current
+    if (isSilent) {
+      silentInFlightRef.current = true
+    } else {
+      foregroundInFlightRef.current = true
       setLoading(true)
       setError(null)
     }
@@ -95,7 +107,7 @@ export const RunbookCenterModal: React.FC = () => {
         transport.listRunbooks(),
         transport.listRunbookRuns(null)
       ])
-      if (seq !== requestSeqRef.current) return
+      if (dataSeq !== dataSeqRef.current) return
       setTemplates(tpls)
       setRuns(runList)
       setSelectedTemplateId((prev) =>
@@ -105,12 +117,15 @@ export const RunbookCenterModal: React.FC = () => {
         prev && runList.some((r) => r.id === prev) ? prev : (runList[0]?.id ?? null)
       )
     } catch (err) {
-      if (seq !== requestSeqRef.current) return
-      if (!opts?.silent) {
+      if (dataSeq !== dataSeqRef.current) return
+      if (!isSilent) {
         setError(err instanceof Error ? err.message : String(err))
       }
     } finally {
-      if (seq === requestSeqRef.current && !opts?.silent) {
+      if (isSilent) {
+        silentInFlightRef.current = false
+      } else if (fgSeq === foregroundSeqRef.current) {
+        foregroundInFlightRef.current = false
         setLoading(false)
       }
     }
@@ -154,15 +169,49 @@ export const RunbookCenterModal: React.FC = () => {
     return () => window.clearInterval(timer)
   }, [open, activeRunCount, refreshData])
 
+  const targetProject = useMemo(
+    () => projects.find((p) => p.id === targetProjectId) ?? null,
+    [projects, targetProjectId]
+  )
+
+  useEffect(() => {
+    if (!open || !canLaunchHostRunbook || !targetProject || targetProject.vcsType !== 'git') {
+      setLinkedWorktrees([])
+      setSelectedWorktreePath('')
+      return
+    }
+    let cancelled = false
+    void transport
+      .listWorktrees(targetProject.id, { includeStatus: false })
+      .then((list) => {
+        if (cancelled) return
+        const isolated = list.filter((w) => !w.isMain && !w.bare && !w.missing)
+        setLinkedWorktrees(isolated)
+        setSelectedWorktreePath((prev) =>
+          prev && isolated.some((w) => w.path === prev) ? prev : (isolated[0]?.path ?? '')
+        )
+      })
+      .catch(() => {
+        if (cancelled) return
+        setLinkedWorktrees([])
+        setSelectedWorktreePath('')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, canLaunchHostRunbook, targetProject])
+
   const handleStartRunbook = useCallback(async () => {
     if (!selectedTemplate || !targetProjectId) return
+    if (strategyOverride === 'existing-worktree' && !selectedWorktreePath) return
     setBusyAction(true)
     try {
       const started = await transport.startRunbookRun({
         templateId: selectedTemplate.id,
         projectId: targetProjectId,
         userGoal: userGoal.trim() || null,
-        worktreeStrategy: strategyOverride
+        worktreeStrategy: strategyOverride,
+        ...(strategyOverride === 'existing-worktree' ? { worktreePath: selectedWorktreePath } : {})
       })
       pushToast({
         id: 'runbook-started',
@@ -183,7 +232,14 @@ export const RunbookCenterModal: React.FC = () => {
     } finally {
       setBusyAction(false)
     }
-  }, [selectedTemplate, targetProjectId, userGoal, strategyOverride, refreshData])
+  }, [
+    selectedTemplate,
+    targetProjectId,
+    userGoal,
+    strategyOverride,
+    selectedWorktreePath,
+    refreshData
+  ])
 
   const handleCancelRun = useCallback(
     async (runId: string) => {
@@ -454,13 +510,18 @@ export const RunbookCenterModal: React.FC = () => {
                           worktreeStrategy: nextStrategy,
                           steps:
                             nextStrategy === 'main-read-only'
-                              ? editingDraft.steps.map((s) => ({ ...s, mode: 'read-only' }))
+                              ? editingDraft.steps.map((s) => ({
+                                  ...s,
+                                  mode: 'read-only',
+                                  postCheckPreset: 'none'
+                                }))
                               : editingDraft.steps
                         })
                       }}
                     >
                       <option value="create-isolated">新建隔离 Worktree（推荐）</option>
-                      <option value="main-read-only">主仓全程只读（强制 read-only）</option>
+                      <option value="existing-worktree">复用已有隔离 Worktree</option>
+                      <option value="main-read-only">主仓全程只读（强制 read-only，禁脚本门禁）</option>
                     </select>
                   </label>
 
@@ -625,7 +686,12 @@ export const RunbookCenterModal: React.FC = () => {
                         </select>
                         <select
                           className="orch-select"
-                          value={step.postCheckPreset ?? 'none'}
+                          disabled={editingDraft.worktreeStrategy === 'main-read-only'}
+                          value={
+                            editingDraft.worktreeStrategy === 'main-read-only'
+                              ? 'none'
+                              : (step.postCheckPreset ?? 'none')
+                          }
                           onChange={(e) =>
                             setEditingDraft({
                               ...editingDraft,
@@ -777,10 +843,33 @@ export const RunbookCenterModal: React.FC = () => {
                             }
                           >
                             <option value="create-isolated">新建隔离 Worktree</option>
-                            <option value="main-read-only">主仓全程只读</option>
+                            <option value="existing-worktree">复用已有隔离 Worktree</option>
+                            <option value="main-read-only">主仓全程只读（不执行项目脚本）</option>
                           </select>
                         </label>
                       </div>
+                      {strategyOverride === 'existing-worktree' && (
+                        <label className="orch-field">
+                          <span>目标隔离 Worktree（不含主仓）</span>
+                          {linkedWorktrees.length > 0 ? (
+                            <select
+                              className="orch-select"
+                              value={selectedWorktreePath}
+                              onChange={(e) => setSelectedWorktreePath(e.target.value)}
+                            >
+                              {linkedWorktrees.map((wt) => (
+                                <option key={wt.path} value={wt.path}>
+                                  {(wt.branch ?? 'detached')} — {wt.path}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <div className="orch-banner is-warn">
+                              当前项目暂无可复用的隔离 Worktree，请先创建或改选「新建隔离 Worktree」。
+                            </div>
+                          )}
+                        </label>
+                      )}
                       <label className="orch-field">
                         <span>本次任务目标（注入模板变量 {'{{userGoal}}'}，可选）</span>
                         <textarea
@@ -794,7 +883,11 @@ export const RunbookCenterModal: React.FC = () => {
                         <button
                           type="button"
                           className="orch-action-btn is-primary"
-                          disabled={busyAction || !targetProjectId}
+                          disabled={
+                            busyAction ||
+                            !targetProjectId ||
+                            (strategyOverride === 'existing-worktree' && !selectedWorktreePath)
+                          }
                           onClick={() => void handleStartRunbook()}
                         >
                           <Play size={13} />
