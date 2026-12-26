@@ -16,6 +16,7 @@ import {
   PATCHBAY_HOST_MCP_READ_ONLY_TOOLS,
   PATCHBAY_HOST_MCP_SERVER_NAME,
   PATCHBAY_HOST_SYSTEM_INSTRUCTION,
+  PROJECT_CREATE_RATE_LIMIT,
   PatchbayHostMcpServer,
   type HostMcpEndpoint,
   type PatchbayHostMcpCore
@@ -138,7 +139,7 @@ afterEach(async () => {
 })
 
 describe('Patchbay Host MCP P0 + P1 capabilities, audit fixes & security', () => {
-  it('exposes the cohesive 15-tool catalog, keeps destructive actions forbidden, and classifies all tools cleanly', async () => {
+  it('exposes the cohesive 16-tool catalog, keeps destructive actions forbidden, and classifies all tools cleanly', async () => {
     const dataRoot = makeTempDir('pb-mcp-cat-data-')
     const repoDir = makeTempDir('pb-mcp-cat-repo-')
     const core = new PatchbayCore({
@@ -161,9 +162,9 @@ describe('Patchbay Host MCP P0 + P1 capabilities, audit fixes & security', () =>
     )
 
     expect(new Set(tools)).toEqual(PATCHBAY_HOST_MCP_ALL_TOOLS)
-    expect(tools).toHaveLength(15)
+    expect(tools).toHaveLength(16)
     expect(PATCHBAY_HOST_MCP_READ_ONLY_TOOLS.size).toBe(8)
-    expect(PATCHBAY_HOST_MCP_MUTATING_TOOLS.size).toBe(7)
+    expect(PATCHBAY_HOST_MCP_MUTATING_TOOLS.size).toBe(8)
 
     // Safety red line: no destructive delete/commit/settings/write-file tools
     for (const forbidden of [
@@ -718,6 +719,7 @@ describe('Patchbay Host MCP P0 + P1 capabilities, audit fixes & security', () =>
       ['update_session', { title: 'Nope' }],
       ['send_session_prompt', { sessionId: peer.id, prompt: 'Nope' }],
       ['fork_session', { sourceSessionId: peer.id }],
+      ['create_project', { rootPath: repoDir }],
       ['manage_project_groups', { action: 'create', name: 'Nope' }],
       ['update_project', { projectId: project.id, name: 'Nope' }],
       ['manage_session_groups', { action: 'create', name: 'Nope' }]
@@ -1080,6 +1082,189 @@ describe('Patchbay Host MCP P0 + P1 capabilities, audit fixes & security', () =>
       expect(readMessagesCalls).toBe(0)
     } finally {
       await server.stop()
+    }
+  })
+
+  it('supports controlled create_project with idempotency, path/dataRoot guards, privilege clamping, remote block, and rate limit', async () => {
+    const dataRoot = makeTempDir('pb-mcp-cp-data-')
+    const existingRepo = makeTempDir('pb-mcp-cp-base-')
+    const newGitRepo = makeTempDir('pb-mcp-cp-git-')
+    const newPlainRepo = makeTempDir('pb-mcp-cp-plain-')
+    execFileSync('git', ['init'], { cwd: newGitRepo, stdio: 'ignore' })
+    const aFile = path.join(existingRepo, 'not-a-dir.txt')
+    fs.writeFileSync(aFile, 'hello', 'utf8')
+    const dataSubdir = path.join(dataRoot, 'sessions', 'internal-dir')
+    fs.mkdirSync(dataSubdir, { recursive: true })
+
+    const core = new PatchbayCore({
+      dataRoot,
+      inMemoryDb: true,
+      adapters: {
+        agy: createControllableAdapter('agy'),
+        codex: createControllableAdapter('codex')
+      }
+    })
+    activeCores.push(core)
+
+    // Global defaultMode = turbo to verify indirect escalation protection
+    core.updateSettings({ defaultMode: 'turbo' })
+    const baseProject = core.createProject({ name: 'BaseRepo', rootPath: existingRepo })
+    const group = core.createProjectGroup({ name: 'Workspace Tools', color: '#4f8cff' })
+    const approveCaller = core.createSession({
+      projectId: baseProject.id,
+      title: 'Approve Caller',
+      mode: 'approve-edits'
+    })
+    const autoCaller = core.createSession({
+      projectId: baseProject.id,
+      title: 'Auto Caller',
+      mode: 'auto'
+    })
+
+    const approveEp = (await core.hostMcp.issueSessionEndpoint(approveCaller.id))!
+    const autoEp = (await core.hostMcp.issueSessionEndpoint(autoCaller.id))!
+
+    const events: EventEnvelope[] = []
+    core.subscribeSessionEvents((env) => events.push(env))
+
+    // 1. Register an existing Git directory with explicit name, group, engine, and clamped defaultMode
+    const createdGit = await callTool(approveEp, 'create_project', {
+      rootPath: newGitRepo,
+      name: 'New Git App',
+      groupId: group.id,
+      defaultEngine: 'codex',
+      defaultModel: 'gpt-5.4',
+      defaultMode: 'turbo'
+    })
+    expect(createdGit.isError).toBe(false)
+    expect(createdGit.payload.created).toBe(true)
+    expect(typeof createdGit.payload.warning).toBe('string')
+    const gitProj = createdGit.payload.project as Record<string, unknown>
+    expect(gitProj.name).toBe('New Git App')
+    expect(gitProj.vcsType).toBe('git')
+    expect(gitProj.groupId).toBe(group.id)
+    expect(gitProj.defaultEngine).toBe('codex')
+    expect(gitProj.defaultModel).toBe('gpt-5.4')
+    expect(gitProj.defaultMode).toBe('approve-edits')
+    expect(
+      events.some((e) => e.sessionId === approveCaller.id && e.event.type === 'session.meta')
+    ).toBe(true)
+
+    // 2. Idempotency: re-registering same path (with trailing separator) returns existing project without overwriting settings
+    const duplicate = await callTool(autoEp, 'create_project', {
+      rootPath: `${newGitRepo}${path.sep}`,
+      name: 'Attempted Overwrite',
+      defaultEngine: 'agy'
+    })
+    expect(duplicate.isError).toBe(false)
+    expect(duplicate.payload.created).toBe(false)
+    expect(typeof duplicate.payload.note).toBe('string')
+    const dupProj = duplicate.payload.project as Record<string, unknown>
+    expect(dupProj.id).toBe(gitProj.id)
+    expect(dupProj.name).toBe('New Git App')
+    expect(dupProj.defaultEngine).toBe('codex')
+
+    // 3. Omitting defaultMode when global default is turbo clamps new project defaultMode for approve-edits caller
+    const createdPlain = await callTool(approveEp, 'create_project', {
+      rootPath: newPlainRepo
+    })
+    expect(createdPlain.isError).toBe(false)
+    expect(createdPlain.payload.created).toBe(true)
+    const plainProj = createdPlain.payload.project as Record<string, unknown>
+    expect(plainProj.name).toBe(path.basename(newPlainRepo))
+    expect(plainProj.vcsType).toBe('none')
+    expect(plainProj.defaultMode).toBe('approve-edits')
+    expect(String(createdPlain.payload.warning)).toContain('已自动钳制')
+
+    // 4. Path & parameter safety guards
+    const missingDir = path.join(existingRepo, 'does-not-exist-subdir')
+    const badPathCases: Array<[Record<string, unknown>, string]> = [
+      [{ rootPath: missingDir }, 'does not exist'],
+      [{ rootPath: aFile }, 'not a directory'],
+      [{ rootPath: 'relative/path' }, 'absolute'],
+      [{ rootPath: '\\\\server\\share\\repo' }, 'UNC'],
+      [{ rootPath: '//server/share/repo' }, 'UNC'],
+      [{ rootPath: path.parse(existingRepo).root }, 'filesystem root'],
+      [{ rootPath: dataRoot }, '内部数据目录'],
+      [{ rootPath: dataSubdir }, '内部数据目录'],
+      [{ rootPath: newPlainRepo, groupId: 'non-existent-group' }, 'ProjectGroup not found'],
+      [{ rootPath: newPlainRepo, defaultEngine: 'agy', defaultModel: 'flash' }, '无法解析']
+    ]
+    for (const [args, expectedText] of badPathCases) {
+      const res = await callTool(autoEp, 'create_project', args)
+      expect(res.isError, `Expected error for ${JSON.stringify(args)}`).toBe(true)
+      expect(String(res.payload.error)).toContain(expectedText)
+    }
+    // Verify missing directory was never created on disk
+    expect(fs.existsSync(missingDir)).toBe(false)
+
+    // 5. Human-readable approval summary for create_project
+    expect(
+      formatPatchbayHostMcpSummary('create_project', { name: 'MyApp', rootPath: newGitRepo })
+    ).toBe('Patchbay：注册新项目「MyApp」')
+    expect(formatPatchbayHostMcpSummary('create_project', { rootPath: newGitRepo })).toBe(
+      `Patchbay：注册新项目「${path.basename(newGitRepo)}」`
+    )
+
+    // 6. Rate limit enforcement on repeated distinct registrations
+    const rateCaller = core.createSession({
+      projectId: baseProject.id,
+      title: 'Rate Caller',
+      mode: 'auto'
+    })
+    const rateEp = (await core.hostMcp.issueSessionEndpoint(rateCaller.id))!
+    for (let i = 0; i < PROJECT_CREATE_RATE_LIMIT; i++) {
+      const dir = makeTempDir(`pb-mcp-cp-rate-${i}-`)
+      const ok = await callTool(rateEp, 'create_project', { rootPath: dir })
+      expect(ok.isError).toBe(false)
+    }
+    const extraDir = makeTempDir('pb-mcp-cp-rate-extra-')
+    const rateLimited = await callTool(rateEp, 'create_project', { rootPath: extraDir })
+    expect(rateLimited.isError).toBe(true)
+    expect(String(rateLimited.payload.error)).toContain('单会话每分钟上限')
+
+    // 7. Remote triggered sessions are blocked from registering projects
+    const remoteDir = makeTempDir('pb-mcp-cp-remote-')
+    const fakeServer = new PatchbayHostMcpServer({
+      getWorkspace: () => ({
+        projectGroups: [],
+        projects: [baseProject],
+        sessions: [approveCaller],
+        sessionGroups: []
+      }),
+      getSession: (id) => (id === approveCaller.id ? approveCaller : null),
+      getProject: (id) => (id === baseProject.id ? baseProject : null),
+      getSessionRuntime: (id) => ({
+        sessionId: id,
+        models: [],
+        pendingApprovals: [],
+        recoverableError: null,
+        historyCorruption: null,
+        thoughtLevel: null,
+        serviceTier: null,
+        reasoningSummary: null
+      }),
+      hasActiveTurn: () => false,
+      getSessionMessageStats: () => ({ messageCount: 0, lastRole: null, lastPreview: null }),
+      getCachedEngineModels: () => [],
+      getTurnSecurityContext: () => ({
+        isRemoteTriggered: true,
+        forceApproval: true,
+        allowRemoteWorktree: false
+      }),
+      createProject: (input) => core.createProject(input),
+      createSession: () => approveCaller,
+      updateSession: () => approveCaller,
+      startPromptAsync: async () => {},
+      notifySessionWorkspaceMeta: () => {}
+    })
+    try {
+      const remoteEp = (await fakeServer.issueSessionEndpoint(approveCaller.id))!
+      const remoteErr = await callTool(remoteEp, 'create_project', { rootPath: remoteDir })
+      expect(remoteErr.isError).toBe(true)
+      expect(String(remoteErr.payload.error)).toContain('远端受控策略')
+    } finally {
+      await fakeServer.stop()
     }
   })
 })

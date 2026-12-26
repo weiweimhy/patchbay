@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import path from 'node:path'
 import { asRecord, pad2, toNonEmptyString, toNum } from '@shared/runtimeGuards'
 import { clampBoundedText } from '../../utils/OutputRingBuffer'
 import type {
@@ -666,6 +667,13 @@ export function formatPatchbayHostMcpSummary(
     }
     case 'list_projects':
       return 'Patchbay：列出项目与项目分组'
+    case 'create_project': {
+      const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : null
+      const rootPath =
+        typeof args.rootPath === 'string' && args.rootPath.trim() ? args.rootPath.trim() : null
+      const label = name ?? (rootPath ? path.basename(rootPath.replace(/[\\/]+$/, '')) || rootPath : null)
+      return label ? `Patchbay：注册新项目「${label}」` : 'Patchbay：注册新项目'
+    }
     case 'manage_project_groups': {
       const action = typeof args.action === 'string' ? args.action : ''
       if (action === 'create') {

@@ -1,4 +1,4 @@
-import type { EngineId, ModelOption, UnifiedEvent } from '@shared/events'
+import type { EngineId, ModelOption, UnifiedEvent, UnifiedMode } from '@shared/events'
 import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type {
   EngineQuotaQueryOptions,
@@ -34,6 +34,14 @@ export interface HostMcpCoreBridgeSource {
   getSessionUsageSummary(sessionId: string): SessionUsageSummary
   getActiveTurnPolicyContext: NonNullable<PatchbayHostMcpCore['getActiveTurnPolicyContext']>
   listWorktrees(projectId: string, options?: { includeStatus?: boolean }): Promise<WorktreeInfo[]> | WorktreeInfo[]
+  createProject(input: {
+    name?: string
+    rootPath: string
+    groupId?: string | null
+    defaultEngine?: EngineId
+    defaultModel?: string | null
+    defaultMode?: UnifiedMode | null
+  }): Project
   createProjectGroup(input: { name: string; color?: string }): ProjectGroup
   updateProjectGroup(
     id: string,
@@ -96,6 +104,7 @@ export interface HostMcpBridgeDeps {
     }
   }
   settings: { get(): PatchbaySettings }
+  dataRoot?: string
   getSessionDiffCoordinator: () => {
     listSessionDiffsAsync(sessionId: string): Promise<FileDiffSummary[]>
   }
@@ -120,6 +129,7 @@ export function createHostMcpCoreBridge(deps: HostMcpBridgeDeps): PatchbayHostMc
     engineQuotas,
     getTurnExecution,
     settings,
+    dataRoot,
     getSessionDiffCoordinator,
     handoffs,
     assertNotClosing,
@@ -169,13 +179,16 @@ export function createHostMcpCoreBridge(deps: HostMcpBridgeDeps): PatchbayHostMc
       allowRemoteWorktree: settings.get().remoteGateway?.allowRemoteWorktree === true
     }),
     getActiveTurnPolicyContext: (sessionId) => core.getActiveTurnPolicyContext(sessionId),
+    getGlobalDefaultEngine: () => settings.get().defaultEngine ?? 'agy',
     getGlobalDefaultMode: () => settings.get().defaultMode ?? 'approve-edits',
+    ...(dataRoot ? { getDataRoot: () => dataRoot } : {}),
     resolveProjectDefaultMode: (projectId) => {
       const project = repo.getProject(projectId)
       if (!project) return settings.get().defaultMode ?? 'approve-edits'
       return resolveProjectSessionDefaults(project, settings.get()).mode
     },
     listWorktrees: (projectId, opts) => core.listWorktrees(projectId, opts),
+    createProject: (input) => core.createProject(input),
     createProjectGroup: (input) => core.createProjectGroup(input),
     updateProjectGroup: (id, patch) => core.updateProjectGroup(id, patch),
     reorderProjectGroups: (orderedIds) => core.reorderProjectGroups(orderedIds),

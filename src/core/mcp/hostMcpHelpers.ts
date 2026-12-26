@@ -1,4 +1,6 @@
 import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
 import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
 import { asRecord } from '@shared/runtimeGuards'
 import { normalizeModelId } from '@shared/sessionDefaults'
@@ -112,6 +114,39 @@ export function parseNonNegativeInt(raw: unknown, label: string): number {
     throw new Error(`Invalid ${label}: expected a non-negative integer.`)
   }
   return raw
+}
+
+export function validateRegisterableProjectPath(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    throw new Error('Invalid rootPath: expected an absolute directory path string.')
+  }
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    throw new Error('Invalid rootPath: cannot be empty.')
+  }
+  if (trimmed.length > 1024 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    throw new Error('Invalid rootPath: contains control characters or exceeds 1024 chars.')
+  }
+  if (/^(?:\\\\|\/\/)/.test(trimmed)) {
+    throw new Error('Invalid rootPath: UNC network and device paths are not allowed.')
+  }
+  if (/^[a-z]:(?![\\/])/i.test(trimmed) || !path.isAbsolute(trimmed)) {
+    throw new Error('Invalid rootPath: must be an absolute local directory path.')
+  }
+  const resolved = path.resolve(trimmed)
+  if (path.dirname(resolved) === resolved) {
+    throw new Error(`Invalid rootPath: refusing to register filesystem root (${resolved}).`)
+  }
+  let stat: fs.Stats
+  try {
+    stat = fs.statSync(resolved)
+  } catch {
+    throw new Error(`Project directory does not exist: ${resolved}`)
+  }
+  if (!stat.isDirectory()) {
+    throw new Error(`Project rootPath is not a directory: ${resolved}`)
+  }
+  return resolved
 }
 
 export function isAgyTierAlias(rawModel: string | null | undefined): boolean {

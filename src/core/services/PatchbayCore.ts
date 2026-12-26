@@ -436,6 +436,7 @@ export class PatchbayCore {
         engineQuotas: this.engineQuotas,
         getTurnExecution: () => this.turnExecution,
         settings: this.settings,
+        dataRoot: this.paths.dataRoot,
         getSessionDiffCoordinator: () => this.sessionDiffCoordinator,
         handoffs: this.handoffs,
         assertNotClosing: () => this.assertNotClosing(),

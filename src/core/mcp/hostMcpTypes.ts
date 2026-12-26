@@ -41,6 +41,7 @@ export const PATCHBAY_HOST_MCP_MUTATING_TOOLS = new Set<string>([
   'update_session',
   'send_session_prompt',
   'fork_session',
+  'create_project',
   'manage_project_groups',
   'update_project',
   'manage_session_groups'
@@ -64,6 +65,8 @@ export const MAX_BATCH_PROJECT_ASSIGNMENTS = 200
 export const CREATE_RATE_WINDOW_MS = 60_000
 export const CREATE_RATE_LIMIT = 10
 export const HOST_DISPATCH_RATE_LIMIT = 30
+export const PROJECT_CREATE_RATE_LIMIT = 10
+export const HOST_PROJECT_CREATE_RATE_LIMIT = 20
 
 export const PATCHBAY_HOST_SYSTEM_INSTRUCTION = [
   '[Patchbay Host Bridge]',
@@ -71,6 +74,7 @@ export const PATCHBAY_HOST_SYSTEM_INSTRUCTION = [
   '- Do NOT call `http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/*` (unavailable in CLI/ACP host mode and returns 404).',
   '- Do NOT directly edit `patchbay.db` with external SQLite scripts; ALWAYS use the mounted `patchbay` MCP server tools so changes stay consistent and refresh the UI live:',
   '  - `list_projects`: list all Patchbay projects and single-layer project groups (`projectGroups` + `groupId`/`sortOrder`).',
+  '  - `create_project`: register an existing local directory as a Patchbay project (idempotent by path; local desktop only, never creates folders or deletes projects).',
   '  - `manage_project_groups`: create, update (name/color/collapsed/sortOrder), or reorder single-layer project groups (no delete).',
   '  - `update_project`: update project metadata, default engine/model/mode, or single/batch project group assignments.',
   '  - `list_sessions`: list visible top-level Patchbay sessions and single-layer `sessionGroups` for the current project or across all projects.',
@@ -137,12 +141,22 @@ export interface PatchbayHostMcpCore {
     sessionMode?: UnifiedMode
     forceApproval: boolean
   }
+  getGlobalDefaultEngine?(): EngineId
   getGlobalDefaultMode?(): UnifiedMode
+  getDataRoot?(): string
   resolveProjectDefaultMode?(projectId: string): UnifiedMode
   listWorktrees?(
     projectId: string,
     options?: { includeStatus?: boolean }
   ): Promise<WorktreeInfo[]> | WorktreeInfo[]
+  createProject?(input: {
+    name?: string
+    rootPath: string
+    groupId?: string | null
+    defaultEngine?: EngineId
+    defaultModel?: string | null
+    defaultMode?: UnifiedMode | null
+  }): Project
   createProjectGroup?(input: { name: string; color?: string }): ProjectGroup
   updateProjectGroup?(
     id: string,

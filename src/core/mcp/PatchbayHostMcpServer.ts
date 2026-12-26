@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
+import fs from 'node:fs'
 import http from 'node:http'
-import type { EngineId, ModelOption } from '@shared/events'
+import type { EngineId, ModelOption, UnifiedMode } from '@shared/events'
 import { asRecord } from '@shared/runtimeGuards'
 import { normalizeNullableUnifiedMode } from '@shared/sessionDefaults'
 import type {
@@ -13,7 +14,7 @@ import type {
   SessionGroup
 } from '@shared/types'
 import { querySessionMessagesForMcp } from '../services/SessionReferenceService'
-import { normalizeWorktreePathKey } from '../vcs/GitWorktreeService'
+import { isPathInsideOrEqual, normalizeWorktreePathKey } from '../vcs/GitWorktreeService'
 import {
   assertCanSteerTargetMode,
   clampPrivilegeMode,
@@ -32,7 +33,8 @@ import {
   safeTokenEqual,
   sanitizeTags,
   validateBoundedName,
-  validateHexColor
+  validateHexColor,
+  validateRegisterableProjectPath
 } from './hostMcpHelpers'
 import { MCP_TOOL_DEFINITIONS } from './hostMcpSchemas'
 import {
@@ -40,6 +42,7 @@ import {
   CREATE_RATE_WINDOW_MS,
   DEFAULT_SEARCH_LIMIT,
   HOST_DISPATCH_RATE_LIMIT,
+  HOST_PROJECT_CREATE_RATE_LIMIT,
   MAX_BATCH_PROJECT_ASSIGNMENTS,
   MAX_HANDOFF_CONTENT_CHARS,
   MAX_PROJECT_NAME_CHARS,
@@ -52,6 +55,7 @@ import {
   PATCHBAY_HOST_MCP_SERVER_NAME,
   PATCHBAY_HOST_MCP_TOKEN_ENV_VAR,
   PATCHBAY_HOST_SYSTEM_INSTRUCTION,
+  PROJECT_CREATE_RATE_LIMIT,
   type HostMcpEndpoint,
   type HostMcpTurnSecurityContext,
   type PatchbayHostMcpCore
@@ -59,6 +63,7 @@ import {
 
 export {
   HOST_DISPATCH_RATE_LIMIT,
+  HOST_PROJECT_CREATE_RATE_LIMIT,
   MAX_HANDOFF_CONTENT_CHARS,
   PATCHBAY_HOST_MCP_ALL_TOOLS,
   PATCHBAY_HOST_MCP_MUTATING_TOOLS,
@@ -66,6 +71,7 @@ export {
   PATCHBAY_HOST_MCP_SERVER_NAME,
   PATCHBAY_HOST_MCP_TOKEN_ENV_VAR,
   PATCHBAY_HOST_SYSTEM_INSTRUCTION,
+  PROJECT_CREATE_RATE_LIMIT,
   resolveTierAliasModel,
   type HostMcpEndpoint,
   type HostMcpTurnSecurityContext,
@@ -111,6 +117,8 @@ export class PatchbayHostMcpServer {
   private readonly tokensBySession = new Map<string, string>()
   private readonly createTimestampsBySession = new Map<string, number[]>()
   private hostDispatchTimestamps: number[] = []
+  private readonly projectCreateTimestampsBySession = new Map<string, number[]>()
+  private hostProjectCreateTimestamps: number[] = []
 
   constructor(
     private readonly core: PatchbayHostMcpCore,
@@ -255,12 +263,15 @@ export class PatchbayHostMcpServer {
   revokeSessionEndpoint(sessionId: string): void {
     this.tokensBySession.delete(sessionId)
     this.createTimestampsBySession.delete(sessionId)
+    this.projectCreateTimestampsBySession.delete(sessionId)
   }
 
   revokeAllSessionEndpoints(): void {
     this.tokensBySession.clear()
     this.createTimestampsBySession.clear()
     this.hostDispatchTimestamps = []
+    this.projectCreateTimestampsBySession.clear()
+    this.hostProjectCreateTimestamps = []
   }
 
   async stop(): Promise<void> {
@@ -268,6 +279,8 @@ export class PatchbayHostMcpServer {
     this.tokensBySession.clear()
     this.createTimestampsBySession.clear()
     this.hostDispatchTimestamps = []
+    this.projectCreateTimestampsBySession.clear()
+    this.hostProjectCreateTimestamps = []
     const srv = this.server
     this.server = null
     if (!srv) return
@@ -286,6 +299,8 @@ export class PatchbayHostMcpServer {
     this.tokensBySession.clear()
     this.createTimestampsBySession.clear()
     this.hostDispatchTimestamps = []
+    this.projectCreateTimestampsBySession.clear()
+    this.hostProjectCreateTimestamps = []
     const srv = this.server
     this.server = null
     if (!srv) return
@@ -529,6 +544,8 @@ export class PatchbayHostMcpServer {
         return this.handleForkSession(callingSessionId, args)
       case 'list_projects':
         return this.handleListProjects(callingSessionId)
+      case 'create_project':
+        return this.handleCreateProject(callingSessionId, args)
       case 'manage_project_groups':
         return this.handleManageProjectGroups(callingSessionId, args)
       case 'update_project':
@@ -592,6 +609,29 @@ export class PatchbayHostMcpServer {
     this.createTimestampsBySession.set(callingSessionId, recentSession)
     recentHost.push(now)
     this.hostDispatchTimestamps = recentHost
+  }
+
+  private enforceProjectCreateRateLimit(callingSessionId: string): void {
+    const now = this.now()
+    const cutoff = now - CREATE_RATE_WINDOW_MS
+    const recentSession = (
+      this.projectCreateTimestampsBySession.get(callingSessionId) ?? []
+    ).filter((ts) => ts >= cutoff)
+    if (recentSession.length >= PROJECT_CREATE_RATE_LIMIT) {
+      throw new Error(
+        `注册项目过于频繁（单会话每分钟上限 ${PROJECT_CREATE_RATE_LIMIT} 次），请稍后再试。`
+      )
+    }
+    const recentHost = this.hostProjectCreateTimestamps.filter((ts) => ts >= cutoff)
+    if (recentHost.length >= HOST_PROJECT_CREATE_RATE_LIMIT) {
+      throw new Error(
+        `主机全局注册项目过于频繁（每分钟全局上限 ${HOST_PROJECT_CREATE_RATE_LIMIT} 次），请稍后再试。`
+      )
+    }
+    recentSession.push(now)
+    this.projectCreateTimestampsBySession.set(callingSessionId, recentSession)
+    recentHost.push(now)
+    this.hostProjectCreateTimestamps = recentHost
   }
 
   private buildPromptSecurityOpts(security: HostMcpTurnSecurityContext) {
@@ -1263,6 +1303,166 @@ export class PatchbayHostMcpServer {
       currentProjectId,
       projectGroups,
       projects
+    }
+  }
+
+  private handleCreateProject(
+    callingSessionId: string,
+    args: Record<string, unknown>
+  ): unknown {
+    const callingSession = this.requireMutableCaller(callingSessionId, '注册新项目')
+    const security = this.core.getTurnSecurityContext(callingSessionId)
+    if (security.isRemoteTriggered) {
+      throw new Error(
+        '远端受控策略禁止通过宿主 MCP 注册新项目（仅允许桌面本地注册）。'
+      )
+    }
+    if (!this.core.createProject) {
+      throw new Error('Project creation is not available on this host.')
+    }
+
+    const resolvedRootPath = validateRegisterableProjectPath(args.rootPath)
+    const dataRoot = this.core.getDataRoot?.()
+    if (dataRoot) {
+      let realTarget = resolvedRootPath
+      try {
+        realTarget = fs.realpathSync(resolvedRootPath)
+      } catch {
+        // keep resolvedRootPath
+      }
+      let realDataRoot = dataRoot
+      try {
+        realDataRoot = fs.realpathSync(dataRoot)
+      } catch {
+        // keep dataRoot
+      }
+      if (
+        isPathInsideOrEqual(dataRoot, resolvedRootPath) ||
+        isPathInsideOrEqual(realDataRoot, realTarget)
+      ) {
+        throw new Error('禁止将 Patchbay 内部数据目录注册为业务项目。')
+      }
+    }
+
+    const ws = this.core.getWorkspace()
+    const validGroupIds = new Set((ws.projectGroups ?? []).map((g) => g.id))
+
+    let name: string | undefined
+    if (args.name !== undefined) {
+      name = validateBoundedName(args.name, 'name', MAX_PROJECT_NAME_CHARS)
+    }
+
+    let groupId: string | null | undefined
+    if (args.groupId !== undefined) {
+      if (args.groupId === null || args.groupId === '') {
+        groupId = null
+      } else if (typeof args.groupId === 'string' && args.groupId.trim()) {
+        const gid = args.groupId.trim()
+        if (!validGroupIds.has(gid)) {
+          throw new Error(`ProjectGroup not found: ${gid}`)
+        }
+        groupId = gid
+      } else {
+        throw new Error('Invalid groupId: expected a string or null.')
+      }
+    }
+
+    let defaultEngine: EngineId | undefined
+    if (
+      args.defaultEngine !== undefined &&
+      args.defaultEngine !== null &&
+      args.defaultEngine !== ''
+    ) {
+      if (args.defaultEngine !== 'agy' && args.defaultEngine !== 'codex') {
+        throw new Error(
+          `Unsupported defaultEngine: ${String(args.defaultEngine)} (expected "agy" or "codex")`
+        )
+      }
+      defaultEngine = args.defaultEngine
+    }
+
+    let defaultModel: string | null | undefined
+    if (args.defaultModel !== undefined) {
+      if (args.defaultModel === null || args.defaultModel === '') {
+        defaultModel = null
+      } else if (typeof args.defaultModel === 'string' && args.defaultModel.trim()) {
+        const trimmedModel = args.defaultModel.trim()
+        const engineForModel = defaultEngine ?? this.core.getGlobalDefaultEngine?.() ?? 'agy'
+        const resolved = resolveTierAliasModel(
+          trimmedModel,
+          engineForModel,
+          this.core.getCachedEngineModels(engineForModel)
+        )
+        if (!resolved && engineForModel === 'agy' && isAgyTierAlias(trimmedModel)) {
+          throw new Error(
+            `模型别名「${trimmedModel}」当前无法解析为已缓存的 agy 模型 ID，请先调用 get_engine_status(refreshModels: true) 或传入完整模型 ID。`
+          )
+        }
+        defaultModel = resolved ?? trimmedModel
+      } else {
+        throw new Error('Invalid defaultModel: expected a string or null.')
+      }
+    }
+
+    let defaultMode: UnifiedMode | null | undefined
+    let warning: string | undefined
+    if (args.defaultMode !== undefined && args.defaultMode !== null && args.defaultMode !== '') {
+      const parsedMode = normalizeNullableUnifiedMode(args.defaultMode)
+      if (!parsedMode) {
+        throw new Error(`Unsupported defaultMode: ${String(args.defaultMode)}`)
+      }
+      const clamped = clampPrivilegeMode({
+        callingMode: callingSession.mode,
+        security,
+        requestedMode: parsedMode,
+        fallbackMode: parsedMode
+      })
+      defaultMode = clamped.mode ?? parsedMode
+      warning = clamped.warning
+    } else {
+      const inheritedGlobalMode = this.core.getGlobalDefaultMode?.() ?? 'approve-edits'
+      const globalCheck = clampPrivilegeMode({
+        callingMode: callingSession.mode,
+        security,
+        requestedMode: inheritedGlobalMode,
+        fallbackMode: inheritedGlobalMode
+      })
+      if (globalCheck.warning && globalCheck.mode) {
+        defaultMode = globalCheck.mode
+        warning = `当前全局默认权限（${inheritedGlobalMode}）高于调用会话权限（${callingSession.mode}），新项目 defaultMode 已自动钳制为 ${globalCheck.mode}。`
+      } else if (args.defaultMode === null || args.defaultMode === '') {
+        defaultMode = null
+      }
+    }
+
+    const targetKey = normalizeWorktreePathKey(resolvedRootPath)
+    const existing = ws.projects.find((p) => normalizeWorktreePathKey(p.rootPath) === targetKey)
+    if (existing) {
+      return {
+        ok: true,
+        created: false,
+        project: formatProjectSummary(existing, callingSession.projectId),
+        note: '该目录已注册为现有项目，已直接返回现有项目（未修改其既有配置；如需修改请调用 update_project）。'
+      }
+    }
+
+    this.enforceProjectCreateRateLimit(callingSessionId)
+
+    const created = this.core.createProject({
+      rootPath: resolvedRootPath,
+      ...(name !== undefined ? { name } : {}),
+      ...(groupId !== undefined ? { groupId } : {}),
+      ...(defaultEngine !== undefined ? { defaultEngine } : {}),
+      ...(defaultModel !== undefined ? { defaultModel } : {}),
+      ...(defaultMode !== undefined ? { defaultMode } : {})
+    })
+    this.core.notifySessionWorkspaceMeta(callingSession)
+
+    return {
+      ok: true,
+      created: true,
+      project: formatProjectSummary(created, callingSession.projectId),
+      ...(warning ? { warning } : {})
     }
   }
 

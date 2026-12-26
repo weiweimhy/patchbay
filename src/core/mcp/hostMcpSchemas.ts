@@ -407,6 +407,56 @@ export const MCP_TOOL_DEFINITIONS = [
     }
   },
   {
+    name: 'create_project',
+    title: 'Register Patchbay Project',
+    description:
+      'Register an existing local directory as a Patchbay project (auto-detects Git/SVN/none VCS and refreshes the sidebar live). Idempotent by normalized rootPath: if the directory is already registered, returns the existing project without modifying its settings. Local desktop only; never creates directories, rejects UNC/network paths, filesystem roots, and Patchbay internal data paths.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        rootPath: {
+          type: 'string',
+          description:
+            'Absolute path to an existing local directory on disk (must already exist; no UNC paths or drive/filesystem roots).'
+        },
+        name: {
+          type: 'string',
+          description: 'Optional display name for the project (defaults to directory basename).'
+        },
+        groupId: {
+          type: ['string', 'null'],
+          description:
+            'Optional existing project group ID, or empty string / null to keep ungrouped.'
+        },
+        defaultEngine: {
+          type: 'string',
+          enum: ['agy', 'codex'],
+          description:
+            'Optional default agent engine for new sessions in this project (defaults to global default).'
+        },
+        defaultModel: {
+          type: ['string', 'null'],
+          description:
+            'Optional default model ID (supports agy tier aliases when model catalog is cached), or empty string / null to inherit default.'
+        },
+        defaultMode: {
+          type: ['string', 'null'],
+          enum: ['read-only', 'approve-edits', 'auto', 'turbo', null],
+          description:
+            'Optional default permission mode for new sessions (clamped so it never escalates above calling session privilege).'
+        }
+      },
+      required: ['rootPath'],
+      additionalProperties: false
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    }
+  },
+  {
     name: 'manage_project_groups',
     title: 'Manage Patchbay Project Groups',
     description:
