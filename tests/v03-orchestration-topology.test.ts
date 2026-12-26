@@ -783,9 +783,11 @@ describe('v0.3.0 Phase 1: Multi-Session Orchestration Topology, Aggregated Revie
     expect(modalSrc).not.toMatch(/:\s*any\b|\bas\s+any\b/)
     expect(modalSrc).not.toContain('dangerouslySetInnerHTML')
     expect(modalSrc).not.toMatch(/\buse[A-Z][A-Za-z0-9]*Store\(\s*\)/)
-    // Regression checks: Worktree-scoped inline diff jump & no selectedRootId refreshAll loop
+    // Regression checks: Worktree-scoped inline diff jump, no selectedRootId refreshAll loop,
+    // and child-node subtree abort confirmation includes a matching 取消 button
     expect(modalSrc).toContain('setSelectedWorktree(item.projectId, item.worktreePath ?? null)')
     expect(modalSrc).toContain('worktreePath: item.worktreePath ?? null')
     expect(modalSrc).toContain('selectedRootIdRef')
+    expect(modalSrc).toMatch(/确认中止子树[\s\S]{0,400}onClick=\{\(\) => setConfirmAbortId\(null\)\}[\s\S]{0,80}取消/)
   })
 })

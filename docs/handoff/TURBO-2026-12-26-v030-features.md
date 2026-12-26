@@ -13,7 +13,7 @@
 
 ### 特性 1：Phase 0 架构治理二期（MCP 处理器模块化、`PatchbayCore` 瘦身与 FTS5 WAL 回收）
 - **宿主 MCP 模块化**：将原 2,045 行的 `PatchbayHostMcpServer.ts` 拆分为 4 个高内聚模块（`src/core/mcp/handlers/mcpHandlerContext.ts`、`sessionTools.ts`、`workspaceGroupTools.ts`、`reviewAndStatusTools.ts`），主类收敛至 **606 行**，100% 保持既有 15 工具契约与安全校验。
-- **`PatchbayCore` 瘦身**：抽取 `src/core/services/patchbayCoreHelpers.ts`（模型思考档合并、子 Agent 聚合与双引擎配额拉取），在后续新增 10 个公共方法后 `PatchbayCore.ts` 仍从 1,777 行净收敛至 **1,702 行**（安全低于 1,800 行门禁）。
+- **`PatchbayCore` 瘦身**：抽取 `src/core/services/patchbayCoreHelpers.ts`（模型思考档合并、子 Agent 聚合与双引擎配额拉取），在后续新增 10 个公共方法后 `PatchbayCore.ts` 仍从 1,777 行净收敛至 **1,711 行**（安全低于 1,800 行门禁）。
 - **FTS5 WAL 回收治理**：`SessionFtsIndexService` 新增 `checkpointWal(mode)` 与 `getWalCheckpointCount()`，在完整 reconcile 收口及累计 32 次增量刷盘后自动执行非阻塞 `PRAGMA wal_checkpoint(PASSIVE)`，防止长程运行 `search-index.db-wal` 持续膨胀。
 - **测试**：[tests/v03-phase0-architecture-and-wal.test.ts](../../tests/v03-phase0-architecture-and-wal.test.ts)。
 
@@ -24,7 +24,7 @@
   - `listActiveOrchestrationTrees(options)`：按紧急度（待审批 > 运行中 > 报错 > 最近活跃）列出活跃及近 24 小时多会话编排树；
   - `abortOrchestrationSubtree(rootSessionId)`：严格仅中止目标子树内的活跃回合（绝不波及祖先或兄弟分支、绝不删会话或 Worktree）。
 - **全栈接线与安全边界**：打通 `shared/types.ts`、`shared/transport.ts`、`PatchbayCore`、`registerIpc.ts`、`ElectronIpcTransport`、`WebSocketTransport`、`RemotePolicyGuard`（`getOrchestrationTree`/`listActiveOrchestrationTrees` 为 L0，`abortOrchestrationSubtree` 为 L1）及 `LocalGatewayServer`（远端 `getOrchestrationTree` 自动剔除敏感路径 `aggregatedDiffs`）；宿主 MCP `get_session_review` 在保持 15 工具不变前提下追加紧凑 `orchestration` 摘要。
-- **懒加载前端指挥台**：`src/renderer/components/orchestration/OrchestrationTopologyModal.tsx`（`React.lazy` 独立 chunk **12.76 kB**，顶部 `TitleBar` 入口），支持拓扑树直跳会话、聚合待审 Diff 一键跳右栏 CM6 内联审阅、聚合审批队列与二次确认一键止损。
+- **懒加载前端指挥台**：`src/renderer/components/orchestration/OrchestrationTopologyModal.tsx`（`React.lazy` 独立 chunk **13.53 kB**，顶部 `TitleBar` 入口），支持拓扑树直跳会话、聚合待审 Diff 一键跳右栏 CM6 内联审阅、聚合审批队列与二次确认一键止损（根节点与子节点均含「取消」按钮）。
 - **测试**：[tests/v03-orchestration-topology.test.ts](../../tests/v03-orchestration-topology.test.ts)。
 
 ### 特性 3：本地结构化 Runbook 编排引擎、安全熔断与模板工作台（Phase 2）
@@ -36,7 +36,7 @@
   - 支持白名单确定性后置检查预设（`typecheck` / `lint` / `test-run` / `gateway-contract`，走 `runBoundedCommand` 且无任意 Shell 注入）与 `maxDurationMs` / `maxTotalTokens` 双重预算熔断；
   - 每步自动写入 `dispatchKind: 'runbook'` 溯源，实时接入特性 2 编排拓扑台。
 - **远端策略分级**：`listRunbooks`/`listRunbookRuns`/`getRunbookRun` 为 L0 只读，`cancelRunbookRun` 为 L1 紧急止损，`saveRunbook`/`deleteRunbook`/`startRunbookRun` 为 L3 主机独占拒绝。
-- **懒加载前端工作台**：`src/renderer/components/orchestration/RunbookCenterModal.tsx`（`React.lazy` 独立 chunk **18.59 kB**，顶部 `TitleBar` 入口），支持模板库浏览/克隆/编辑、运行记录步骤时间线、一键「在拓扑台查看」联动及紧急中止；双主题样式表 `src/renderer/styles/12-orchestration-runbooks.css` 已纳入 `src/renderer/styles.css` 级联清单并通过全仓令牌与无重复选择器校验。
+- **懒加载前端工作台**：`src/renderer/components/orchestration/RunbookCenterModal.tsx`（`React.lazy` 独立 chunk **20.76 kB**，顶部 `TitleBar` 入口），支持模板库浏览/克隆/编辑、运行记录步骤时间线、一键「在拓扑台查看」联动及紧急中止；双主题样式表 `src/renderer/styles/12-orchestration-runbooks.css` 已纳入 `src/renderer/styles.css` 级联清单并通过全仓令牌与无重复选择器校验。
 - **测试**：[tests/v03-runbook-engine.test.ts](../../tests/v03-runbook-engine.test.ts)（含真实临时 Git 仓库隔离 Worktree 集成测试、门禁失败、Token/时长预算熔断、实时取消与冷启动恢复）。
 
 ---
@@ -57,8 +57,12 @@
    - 远端 `getOrchestrationTree` 与 `listActiveOrchestrationTrees` 统一在聚合计数前按 `isLexicallySensitiveRemoteRelPath` 剔除敏感路径，消除 `summary.totalChangedFiles` / `node.changedFilesCount` 与 `aggregatedDiffs` 不一致及敏感改动计数泄漏；
    - `listActiveOrchestrationTrees` 增加纯内存前置过滤，跳过已过期或全归档历史树，避免无谓的 `listSessionDiffs` 与 `listWorktrees` I/O。
 4. **双弹窗交互与令牌修复**（`OrchestrationTopologyModal.tsx`、`RunbookCenterModal.tsx`、`runbookViewHelpers.ts`）：
-   - `OrchestrationTopologyModal` 修复「内联审阅」打开 Worktree Diff 时未同步 `setSelectedWorktree` 与 `worktreePath` 的问题，消除 `selectedRootId` 进入 `refreshAll` 依赖导致的重复拉取，并增加活跃树低频静默轮询；
+   - `OrchestrationTopologyModal` 修复「内联审阅」打开 Worktree Diff 时未同步 `setSelectedWorktree` 与 `worktreePath` 的问题，消除 `selectedRootId` 进入 `refreshAll` 依赖导致的重复拉取，增加活跃树低频静默轮询，并补齐子节点行「确认中止子树」旁缺失的「取消」按钮；
    - `RunbookCenterModal` 修复删步再加步产生重复 `stepId` 的缺陷（`allocateNextRunbookStepId`）、补齐自定义模板「编辑」入口（`buildEditRunbookDraft`）与时长/Token 熔断表单项、修复刷新重置 `strategyOverride` 缺陷、替换未定义变量 `--text-muted` 为 `--text-2`，并补齐 `requestSeqRef` 防乱序与运行中自动刷新。
+5. **独立复核第 3 轮根因治理**（`processTree.ts`、`runBoundedCommand.ts`、`RunbookService.ts`、`02-人工实机核验清单.md`）：
+   - **根治 Windows `npm` 中途取消 `EPERM` 句柄竞态**：实测定位到 `taskkill /PID <pid> /T /F` 在 `npm -> cmd.exe -> node.exe` 创建窗口期存在 TOCTOU 漏杀（`cmd.exe` 刚拉起 `node.exe` 即被终止，`node.exe` 成为孤儿继续占用管道与 `cwd`）。在 `runBoundedCommand.ts` 增加真实子进程 `child.on('close')` 管道 EOF 等待、`terminating` 防重入锁与仅在 Windows 逃逸兜底触发的 `PATCHBAY_CMD_TREE_ID` 标记；在 `processTree.ts` 新增 `parseTaskkillKilledPids`（纯 ASCII `PID` 图可达解析，严排自身 PID/PPID）与 `sweepWindowsOrphanDescendants`（PPID 传递清扫 + 严格 NUL 分隔 PEB 精确环境项匹配），正常中止零额外开销，命中逃逸窗口时 100% 回收孤儿孙进程并立即释放 `cwd`；
+   - **修复 `RunbookService` 根会话被删后止损回退与 200 条历史驱逐顺序**：抽取 `abortActiveRunSessions`，在 `cancelRunbookRun` 与 `deadlineTimer` 中遍历根会话、当前步骤会话与历史步骤会话并逐级回退（`abortOrchestrationSubtree` 抛 `Session not found` 时继续对当前步骤调用 `abortOrchestrationSubtree` 覆盖其派生的子会话，仍失败再回退 `abortTurn`）；调整 `startRunbookRun` 为先 `activeRuns.set(runId, control)` 再 `persistRuns()`，杜绝满 200 条历史叠加时钟回拨时误驱逐新启动运行；
+   - **文档闭环对齐**：已在 [02-人工实机核验清单.md](../roadmap/02-人工实机核验清单.md) 登记 `M-V03.1` 并同步更新 [Roadmap.md](../Roadmap.md) 待核验计数（桌面抽检 `4 → 5` 项、总待核验 `8 → 9` 项）。
 
 ---
 
@@ -69,8 +73,8 @@
 - `npm run typecheck`（`tsconfig.node.json` + `tsconfig.web.json` + `tsconfig.test.json`）：通过（0 errors）
 - `npm run lint`（`eslint src tests`）：通过（0 errors, 0 warnings）
 - `npm run check:gateway-contract`：`Gateway contract v1 check passed (7 fixtures, sha256=b5babf4b4940...)`
-- `npm run test:run`：**`169 passed (169)`** 测试文件、**`1698 passed | 2 skipped (1700)`** 用例（2 项 skipped 为需 `PATCHBAY_LIVE_CLI_SMOKE=1` 的实机 CLI 冒烟；含 `round1-browser.test.ts` Chromium 实测、Windows 含中文与空格路径的真实 `defaultRunCheckCommand` / `npm` 门禁通过/失败/取消进程树实测、外部止损与看门狗回归测试以及双弹窗 React SSR 冒烟测试）
-- `npm run build`（`electron-vite build`）：通过（`main` `1.22s`、`preload` `7ms`、`renderer` `15.02s`）
+- `npm run test:run`：**`169 passed (169)`** 测试文件、**`1700 passed | 2 skipped (1702)`** 用例（2 项 skipped 为需 `PATCHBAY_LIVE_CLI_SMOKE=1` 的实机 CLI 冒烟；含 `round1-browser.test.ts` Chromium 实测、Windows 含中文与空格路径的真实 `defaultRunCheckCommand` / `npm` 门禁通过/失败/早中期取消进程树实测、根会话被删后手动取消与超时看门狗回退、200 条历史时钟回拨不驱逐与双弹窗 React SSR 冒烟测试）
+- `npm run build`（`electron-vite build`）：通过（`main` `1.24s`、`preload` `7ms`、`renderer` `11.47s`）
 
 ### 工程红线实测快照
 | 校验项 | 实测结果 | 门禁 |

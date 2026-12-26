@@ -393,6 +393,7 @@ export const OrchestrationTopologyModal: React.FC = () => {
                         <button
                           type="button"
                           className="orch-action-btn"
+                          disabled={abortingId !== null}
                           onClick={() => setConfirmAbortId(null)}
                         >
                           取消
@@ -482,14 +483,24 @@ export const OrchestrationTopologyModal: React.FC = () => {
                             {hasActiveSubtree &&
                               node.sessionId !== snapshot.summary.rootSessionId &&
                               (confirmAbortId === node.sessionId ? (
-                                <button
-                                  type="button"
-                                  className="orch-action-btn is-danger"
-                                  disabled={abortingId !== null}
-                                  onClick={() => void handleConfirmAbortSubtree(node.sessionId)}
-                                >
-                                  确认中止子树
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    className="orch-action-btn is-danger"
+                                    disabled={abortingId !== null}
+                                    onClick={() => void handleConfirmAbortSubtree(node.sessionId)}
+                                  >
+                                    确认中止子树
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="orch-action-btn"
+                                    disabled={abortingId !== null}
+                                    onClick={() => setConfirmAbortId(null)}
+                                  >
+                                    取消
+                                  </button>
+                                </>
                               ) : (
                                 <button
                                   type="button"
