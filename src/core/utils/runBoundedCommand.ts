@@ -3,8 +3,9 @@ import {
   type SpawnOptions,
   type SpawnOptionsWithStdioTuple
 } from 'node:child_process'
+import crypto from 'node:crypto'
 import type { Readable } from 'node:stream'
-import { terminateProcessTree } from './processTree'
+import { sweepWindowsOrphanDescendants, terminateProcessTree } from './processTree'
 import { resolveTrustedExecutableAsync } from './resolveExecutable'
 
 export const DEFAULT_BOUNDED_CMD_TIMEOUT_MS = 10_000
@@ -84,6 +85,8 @@ export async function runBoundedCommand(
 
   return new Promise<BoundedCommandResult>((resolve) => {
     let settled = false
+    let terminating = false
+    let childClosed = false
     let timedOut = false
     let aborted = false
     let overflowed: 'stdout' | 'stderr' | undefined
@@ -91,12 +94,42 @@ export async function runBoundedCommand(
     const stderrChunks: Buffer[] = []
     let stdoutBytes = 0
     let stderrBytes = 0
+    const spawnedAtMs = Date.now()
+    const winTreeToken =
+      process.platform === 'win32' && !options.spawnFn && !options.killProcessTree
+        ? crypto.randomBytes(12).toString('hex')
+        : null
+    const closeWaiters: Array<() => void> = []
+
+    const markClosed = (): void => {
+      if (childClosed) return
+      childClosed = true
+      while (closeWaiters.length > 0) {
+        closeWaiters.pop()!()
+      }
+    }
+
+    const waitForChildClose = (maxWaitMs: number): Promise<void> => {
+      if (childClosed) return Promise.resolve()
+      return new Promise<void>((res) => {
+        const done = (): void => {
+          clearTimeout(waitTimer)
+          res()
+        }
+        const waitTimer = setTimeout(done, maxWaitMs)
+        waitTimer.unref?.()
+        closeWaiters.push(done)
+      })
+    }
 
     let child: BoundedCommandChild
     try {
+      const childEnv = winTreeToken
+        ? { ...(options.env ?? process.env), PATCHBAY_CMD_TREE_ID: winTreeToken }
+        : options.env
       const spawnOptions: SpawnOptionsWithStdioTuple<'ignore', 'pipe', 'pipe'> = {
         ...(options.cwd ? { cwd: options.cwd } : {}),
-        ...(options.env ? { env: options.env } : {}),
+        ...(childEnv ? { env: childEnv } : {}),
         windowsHide: true,
         shell: false,
         detached: process.platform !== 'win32',
@@ -141,8 +174,73 @@ export async function runBoundedCommand(
       })
     }
 
+    const terminateAndFinish = (fallbackStderr: string): void => {
+      if (settled || terminating) return
+      terminating = true
+      if (timer) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      if (onAbort && options.signal) {
+        options.signal.removeEventListener('abort', onAbort)
+        onAbort = undefined
+      }
+      const runCleanup = async (): Promise<void> => {
+        // Mocked spawnFn tests often use synthetic EventEmitter children that never emit 'close'.
+        if (options.spawnFn) {
+          await killTree(child.pid, () => child.kill('SIGKILL'))
+          return
+        }
+        if (process.platform === 'win32' && !options.killProcessTree) {
+          const killedPids = new Set<number>()
+          if (child.pid && Number.isSafeInteger(child.pid) && child.pid > 0) {
+            killedPids.add(child.pid)
+          }
+          await terminateProcessTree(child.pid, () => child.kill('SIGKILL'), {
+            onKilledPids: (pids) => {
+              for (const p of pids) killedPids.add(p)
+            }
+          })
+          // Wait briefly for OS kernel teardown & pipe EOF ('close') on the happy kill path (~1-5ms).
+          if (!childClosed) {
+            await waitForChildClose(80)
+          }
+          // If 'close' still hasn't fired, an intermediate parent likely spawned a grandchild
+          // between taskkill's snapshot and TerminateProcess; escalate in two tiers:
+          // Tier 1: fast PPID-chain sweep (zero C# compilation);
+          // Tier 2: exact PEB env-marker sweep if an intermediate parent died before being observed.
+          if (!childClosed && killedPids.size > 0) {
+            await sweepWindowsOrphanDescendants([...killedPids], spawnedAtMs)
+            await waitForChildClose(150)
+          }
+          if (!childClosed && winTreeToken) {
+            await sweepWindowsOrphanDescendants([...killedPids], spawnedAtMs, {
+              envMarker: `PATCHBAY_CMD_TREE_ID=${winTreeToken}`
+            })
+            await waitForChildClose(2_500)
+          }
+          return
+        }
+        await killTree(child.pid, () => child.kill('SIGKILL'))
+        if (!childClosed) {
+          await waitForChildClose(250)
+        }
+        if (!childClosed && process.platform !== 'win32' && child.pid && child.pid > 0) {
+          try {
+            process.kill(-child.pid, 'SIGKILL')
+          } catch {
+            // Process group already exited
+          }
+          await waitForChildClose(1_000)
+        }
+      }
+      void runCleanup().finally(() => {
+        finish(1, fallbackStderr)
+      })
+    }
+
     const abortForOverflow = (stream: 'stdout' | 'stderr', limit: number): void => {
-      if (settled || overflowed) return
+      if (settled || terminating || overflowed) return
       overflowed = stream
       try {
         child.stdout?.destroy()
@@ -151,13 +249,11 @@ export async function runBoundedCommand(
         // Ignore stream destroy errors during overflow abort
       }
       const msg = `${command} ${stream} exceeded ${limit} bytes limit`
-      void killTree(child.pid, () => child.kill('SIGKILL')).finally(() => {
-        finish(1, msg)
-      })
+      terminateAndFinish(msg)
     }
 
     child.stdout?.on('data', (raw: Buffer | string) => {
-      if (settled || overflowed) return
+      if (settled || terminating || overflowed) return
       const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8')
       if (stdoutBytes + chunk.length > maxStdoutBytes) {
         abortForOverflow('stdout', maxStdoutBytes)
@@ -168,7 +264,7 @@ export async function runBoundedCommand(
     })
 
     child.stderr?.on('data', (raw: Buffer | string) => {
-      if (settled || overflowed) return
+      if (settled || terminating || overflowed) return
       const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8')
       if (stderrBytes + chunk.length > maxStderrBytes) {
         abortForOverflow('stderr', maxStderrBytes)
@@ -179,34 +275,32 @@ export async function runBoundedCommand(
     })
 
     child.on('error', (err) => {
-      if (overflowed || timedOut || aborted) return
+      markClosed()
+      if (terminating || overflowed || timedOut || aborted) return
       finish(1, err.message || 'Command failed')
     })
 
     child.on('close', (code) => {
-      if (overflowed || timedOut || aborted) return
+      markClosed()
+      if (terminating || overflowed || timedOut || aborted) return
       const exitCode = typeof code === 'number' ? code : 1
       finish(exitCode, exitCode !== 0 ? 'Command failed' : undefined)
     })
 
     if (timeoutMs > 0) {
       timer = setTimeout(() => {
-        if (settled) return
+        if (settled || terminating) return
         timedOut = true
-        void killTree(child.pid, () => child.kill('SIGKILL')).finally(() => {
-          finish(1, `Command timed out after ${timeoutMs}ms`)
-        })
+        terminateAndFinish(`Command timed out after ${timeoutMs}ms`)
       }, timeoutMs)
       timer.unref?.()
     }
 
     if (options.signal) {
       onAbort = () => {
-        if (settled) return
+        if (settled || terminating) return
         aborted = true
-        void killTree(child.pid, () => child.kill('SIGKILL')).finally(() => {
-          finish(1, 'Command aborted')
-        })
+        terminateAndFinish('Command aborted')
       }
       if (options.signal.aborted) {
         onAbort()

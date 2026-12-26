@@ -7,10 +7,13 @@ import type { IAgentAdapter } from '@core/adapters/types'
 import { DEFAULT_REMOTE_GATEWAY } from '@core/config/SettingsStore'
 import {
   clampRunbookStepMode,
+  MAX_RUNBOOK_HISTORY,
   renderRunbookStepPrompt,
   sanitizeCustomRunbookId
 } from '@core/orchestration/builtinRunbooks'
 import { PatchbayCore } from '@core/services/PatchbayCore'
+import { parseTaskkillKilledPids } from '@core/utils/processTree'
+import { runBoundedCommand } from '@core/utils/runBoundedCommand'
 import {
   allocateNextRunbookStepId,
   buildCloneRunbookDraft,
@@ -1153,5 +1156,415 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
       })
     ).rejects.toThrow(/正在删除中/)
     lockedSvc.dispose()
+  }, 30_000)
+
+  it('aborts active step and its dispatched children when orchestrationRootId was deleted (both manual cancel and deadline watchdog)', async () => {
+    // 1. Real PatchbayCore integration: Step 1 completes -> user deletes Step 1 -> Step 2 + its MCP child hang -> cancelRunbookRun aborts BOTH!
+    const dataRoot = makeTempDir('pb-v03-rb-delroot-data-')
+    const repoDir = makeTempDir('pb-v03-rb-delroot-repo-')
+    let coreRef: PatchbayCore | null = null
+    let dispatchedChildId: string | null = null
+    let dispatchedChildTurnPromise: Promise<void> | null = null
+
+    const codexMock = createScriptedAdapter('codex', async () => ({
+      reply: 'Step 1 done before deletion',
+      tokens: 100
+    }))
+    const agyMock = createScriptedAdapter('agy', async (p) => {
+      if (coreRef && !dispatchedChildId) {
+        const currentSess = coreRef.repo.getSession(p.sessionId)!
+        const sub = coreRef.createSession({
+          projectId: currentSess.projectId,
+          title: 'Step 2 MCP Child',
+          engine: 'agy',
+          mode: 'read-only'
+        })
+        dispatchedChildId = sub.id
+        coreRef.orchestration.recordDispatch(sub.id, {
+          dispatchedBySessionId: p.sessionId,
+          dispatchKind: 'mcp-create'
+        })
+        dispatchedChildTurnPromise = coreRef.sendPrompt({
+          sessionId: sub.id,
+          text: 'Hang inside sub-session'
+        })
+      }
+      return { reply: '', waitUntilAborted: true }
+    })
+
+    const core = new PatchbayCore({
+      dataRoot,
+      inMemoryDb: true,
+      adapters: { codex: codexMock.adapter, agy: agyMock.adapter }
+    })
+    coreRef = core
+    cores.push(core)
+
+    const proj = core.createProject({ name: 'DeletedRootProj', rootPath: repoDir })
+    const started = await core.startRunbookRun({
+      templateId: 'builtin-dual-engine-review',
+      projectId: proj.id
+    })
+
+    let step1Id = ''
+    let step2Id = ''
+    await vi.waitFor(() => {
+      const snap = core.getRunbookRun(started.id)
+      const s1 = snap?.steps[0]?.sessionId
+      const s2 = snap?.steps[1]?.sessionId
+      expect(s1 && s2 && dispatchedChildId).toBeTruthy()
+      expect(agyMock.isRunningInAdapter(s2!)).toBe(true)
+      expect(agyMock.isRunningInAdapter(dispatchedChildId!)).toBe(true)
+      step1Id = s1!
+      step2Id = s2!
+    })
+
+    // User deletes Step 1 (orchestrationRootId) while Step 2 & its child are actively running
+    core.repo.deleteSession(step1Id)
+    await expect(core.abortOrchestrationSubtree(step1Id)).rejects.toThrow(/Session not found/)
+
+    const cancelled = await core.cancelRunbookRun(started.id)
+    await dispatchedChildTurnPromise
+    expect(cancelled.status).toBe('cancelled')
+    expect(cancelled.steps[1]?.status).toBe('cancelled')
+    expect(agyMock.isRunningInAdapter(step2Id)).toBe(false)
+    expect(agyMock.isRunningInAdapter(dispatchedChildId!)).toBe(false)
+
+    // 2. Deadline watchdog fallback when BOTH rootId subtree abort AND step2 subtree abort fail -> falls back to abortTurn(step2)
+    vi.useFakeTimers()
+    try {
+      const wdData = makeTempDir('pb-v03-rb-delroot-wd-data-')
+      const wdRepo = makeTempDir('pb-v03-rb-delroot-wd-repo-')
+      const paths = createPatchbayPaths(wdData)
+      paths.ensureBaseDirs()
+
+      const sessions = new Map<string, { id: string; projectId: string; status: 'idle' | 'running' }>()
+      const abortedSubtreeCalls: string[] = []
+      const abortedTurnCalls: string[] = []
+      let releaseStep2: (() => void) | null = null
+
+      const svc = new RunbookService({
+        paths,
+        repo: {
+          getProject: (id) =>
+            id === 'p-wd'
+              ? {
+                  id: 'p-wd',
+                  groupId: null,
+                  name: 'WdProj',
+                  rootPath: wdRepo,
+                  vcsType: 'none',
+                  sortOrder: 0,
+                  defaultEngine: 'codex',
+                  defaultModel: null,
+                  defaultMode: null,
+                  createdAt: 1
+                }
+              : null,
+          getSession: (id) => {
+            const s = sessions.get(id)
+            if (!s) return null
+            return {
+              id: s.id,
+              projectId: s.projectId,
+              groupId: null,
+              title: 'Step',
+              engine: 'codex',
+              externalSessionId: null,
+              model: null,
+              mode: 'read-only',
+              status: s.status,
+              unread: false,
+              pinned: false,
+              neverExpire: false,
+              sortOrder: 0,
+              tags: [],
+              parentSessionId: null,
+              handoffPath: null,
+              lastActiveAt: 1,
+              archivedAt: null,
+              createdAt: 1
+            }
+          },
+          getSessionUsageSummary: () => ({
+            sessionId: 'x',
+            turnCount: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedReadTokens: 0,
+            cachedWriteTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 0,
+            cacheHitRate: 0,
+            latestContextUsed: null,
+            latestContextWindow: null
+          })
+        },
+        createSession: (inp) => {
+          const id = `wd-sess-${sessions.size + 1}`
+          sessions.set(id, { id, projectId: inp.projectId, status: 'running' })
+          return {
+            id,
+            projectId: inp.projectId,
+            groupId: null,
+            title: inp.title ?? 'Step',
+            engine: inp.engine ?? 'codex',
+            externalSessionId: null,
+            model: null,
+            mode: inp.mode ?? 'read-only',
+            status: 'running',
+            unread: false,
+            pinned: false,
+            neverExpire: false,
+            sortOrder: 0,
+            tags: [],
+            parentSessionId: null,
+            handoffPath: null,
+            lastActiveAt: 1,
+            archivedAt: null,
+            createdAt: 1
+          }
+        },
+        sendPrompt: async ({ sessionId }) => {
+          if (sessionId === 'wd-sess-1') {
+            sessions.get(sessionId)!.status = 'idle'
+            return
+          }
+          // Step 1 deleted right as Step 2 starts hanging
+          sessions.delete('wd-sess-1')
+          await new Promise<void>((resolve) => {
+            releaseStep2 = resolve
+          })
+        },
+        readSessionMessages: () => [],
+        handoffs: {
+          write: (sid, fileName) => ({
+            sessionId: sid,
+            fileName,
+            filePath: path.join(wdData, fileName),
+            size: 1,
+            updatedAt: 1
+          })
+        },
+        recordOrchestrationDispatch: () => {},
+        listWorktrees: async () => [],
+        createWorktree: async () => {
+          throw new Error('unused')
+        },
+        abortOrchestrationSubtree: async (targetId) => {
+          abortedSubtreeCalls.push(targetId)
+          // Simulate root deleted (Session not found) AND step 2 subtree lookup failing
+          throw new Error(`Session not found: ${targetId}`)
+        },
+        abortTurn: async (sid) => {
+          abortedTurnCalls.push(sid)
+          releaseStep2?.()
+        }
+      })
+
+      const run = await svc.startRunbookRun({
+        templateId: 'builtin-dual-engine-review',
+        projectId: 'p-wd',
+        maxDurationMs: 30_000
+      })
+
+      await vi.advanceTimersByTimeAsync(100)
+      expect(releaseStep2).not.toBeNull()
+
+      await vi.advanceTimersByTimeAsync(31_000)
+      const done = await svc.waitForRunCompletion(run.id)
+      expect(abortedSubtreeCalls).toContain('wd-sess-1')
+      expect(abortedSubtreeCalls).toContain('wd-sess-2')
+      expect(abortedTurnCalls).toEqual(['wd-sess-2'])
+      expect(done?.status).toBe('budget-exceeded')
+      expect(done?.steps[1]?.status).toBe('failed')
+      svc.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('never evicts a newly started active run under full 200-entry history with backward clock skew, and parses Windows taskkill trees safely', async () => {
+    const dataRoot = makeTempDir('pb-v03-rb-evict-data-')
+    const repoDir = makeTempDir('pb-v03-rb-evict-repo-')
+    const paths = createPatchbayPaths(dataRoot)
+    paths.ensureBaseDirs()
+
+    // Seed MAX_RUNBOOK_HISTORY completed runs whose startedAt is in the future (simulating clock skew)
+    const futureBase = 2_000_000_000_000
+    const seededRuns = Array.from({ length: MAX_RUNBOOK_HISTORY }, (_, idx) => ({
+      id: `rbrun-hist-${String(idx).padStart(3, '0')}`,
+      templateId: 'builtin-dual-engine-review',
+      templateName: 'Seeded',
+      projectId: 'p-skew',
+      projectName: 'SkewProj',
+      worktreeStrategy: 'main-read-only',
+      worktreePath: null,
+      worktreeBranch: null,
+      userGoal: null,
+      orchestrationRootId: null,
+      status: 'completed',
+      startedAt: futureBase + idx * 1000,
+      updatedAt: futureBase + idx * 1000,
+      completedAt: futureBase + idx * 1000,
+      totalTokensUsed: 0,
+      maxDurationMs: 60_000,
+      maxTotalTokens: null,
+      stopReason: null,
+      steps: []
+    }))
+    fs.writeFileSync(paths.runbookRunsPath, JSON.stringify(seededRuns, null, 2), 'utf8')
+
+    let releaseTurn: (() => void) | null = null
+    const svc = new RunbookService({
+      paths,
+      now: () => 1_700_000_000_000, // strictly older than all 200 seeded runs!
+      repo: {
+        getProject: (id) =>
+          id === 'p-skew'
+            ? {
+                id: 'p-skew',
+                groupId: null,
+                name: 'SkewProj',
+                rootPath: repoDir,
+                vcsType: 'none',
+                sortOrder: 0,
+                defaultEngine: 'codex',
+                defaultModel: null,
+                defaultMode: null,
+                createdAt: 1
+              }
+            : null,
+        getSession: () => null,
+        getSessionUsageSummary: () => ({
+          sessionId: 'x',
+          turnCount: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 0,
+          cacheHitRate: 0,
+          latestContextUsed: null,
+          latestContextWindow: null
+        })
+      },
+      createSession: (inp) => ({
+        id: 'skew-sess-1',
+        projectId: inp.projectId,
+        groupId: null,
+        title: inp.title ?? 'Step',
+        engine: inp.engine ?? 'codex',
+        externalSessionId: null,
+        model: null,
+        mode: inp.mode ?? 'read-only',
+        status: 'running',
+        unread: false,
+        pinned: false,
+        neverExpire: false,
+        sortOrder: 0,
+        tags: [],
+        parentSessionId: null,
+        handoffPath: null,
+        lastActiveAt: 1,
+        archivedAt: null,
+        createdAt: 1
+      }),
+      sendPrompt: () =>
+        new Promise<void>((resolve) => {
+          releaseTurn = resolve
+        }),
+      readSessionMessages: () => [],
+      handoffs: {
+        write: (sid, fileName) => ({
+          sessionId: sid,
+          fileName,
+          filePath: path.join(dataRoot, fileName),
+          size: 1,
+          updatedAt: 1
+        })
+      },
+      recordOrchestrationDispatch: () => {},
+      listWorktrees: async () => [],
+      createWorktree: async () => {
+        throw new Error('unused')
+      },
+      abortOrchestrationSubtree: async () => {
+        releaseTurn?.()
+      },
+      abortTurn: async () => {
+        releaseTurn?.()
+      }
+    })
+
+    const started = await svc.startRunbookRun({
+      templateId: 'builtin-dual-engine-review',
+      projectId: 'p-skew'
+    })
+    // Must remain registered in memory & persisted JSON instead of being evicted by the 200-item cap
+    expect(svc.getRunbookRun(started.id)?.status).toBe('running')
+    const persistedOnDisk = JSON.parse(
+      fs.readFileSync(paths.runbookRunsPath, 'utf8')
+    ) as Array<{ id: string }>
+    expect(persistedOnDisk).toHaveLength(MAX_RUNBOOK_HISTORY)
+    expect(persistedOnDisk[0]?.id).toBe(started.id)
+
+    const cancelled = await svc.cancelRunbookRun(started.id)
+    expect(cancelled.status).toBe('cancelled')
+    svc.dispose()
+
+    // Pure parser tests for parseTaskkillKilledPids (EN, ZH/garbled, reversed, self-PID exclusion)
+    const enOut = [
+      'SUCCESS: The process with PID 4002 (child process of PID 4001) has been terminated.',
+      'SUCCESS: The process with PID 4001 (child process of PID 4000) has been terminated.',
+      'SUCCESS: The process with PID 4000 (child process of PID 9999) has been terminated.'
+    ].join('\r\n')
+    expect(parseTaskkillKilledPids(enOut, 4000, 9999, 8888)).toEqual([4000, 4001, 4002])
+
+    const zhGarbledOut = [
+      '??? PID 35688 (??? PID 32572 ???)',
+      '??? PID 35752 (??? PID 32572 ???)',
+      '??? PID 32572 (??? PID 33888 ???)',
+      'ERROR: unrelated PID 77777 (PID 11111)'
+    ].join('\r\n')
+    expect(parseTaskkillKilledPids(zhGarbledOut, 32572, 33888, 1234)).toEqual([32572, 35688, 35752])
+
+    const reversedOut = [
+      'OK: parent PID 4000 child PID 4001',
+      'OK: parent PID 9999 child PID 4000'
+    ].join('\n')
+    expect(parseTaskkillKilledPids(reversedOut, 4000, 9999, 8888)).toEqual([4000, 4001])
+
+    expect(parseTaskkillKilledPids('', 4000, 9999, 8888)).toEqual([4000])
+    expect(parseTaskkillKilledPids('', 9999, 9999, 8888)).toEqual([])
+
+    // Windows tight early-abort regression on real npm process tree: cwd must be removable immediately
+    if (process.platform === 'win32') {
+      for (const delayMs of [10, 20]) {
+        const earlyDir = makeTempDir('pb-v03-early-abort-中文 目录-')
+        fs.writeFileSync(
+          path.join(earlyDir, 'package.json'),
+          JSON.stringify({
+            name: 'early-abort-check',
+            private: true,
+            scripts: { 'test:run': "node -e \"setTimeout(() => console.log('LATE'), 30000)\"" }
+          }),
+          'utf8'
+        )
+        const ac = new AbortController()
+        const cmdP = runBoundedCommand('npm', ['run', 'test:run'], {
+          cwd: earlyDir,
+          signal: ac.signal,
+          timeoutMs: 15_000
+        })
+        setTimeout(() => ac.abort(), delayMs)
+        const res = await cmdP
+        expect(res.aborted).toBe(true)
+        // Must immediately release all cwd handles without EPERM
+        fs.rmSync(earlyDir, { recursive: true, force: true })
+        expect(fs.existsSync(earlyDir)).toBe(false)
+      }
+    }
   }, 30_000)
 })

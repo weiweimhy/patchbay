@@ -444,9 +444,6 @@ export class RunbookService {
       steps: stepRecords
     }
 
-    this.runs.set(runId, record)
-    this.persistRuns()
-
     const control: ActiveRunControl = {
       cancelled: false,
       cancelReason: null,
@@ -457,7 +454,9 @@ export class RunbookService {
       deadlineTimer: null,
       promise: Promise.resolve()
     }
+    this.runs.set(runId, record)
     this.activeRuns.set(runId, control)
+    this.persistRuns()
 
     control.promise = this.executeRunLoop(record, template, project, control).finally(() => {
       if (control.deadlineTimer) {
@@ -480,17 +479,7 @@ export class RunbookService {
       active.cancelled = true
       active.cancelReason = active.cancelReason ?? '用户手动中止'
       active.abortController.abort()
-      const rootId = record.orchestrationRootId
-      const currentSid = active.currentSessionId
-      try {
-        if (rootId) {
-          await this.deps.abortOrchestrationSubtree(rootId)
-        } else if (currentSid) {
-          await this.deps.abortTurn(currentSid)
-        }
-      } catch {
-        // Best-effort abort during cancellation
-      }
+      await this.abortActiveRunSessions(record, active)
       await active.promise.catch(() => {})
     } else if (record.status === 'running') {
       const now = this.nowFn()
@@ -578,6 +567,65 @@ export class RunbookService {
 
   // ---------------- Internal Step Execution Pipeline ----------------
 
+  private async abortActiveRunSessions(
+    record: RunbookRunRecord,
+    control: ActiveRunControl
+  ): Promise<void> {
+    const activeSidSnapshot = control.currentSessionId
+    const candidates: string[] = []
+    const pushUnique = (id: string | null | undefined): void => {
+      if (id && !candidates.includes(id)) candidates.push(id)
+    }
+    pushUnique(record.orchestrationRootId)
+    pushUnique(activeSidSnapshot)
+    for (const sid of control.sessionIds) {
+      pushUnique(sid)
+    }
+
+    const covered = new Set<string>()
+    for (const candidateId of candidates) {
+      if (covered.has(candidateId)) continue
+      try {
+        const res = await this.deps.abortOrchestrationSubtree(candidateId)
+        covered.add(candidateId)
+        if (
+          res &&
+          typeof res === 'object' &&
+          'visitedSessionIds' in res &&
+          Array.isArray((res as { visitedSessionIds?: unknown }).visitedSessionIds)
+        ) {
+          for (const vid of (res as { visitedSessionIds: unknown[] }).visitedSessionIds) {
+            if (typeof vid === 'string') covered.add(vid)
+          }
+        }
+      } catch {
+        // Candidate root may have been deleted (e.g. step 1 deleted while step 2 is running);
+        // fall back to abortTurn for the active step session and continue covering remaining roots.
+        if (candidateId === activeSidSnapshot || candidateId === control.currentSessionId) {
+          try {
+            await this.deps.abortTurn(candidateId)
+            covered.add(candidateId)
+          } catch {
+            // Best-effort abort
+          }
+        }
+      }
+    }
+
+    const latestCurrentSid = control.currentSessionId
+    if (latestCurrentSid && !covered.has(latestCurrentSid)) {
+      try {
+        await this.deps.abortOrchestrationSubtree(latestCurrentSid)
+      } catch {
+        try {
+          await this.deps.abortTurn(latestCurrentSid)
+        } catch {
+          // Best-effort abort
+        }
+      }
+    }
+  }
+
   private async executeRunLoop(
     record: RunbookRunRecord,
     template: RunbookTemplate,
@@ -619,13 +667,7 @@ export class RunbookService {
       if (control.cancelled || control.budgetExceededReason || this.disposed) return
       control.budgetExceededReason = `运行时长超过预算上限（${Math.round(record.maxDurationMs / 1000)}s）`
       control.abortController.abort()
-      const rootId = record.orchestrationRootId
-      const currentSid = control.currentSessionId
-      if (rootId) {
-        void this.deps.abortOrchestrationSubtree(rootId).catch(() => {})
-      } else if (currentSid) {
-        void this.deps.abortTurn(currentSid).catch(() => {})
-      }
+      void this.abortActiveRunSessions(record, control)
     }, Math.max(0, record.maxDurationMs))
     control.deadlineTimer.unref?.()
 
