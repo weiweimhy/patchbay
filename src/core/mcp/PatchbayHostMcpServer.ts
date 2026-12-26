@@ -42,6 +42,7 @@ import {
   handleListProjects,
   handleManageProjectGroups,
   handleManageSessionGroups,
+  handleRelocateProject,
   handleUpdateProject
 } from './handlers/workspaceGroupTools'
 
@@ -538,6 +539,8 @@ export class PatchbayHostMcpServer {
         return handleManageProjectGroups(this.handlerContext, callingSessionId, args)
       case 'update_project':
         return handleUpdateProject(this.handlerContext, callingSessionId, args)
+      case 'relocate_project':
+        return handleRelocateProject(this.handlerContext, callingSessionId, args)
       case 'manage_session_groups':
         return handleManageSessionGroups(this.handlerContext, callingSessionId, args)
       case 'list_worktrees':

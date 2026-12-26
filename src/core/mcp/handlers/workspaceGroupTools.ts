@@ -36,6 +36,33 @@ export function handleListProjects(ctx: HostMcpHandlerContext, callingSessionId:
   }
 }
 
+function assertNotInsideDataRoot(
+  ctx: HostMcpHandlerContext,
+  resolvedRootPath: string,
+  errorMessage: string
+): void {
+  const dataRoot = ctx.core.getDataRoot?.()
+  if (!dataRoot) return
+  let realTarget = resolvedRootPath
+  try {
+    realTarget = fs.realpathSync(resolvedRootPath)
+  } catch {
+    // keep resolvedRootPath
+  }
+  let realDataRoot = dataRoot
+  try {
+    realDataRoot = fs.realpathSync(dataRoot)
+  } catch {
+    // keep dataRoot
+  }
+  if (
+    isPathInsideOrEqual(dataRoot, resolvedRootPath) ||
+    isPathInsideOrEqual(realDataRoot, realTarget)
+  ) {
+    throw new Error(errorMessage)
+  }
+}
+
 export function handleCreateProject(
   ctx: HostMcpHandlerContext,
   callingSessionId: string,
@@ -51,27 +78,7 @@ export function handleCreateProject(
   }
 
   const resolvedRootPath = validateRegisterableProjectPath(args.rootPath)
-  const dataRoot = ctx.core.getDataRoot?.()
-  if (dataRoot) {
-    let realTarget = resolvedRootPath
-    try {
-      realTarget = fs.realpathSync(resolvedRootPath)
-    } catch {
-      // keep resolvedRootPath
-    }
-    let realDataRoot = dataRoot
-    try {
-      realDataRoot = fs.realpathSync(dataRoot)
-    } catch {
-      // keep dataRoot
-    }
-    if (
-      isPathInsideOrEqual(dataRoot, resolvedRootPath) ||
-      isPathInsideOrEqual(realDataRoot, realTarget)
-    ) {
-      throw new Error('禁止将 Patchbay 内部数据目录注册为业务项目。')
-    }
-  }
+  assertNotInsideDataRoot(ctx, resolvedRootPath, '禁止将 Patchbay 内部数据目录注册为业务项目。')
 
   const ws = ctx.core.getWorkspace()
   const validGroupIds = new Set((ws.projectGroups ?? []).map((g) => g.id))
@@ -557,6 +564,72 @@ export function handleUpdateProject(
     ok: true,
     project: formatProjectSummary(updated, callingSession.projectId),
     ...(warning ? { warning } : {})
+  }
+}
+
+export async function handleRelocateProject(
+  ctx: HostMcpHandlerContext,
+  callingSessionId: string,
+  args: Record<string, unknown>
+): Promise<unknown> {
+  const callingSession = ctx.requireMutableCaller(callingSessionId, '修改项目路径')
+  const security = ctx.core.getTurnSecurityContext(callingSessionId)
+  if (security.isRemoteTriggered) {
+    throw new Error('远端受控策略禁止通过宿主 MCP 修改项目路径（仅允许桌面本地修改）。')
+  }
+  if (!ctx.core.relocateProject) {
+    throw new Error('Project relocation is not available on this host.')
+  }
+
+  const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : ''
+  if (!projectId) {
+    throw new Error('Missing required parameter: projectId')
+  }
+  const existing = ctx.core.getProject(projectId)
+  if (!existing) {
+    throw new Error(`Project not found: ${projectId}`)
+  }
+  if (existing.id === callingSession.projectId) {
+    throw new Error(
+      '不能在当前项目自身的运行中会话内修改该项目路径（迁移会关闭该项目的适配器会话并吊销当前 MCP 端点）。请在其他项目的会话中调用 relocate_project，或等本轮结束后在 Patchbay 界面修改。'
+    )
+  }
+
+  const resolvedRootPath = validateRegisterableProjectPath(args.rootPath)
+  assertNotInsideDataRoot(ctx, resolvedRootPath, '禁止将项目路径修改到 Patchbay 内部数据目录。')
+
+  if (args.closeTerminals !== undefined && typeof args.closeTerminals !== 'boolean') {
+    throw new Error('Invalid closeTerminals parameter: expected a boolean.')
+  }
+  if (args.syncProjectName !== undefined && typeof args.syncProjectName !== 'boolean') {
+    throw new Error('Invalid syncProjectName parameter: expected a boolean.')
+  }
+  if (
+    args.resetExternalSessions !== undefined &&
+    typeof args.resetExternalSessions !== 'boolean'
+  ) {
+    throw new Error('Invalid resetExternalSessions parameter: expected a boolean.')
+  }
+
+  const result = await ctx.core.relocateProject(existing.id, resolvedRootPath, {
+    ...(args.closeTerminals !== undefined ? { closeTerminals: args.closeTerminals } : {}),
+    ...(args.syncProjectName !== undefined ? { syncProjectName: args.syncProjectName } : {}),
+    ...(args.resetExternalSessions !== undefined
+      ? { resetExternalSessions: args.resetExternalSessions }
+      : {})
+  })
+  ctx.core.notifySessionWorkspaceMeta(callingSession)
+
+  const pathChanged = result.previousRootPath !== result.project.rootPath
+  return {
+    ok: true,
+    pathChanged,
+    project: formatProjectSummary(result.project, callingSession.projectId),
+    previousRootPath: result.previousRootPath,
+    previousVcsType: result.previousVcsType,
+    closedTerminalCount: result.closedTerminalIds.length,
+    closedTerminalIds: result.closedTerminalIds,
+    closedAdapterSessions: result.closedAdapterSessions
   }
 }
 

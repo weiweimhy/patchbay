@@ -687,6 +687,14 @@ export function formatPatchbayHostMcpSummary(
       return Array.isArray(args.assignments)
         ? `Patchbay：批量整理项目分组（${args.assignments.length} 项）`
         : 'Patchbay：更新项目配置与分组'
+    case 'relocate_project': {
+      const rootPath =
+        typeof args.rootPath === 'string' && args.rootPath.trim() ? args.rootPath.trim() : null
+      const folder = rootPath
+        ? path.basename(rootPath.replace(/[\\/]+$/, '')) || rootPath
+        : null
+      return folder ? `Patchbay：修改项目路径至「${folder}」` : 'Patchbay：修改项目路径'
+    }
     case 'manage_session_groups': {
       const action = typeof args.action === 'string' ? args.action : ''
       if (action === 'create') {

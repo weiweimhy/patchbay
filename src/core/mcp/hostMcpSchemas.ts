@@ -510,7 +510,7 @@ export const MCP_TOOL_DEFINITIONS = [
     name: 'update_project',
     title: 'Update Patchbay Project',
     description:
-      'Update non-destructive metadata on a Patchbay project (name, groupId, sortOrder, defaultEngine, defaultModel, defaultMode) or batch-assign/reorder multiple projects into groups in one call. Cannot delete projects or alter rootPath.',
+      'Update non-destructive metadata on a Patchbay project (name, groupId, sortOrder, defaultEngine, defaultModel, defaultMode) or batch-assign/reorder multiple projects into groups in one call. Cannot delete projects; to change a project\'s rootPath, use relocate_project.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -558,6 +558,49 @@ export const MCP_TOOL_DEFINITIONS = [
           }
         }
       },
+      additionalProperties: false
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    }
+  },
+  {
+    name: 'relocate_project',
+    title: 'Relocate Patchbay Project Path',
+    description:
+      'Change an existing Patchbay project\'s rootPath to another existing local directory (re-detects Git/SVN/none VCS, closes idle adapter sessions and optionally terminals, updates recent projects, and refreshes the UI live). Local desktop only; never moves or creates folders on disk; rejects UNC/network paths, filesystem roots, Patchbay internal data paths, paths already bound to another project, and projects with active sessions (including the calling session\'s own project).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: {
+          type: 'string',
+          description: 'Target Patchbay project ID to relocate (required).'
+        },
+        rootPath: {
+          type: 'string',
+          description:
+            'New absolute path to an existing local directory on disk (must already exist; no UNC paths or drive/filesystem roots).'
+        },
+        closeTerminals: {
+          type: 'boolean',
+          description:
+            'Whether to close existing persistent terminals bound to this project when path changes (default true).'
+        },
+        syncProjectName: {
+          type: 'boolean',
+          description:
+            'Whether to also rename the project to the new directory basename (default false).'
+        },
+        resetExternalSessions: {
+          type: 'boolean',
+          description:
+            'Whether to clear persisted externalSessionId on project sessions so future turns start fresh in the new directory (default false).'
+        }
+      },
+      required: ['projectId', 'rootPath'],
       additionalProperties: false
     },
     annotations: {

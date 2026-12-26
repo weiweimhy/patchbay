@@ -10,6 +10,8 @@ import type {
   OrchestrationTreeSnapshot,
   Project,
   ProjectGroup,
+  RelocateProjectOptions,
+  RelocateProjectResult,
   Session,
   SessionGroup,
   SessionLineage,
@@ -46,6 +48,7 @@ export const PATCHBAY_HOST_MCP_MUTATING_TOOLS = new Set<string>([
   'create_project',
   'manage_project_groups',
   'update_project',
+  'relocate_project',
   'manage_session_groups'
 ])
 
@@ -79,6 +82,7 @@ export const PATCHBAY_HOST_SYSTEM_INSTRUCTION = [
   '  - `create_project`: register an existing local directory as a Patchbay project (idempotent by path; local desktop only, never creates folders or deletes projects).',
   '  - `manage_project_groups`: create, update (name/color/collapsed/sortOrder), or reorder single-layer project groups (no delete).',
   '  - `update_project`: update project metadata, default engine/model/mode, or single/batch project group assignments.',
+  '  - `relocate_project`: change an existing Patchbay project\'s local rootPath to another existing directory (re-detects VCS, closes idle sessions/terminals, refreshes UI live; local desktop only, cannot relocate a project with active sessions including the current session\'s own project).',
   '  - `list_sessions`: list visible top-level Patchbay sessions and single-layer `sessionGroups` for the current project or across all projects.',
   '  - `manage_session_groups`: create, update (name/collapsed/archived/sortOrder), or reorder single-layer session groups (no delete).',
   '  - `get_session`: inspect a session\'s metadata and live run state (defaults to the current session).',
@@ -171,6 +175,11 @@ export interface PatchbayHostMcpCore {
       Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine' | 'defaultModel' | 'defaultMode'>
     >
   ): Project
+  relocateProject?(
+    id: string,
+    nextRootPath: string,
+    options?: RelocateProjectOptions
+  ): Promise<RelocateProjectResult>
   reorderProjects?(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void
   createSessionGroup?(input: { projectId: string; name: string }): SessionGroup
   updateSessionGroup?(

@@ -162,9 +162,9 @@ describe('Patchbay Host MCP P0 + P1 capabilities, audit fixes & security', () =>
     )
 
     expect(new Set(tools)).toEqual(PATCHBAY_HOST_MCP_ALL_TOOLS)
-    expect(tools).toHaveLength(16)
+    expect(tools).toHaveLength(17)
     expect(PATCHBAY_HOST_MCP_READ_ONLY_TOOLS.size).toBe(8)
-    expect(PATCHBAY_HOST_MCP_MUTATING_TOOLS.size).toBe(8)
+    expect(PATCHBAY_HOST_MCP_MUTATING_TOOLS.size).toBe(9)
 
     // Safety red line: no destructive delete/commit/settings/write-file tools
     for (const forbidden of [
@@ -722,6 +722,7 @@ describe('Patchbay Host MCP P0 + P1 capabilities, audit fixes & security', () =>
       ['create_project', { rootPath: repoDir }],
       ['manage_project_groups', { action: 'create', name: 'Nope' }],
       ['update_project', { projectId: project.id, name: 'Nope' }],
+      ['relocate_project', { projectId: project.id, rootPath: repoDir }],
       ['manage_session_groups', { action: 'create', name: 'Nope' }]
     ]
     for (const [tool, args] of mutatingCalls) {
@@ -1261,6 +1262,209 @@ describe('Patchbay Host MCP P0 + P1 capabilities, audit fixes & security', () =>
     try {
       const remoteEp = (await fakeServer.issueSessionEndpoint(approveCaller.id))!
       const remoteErr = await callTool(remoteEp, 'create_project', { rootPath: remoteDir })
+      expect(remoteErr.isError).toBe(true)
+      expect(String(remoteErr.payload.error)).toContain('远端受控策略')
+    } finally {
+      await fakeServer.stop()
+    }
+  })
+
+  it('supports controlled relocate_project with VCS re-detection, live events, self/busy/conflict/path/dataRoot guards, and remote block', async () => {
+    const dataRoot = makeTempDir('pb-mcp-rp-data-')
+    const callerRepo = makeTempDir('pb-mcp-rp-caller-')
+    const oldTargetDir = makeTempDir('pb-mcp-rp-old-')
+    const newGitTargetDir = makeTempDir('pb-mcp-rp-new-git-')
+    const otherBoundDir = makeTempDir('pb-mcp-rp-other-')
+    execFileSync('git', ['init'], { cwd: newGitTargetDir, stdio: 'ignore' })
+    const aFile = path.join(callerRepo, 'not-a-dir.txt')
+    fs.writeFileSync(aFile, 'hello', 'utf8')
+    const dataSubdir = path.join(dataRoot, 'sessions', 'internal-relocate')
+    fs.mkdirSync(dataSubdir, { recursive: true })
+
+    const core = new PatchbayCore({
+      dataRoot,
+      inMemoryDb: true,
+      adapters: {
+        agy: createControllableAdapter('agy'),
+        codex: createControllableAdapter('codex')
+      }
+    })
+    activeCores.push(core)
+
+    const callerProject = core.createProject({ name: 'CallerRepo', rootPath: callerRepo })
+    const targetProject = core.createProject({ name: 'LegacyApp', rootPath: oldTargetDir })
+    const otherProject = core.createProject({ name: 'OtherRepo', rootPath: otherBoundDir })
+
+    const callerSession = core.createSession({
+      projectId: callerProject.id,
+      title: 'Relocate Caller',
+      mode: 'auto'
+    })
+    const targetSession = core.createSession({
+      projectId: targetProject.id,
+      title: 'Target Idle Session',
+      mode: 'auto'
+    })
+    core.repo.updateSession(targetSession.id, { externalSessionId: 'ext-old-123' })
+
+    const callerEp = (await core.hostMcp.issueSessionEndpoint(callerSession.id))!
+
+    const sessionEvents: EventEnvelope[] = []
+    core.subscribeSessionEvents((env) => sessionEvents.push(env))
+    const relocatedEvents: Array<{
+      projectId: string
+      previousRootPath: string
+      nextRootPath: string
+    }> = []
+    core.subscribeProjectRelocated((evt) => relocatedEvents.push(evt))
+
+    // 1. Simulate old folder removed on disk before relocating, then relocate with syncProjectName & resetExternalSessions
+    fs.rmSync(oldTargetDir, { recursive: true, force: true })
+    const relocated = await callTool(callerEp, 'relocate_project', {
+      projectId: targetProject.id,
+      rootPath: newGitTargetDir,
+      syncProjectName: true,
+      resetExternalSessions: true,
+      closeTerminals: false
+    })
+    expect(relocated.isError).toBe(false)
+    expect(relocated.payload.ok).toBe(true)
+    expect(relocated.payload.pathChanged).toBe(true)
+    expect(relocated.payload.previousRootPath).toBe(oldTargetDir)
+    expect(relocated.payload.previousVcsType).toBe('none')
+    expect(relocated.payload.closedTerminalCount).toBe(0)
+    const proj = relocated.payload.project as Record<string, unknown>
+    expect(proj.id).toBe(targetProject.id)
+    expect(proj.rootPath).toBe(newGitTargetDir)
+    expect(proj.vcsType).toBe('git')
+    expect(proj.name).toBe(path.basename(newGitTargetDir))
+    expect(proj.isCurrentProject).toBe(false)
+    expect(core.repo.getSession(targetSession.id)?.externalSessionId).toBeNull()
+    expect(relocatedEvents).toHaveLength(1)
+    expect(relocatedEvents[0]).toEqual({
+      projectId: targetProject.id,
+      previousRootPath: oldTargetDir,
+      nextRootPath: newGitTargetDir
+    })
+    expect(
+      sessionEvents.some((e) => e.sessionId === callerSession.id && e.event.type === 'session.meta')
+    ).toBe(true)
+
+    // 2. Idempotent same-path relocate reports pathChanged: false
+    const noopRelocate = await callTool(callerEp, 'relocate_project', {
+      projectId: targetProject.id,
+      rootPath: `${newGitTargetDir}${path.sep}`
+    })
+    expect(noopRelocate.isError).toBe(false)
+    expect(noopRelocate.payload.pathChanged).toBe(false)
+
+    // 3. Cannot relocate the calling session's own project
+    const extraDir = makeTempDir('pb-mcp-rp-extra-')
+    const selfErr = await callTool(callerEp, 'relocate_project', {
+      projectId: callerProject.id,
+      rootPath: extraDir
+    })
+    expect(selfErr.isError).toBe(true)
+    expect(String(selfErr.payload.error)).toContain('当前项目自身')
+
+    // 4. Cannot relocate a target project with a busy/running session
+    core.repo.updateSession(targetSession.id, { status: 'running' })
+    const busyErr = await callTool(callerEp, 'relocate_project', {
+      projectId: targetProject.id,
+      rootPath: extraDir
+    })
+    expect(busyErr.isError).toBe(true)
+    expect(String(busyErr.payload.error)).toContain('正在运行')
+    core.repo.updateSession(targetSession.id, { status: 'idle' })
+
+    // 5. Cannot relocate to a path already bound to another project
+    const conflictErr = await callTool(callerEp, 'relocate_project', {
+      projectId: targetProject.id,
+      rootPath: otherProject.rootPath
+    })
+    expect(conflictErr.isError).toBe(true)
+    expect(String(conflictErr.payload.error)).toContain('OtherRepo')
+
+    // 6. Path & parameter validation guards
+    const missingDir = path.join(callerRepo, 'relocate-does-not-exist')
+    const badCases: Array<[Record<string, unknown>, string]> = [
+      [{ rootPath: extraDir }, 'Missing required parameter: projectId'],
+      [{ projectId: 'missing-proj-id', rootPath: extraDir }, 'Project not found'],
+      [{ projectId: targetProject.id, rootPath: missingDir }, 'does not exist'],
+      [{ projectId: targetProject.id, rootPath: aFile }, 'not a directory'],
+      [{ projectId: targetProject.id, rootPath: 'relative/path' }, 'absolute'],
+      [{ projectId: targetProject.id, rootPath: '\\\\server\\share\\repo' }, 'UNC'],
+      [{ projectId: targetProject.id, rootPath: '//server/share/repo' }, 'UNC'],
+      [{ projectId: targetProject.id, rootPath: path.parse(callerRepo).root }, 'filesystem root'],
+      [{ projectId: targetProject.id, rootPath: dataRoot }, '内部数据目录'],
+      [{ projectId: targetProject.id, rootPath: dataSubdir }, '内部数据目录'],
+      [
+        { projectId: targetProject.id, rootPath: extraDir, closeTerminals: 'yes' },
+        'Invalid closeTerminals'
+      ],
+      [
+        { projectId: targetProject.id, rootPath: extraDir, syncProjectName: 1 },
+        'Invalid syncProjectName'
+      ],
+      [
+        { projectId: targetProject.id, rootPath: extraDir, resetExternalSessions: 'no' },
+        'Invalid resetExternalSessions'
+      ]
+    ]
+    for (const [args, expectedText] of badCases) {
+      const res = await callTool(callerEp, 'relocate_project', args)
+      expect(res.isError, `Expected error for ${JSON.stringify(args)}`).toBe(true)
+      expect(String(res.payload.error)).toContain(expectedText)
+    }
+    expect(fs.existsSync(missingDir)).toBe(false)
+
+    // 7. Human-readable approval summary for relocate_project
+    expect(formatPatchbayHostMcpSummary('relocate_project', { rootPath: newGitTargetDir })).toBe(
+      `Patchbay：修改项目路径至「${path.basename(newGitTargetDir)}」`
+    )
+    expect(formatPatchbayHostMcpSummary('relocate_project', {})).toBe('Patchbay：修改项目路径')
+
+    // 8. Remote triggered sessions are blocked from relocating projects
+    const fakeServer = new PatchbayHostMcpServer({
+      getWorkspace: () => ({
+        projectGroups: [],
+        projects: [callerProject, targetProject],
+        sessions: [callerSession],
+        sessionGroups: []
+      }),
+      getSession: (id) => (id === callerSession.id ? callerSession : null),
+      getProject: (id) =>
+        id === callerProject.id ? callerProject : id === targetProject.id ? targetProject : null,
+      getSessionRuntime: (id) => ({
+        sessionId: id,
+        models: [],
+        pendingApprovals: [],
+        recoverableError: null,
+        historyCorruption: null,
+        thoughtLevel: null,
+        serviceTier: null,
+        reasoningSummary: null
+      }),
+      hasActiveTurn: () => false,
+      getSessionMessageStats: () => ({ messageCount: 0, lastRole: null, lastPreview: null }),
+      getCachedEngineModels: () => [],
+      getTurnSecurityContext: () => ({
+        isRemoteTriggered: true,
+        forceApproval: true,
+        allowRemoteWorktree: false
+      }),
+      relocateProject: (id, nextPath, opts) => core.relocateProject(id, nextPath, opts),
+      createSession: () => callerSession,
+      updateSession: () => callerSession,
+      startPromptAsync: async () => {},
+      notifySessionWorkspaceMeta: () => {}
+    })
+    try {
+      const remoteEp = (await fakeServer.issueSessionEndpoint(callerSession.id))!
+      const remoteErr = await callTool(remoteEp, 'relocate_project', {
+        projectId: targetProject.id,
+        rootPath: extraDir
+      })
       expect(remoteErr.isError).toBe(true)
       expect(String(remoteErr.payload.error)).toContain('远端受控策略')
     } finally {

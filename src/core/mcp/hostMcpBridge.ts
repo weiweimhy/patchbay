@@ -12,6 +12,8 @@ import type {
   PatchbaySettings,
   Project,
   ProjectGroup,
+  RelocateProjectOptions,
+  RelocateProjectResult,
   Session,
   SessionGroup,
   SessionLineage,
@@ -56,6 +58,11 @@ export interface HostMcpCoreBridgeSource {
       Pick<Project, 'name' | 'groupId' | 'sortOrder' | 'defaultEngine' | 'defaultModel' | 'defaultMode'>
     >
   ): Project
+  relocateProject(
+    id: string,
+    nextRootPath: string,
+    options?: RelocateProjectOptions
+  ): Promise<RelocateProjectResult>
   reorderProjects(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void
   createSessionGroup(input: { projectId: string; name: string }): SessionGroup
   updateSessionGroup(
@@ -204,6 +211,7 @@ export function createHostMcpCoreBridge(deps: HostMcpBridgeDeps): PatchbayHostMc
     updateProjectGroup: (id, patch) => core.updateProjectGroup(id, patch),
     reorderProjectGroups: (orderedIds) => core.reorderProjectGroups(orderedIds),
     updateProject: (id, patch) => core.updateProject(id, patch),
+    relocateProject: (id, nextRootPath, options) => core.relocateProject(id, nextRootPath, options),
     reorderProjects: (items) => core.reorderProjects(items),
     createSessionGroup: (input) => core.createSessionGroup(input),
     updateSessionGroup: (id, patch) => core.updateSessionGroup(id, patch),
