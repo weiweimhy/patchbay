@@ -52,7 +52,12 @@ export const OrchestrationTopologyModal: React.FC = () => {
     }))
   )
   const ensureRightVisible = useLayoutStore((s) => s.ensureRightVisible)
-  const openDiffTab = useWorkbenchStore((s) => s.openDiffTab)
+  const { openDiffTab, setSelectedWorktree } = useWorkbenchStore(
+    useShallow((s) => ({
+      openDiffTab: s.openDiffTab,
+      setSelectedWorktree: s.setSelectedWorktree
+    }))
+  )
 
   const [trees, setTrees] = useState<OrchestrationTreeSummary[]>([])
   const [selectedRootId, setSelectedRootId] = useState<string | null>(null)
@@ -64,68 +69,97 @@ export const OrchestrationTopologyModal: React.FC = () => {
   const [confirmAbortId, setConfirmAbortId] = useState<string | null>(null)
   const [abortingId, setAbortingId] = useState<string | null>(null)
   const requestSeqRef = useRef(0)
+  const selectedRootIdRef = useRef<string | null>(null)
+  selectedRootIdRef.current = selectedRootId
 
-  const loadSnapshot = useCallback(async (targetSessionId: string) => {
+  const loadSnapshot = useCallback(async (targetSessionId: string, opts?: { silent?: boolean }) => {
     const seq = ++requestSeqRef.current
-    setLoading(true)
-    setError(null)
+    if (!opts?.silent) {
+      setLoading(true)
+      setError(null)
+    }
     try {
       const next = await transport.getOrchestrationTree(targetSessionId)
       if (seq !== requestSeqRef.current) return
       setSnapshot(next)
       if (next) {
+        selectedRootIdRef.current = next.summary.rootSessionId
         setSelectedRootId(next.summary.rootSessionId)
       }
     } catch (err) {
       if (seq !== requestSeqRef.current) return
-      setError(err instanceof Error ? err.message : String(err))
+      if (!opts?.silent) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      if (seq === requestSeqRef.current) {
+      if (seq === requestSeqRef.current && !opts?.silent) {
         setLoading(false)
       }
     }
   }, [])
 
-  const refreshAll = useCallback(async () => {
-    const seq = ++requestSeqRef.current
-    setLoading(true)
-    setError(null)
-    try {
-      const [listed, focusTree] = await Promise.all([
-        transport.listActiveOrchestrationTrees({ includeArchived, limit: 30 }),
-        focusSessionId ? transport.getOrchestrationTree(focusSessionId) : Promise.resolve(null)
-      ])
-      if (seq !== requestSeqRef.current) return
-      setTrees(listed)
-      const preferredRoot =
-        selectedRootId && listed.some((t) => t.rootSessionId === selectedRootId)
-          ? selectedRootId
-          : resolveInitialSelectedTreeRoot(listed, focusSessionId, focusTree)
-      setSelectedRootId(preferredRoot)
-      if (focusTree && focusTree.summary.rootSessionId === preferredRoot) {
-        setSnapshot(focusTree)
-      } else if (preferredRoot) {
-        const fetched = await transport.getOrchestrationTree(preferredRoot)
+  const refreshAll = useCallback(
+    async (opts?: { preferFocus?: boolean; silent?: boolean }) => {
+      const seq = ++requestSeqRef.current
+      if (!opts?.silent) {
+        setLoading(true)
+        setError(null)
+      }
+      try {
+        const [listed, focusTree] = await Promise.all([
+          transport.listActiveOrchestrationTrees({ includeArchived, limit: 30 }),
+          focusSessionId ? transport.getOrchestrationTree(focusSessionId) : Promise.resolve(null)
+        ])
         if (seq !== requestSeqRef.current) return
-        setSnapshot(fetched)
-      } else {
-        setSnapshot(null)
+        setTrees(listed)
+        const currentSelected = opts?.preferFocus ? null : selectedRootIdRef.current
+        const preferredRoot =
+          currentSelected && listed.some((t) => t.rootSessionId === currentSelected)
+            ? currentSelected
+            : resolveInitialSelectedTreeRoot(listed, focusSessionId, focusTree)
+        selectedRootIdRef.current = preferredRoot
+        setSelectedRootId(preferredRoot)
+        if (focusTree && focusTree.summary.rootSessionId === preferredRoot) {
+          setSnapshot(focusTree)
+        } else if (preferredRoot) {
+          const fetched = await transport.getOrchestrationTree(preferredRoot)
+          if (seq !== requestSeqRef.current) return
+          setSnapshot(fetched)
+        } else {
+          setSnapshot(null)
+        }
+      } catch (err) {
+        if (seq !== requestSeqRef.current) return
+        if (!opts?.silent) {
+          setError(err instanceof Error ? err.message : String(err))
+        }
+      } finally {
+        if (seq === requestSeqRef.current && !opts?.silent) {
+          setLoading(false)
+        }
       }
-    } catch (err) {
-      if (seq !== requestSeqRef.current) return
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      if (seq === requestSeqRef.current) {
-        setLoading(false)
-      }
-    }
-  }, [focusSessionId, includeArchived, selectedRootId])
+    },
+    [focusSessionId, includeArchived]
+  )
 
   useEffect(() => {
     if (!open) return
     setConfirmAbortId(null)
-    void refreshAll()
+    void refreshAll({ preferFocus: true })
   }, [open, includeArchived, focusSessionId, refreshAll])
+
+  const hasAnyActiveTree = useMemo(
+    () => Boolean(snapshot?.summary.hasActiveWork) || trees.some((t) => t.hasActiveWork),
+    [snapshot, trees]
+  )
+
+  useEffect(() => {
+    if (!open || !hasAnyActiveTree) return
+    const timer = window.setInterval(() => {
+      void refreshAll({ silent: true })
+    }, 3_000)
+    return () => window.clearInterval(timer)
+  }, [open, hasAnyActiveTree, refreshAll])
 
   const orderedRows = useMemo(() => buildOrderedTopologyRows(snapshot), [snapshot])
 
@@ -142,11 +176,13 @@ export const OrchestrationTopologyModal: React.FC = () => {
       try {
         closeOrchestrationModal()
         selectProject(item.projectId)
+        setSelectedWorktree(item.projectId, item.worktreePath ?? null)
         await selectSession(item.sessionId)
         ensureRightVisible()
         await openDiffTab(item.projectId, item.relPath, {
           sessionId: item.sessionId,
-          source: 'session'
+          source: 'session',
+          worktreePath: item.worktreePath ?? null
         })
       } catch (err) {
         pushToast({
@@ -157,7 +193,14 @@ export const OrchestrationTopologyModal: React.FC = () => {
         })
       }
     },
-    [closeOrchestrationModal, ensureRightVisible, openDiffTab, selectProject, selectSession]
+    [
+      closeOrchestrationModal,
+      ensureRightVisible,
+      openDiffTab,
+      selectProject,
+      selectSession,
+      setSelectedWorktree
+    ]
   )
 
   const handleConfirmAbortSubtree = useCallback(

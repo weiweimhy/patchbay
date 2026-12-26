@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import '../../styles/12-orchestration-runbooks.css'
 import { useShallow } from 'zustand/react/shallow'
 import {
@@ -7,6 +7,7 @@ import {
   GitBranch,
   History,
   Network,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -28,7 +29,9 @@ import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { transport } from '../../transport/ElectronIpcTransport'
 import { formatCompactTokens, formatRelativeAge } from '../../utils/orchestrationViewHelpers'
 import {
+  allocateNextRunbookStepId,
   buildCloneRunbookDraft,
+  buildEditRunbookDraft,
   countActiveRunbookRuns,
   createBlankRunbookDraft,
   formatRunbookCheckPresetLabel,
@@ -74,20 +77,25 @@ export const RunbookCenterModal: React.FC = () => {
   const [loading, setLoading] = useState(false)
   const [busyAction, setBusyAction] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const requestSeqRef = useRef(0)
 
   const handleClose = useCallback(() => {
     setEditingDraft(null)
     setRunbookModalOpen(false)
   }, [setRunbookModalOpen])
 
-  const refreshData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
+  const refreshData = useCallback(async (opts?: { silent?: boolean }) => {
+    const seq = ++requestSeqRef.current
+    if (!opts?.silent) {
+      setLoading(true)
+      setError(null)
+    }
     try {
       const [tpls, runList] = await Promise.all([
         transport.listRunbooks(),
         transport.listRunbookRuns(null)
       ])
+      if (seq !== requestSeqRef.current) return
       setTemplates(tpls)
       setRuns(runList)
       setSelectedTemplateId((prev) =>
@@ -97,9 +105,14 @@ export const RunbookCenterModal: React.FC = () => {
         prev && runList.some((r) => r.id === prev) ? prev : (runList[0]?.id ?? null)
       )
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (seq !== requestSeqRef.current) return
+      if (!opts?.silent) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setLoading(false)
+      if (seq === requestSeqRef.current && !opts?.silent) {
+        setLoading(false)
+      }
     }
   }, [])
 
@@ -118,11 +131,13 @@ export const RunbookCenterModal: React.FC = () => {
     [templates, selectedTemplateId]
   )
 
+  const selectedTemplateIdKey = selectedTemplate?.id ?? null
+  const selectedTemplateStrategy = selectedTemplate?.worktreeStrategy ?? null
   useEffect(() => {
-    if (selectedTemplate) {
-      setStrategyOverride(selectedTemplate.worktreeStrategy)
+    if (selectedTemplateIdKey && selectedTemplateStrategy) {
+      setStrategyOverride(selectedTemplateStrategy)
     }
-  }, [selectedTemplate])
+  }, [selectedTemplateIdKey, selectedTemplateStrategy])
 
   const selectedRun = useMemo(
     () => runs.find((r) => r.id === selectedRunId) ?? null,
@@ -130,6 +145,14 @@ export const RunbookCenterModal: React.FC = () => {
   )
 
   const activeRunCount = useMemo(() => countActiveRunbookRuns(runs), [runs])
+
+  useEffect(() => {
+    if (!open || activeRunCount === 0) return
+    const timer = window.setInterval(() => {
+      void refreshData({ silent: true })
+    }, 2_500)
+    return () => window.clearInterval(timer)
+  }, [open, activeRunCount, refreshData])
 
   const handleStartRunbook = useCallback(async () => {
     if (!selectedTemplate || !targetProjectId) return
@@ -424,17 +447,71 @@ export const RunbookCenterModal: React.FC = () => {
                     <select
                       className="orch-select"
                       value={editingDraft.worktreeStrategy}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nextStrategy = e.target.value as RunbookWorktreeStrategy
                         setEditingDraft({
                           ...editingDraft,
-                          worktreeStrategy: e.target.value as RunbookWorktreeStrategy
+                          worktreeStrategy: nextStrategy,
+                          steps:
+                            nextStrategy === 'main-read-only'
+                              ? editingDraft.steps.map((s) => ({ ...s, mode: 'read-only' }))
+                              : editingDraft.steps
                         })
-                      }
+                      }}
                     >
                       <option value="create-isolated">新建隔离 Worktree（推荐）</option>
                       <option value="main-read-only">主仓全程只读（强制 read-only）</option>
                     </select>
                   </label>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <label className="orch-field">
+                      <span>时长熔断上限（分钟，1–480）</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={480}
+                        className="orch-input"
+                        value={Math.max(
+                          1,
+                          Math.round((editingDraft.guardrails?.maxDurationMs ?? 30 * 60_000) / 60_000)
+                        )}
+                        onChange={(e) => {
+                          const mins = Math.max(1, Math.min(480, Number(e.target.value) || 30))
+                          setEditingDraft({
+                            ...editingDraft,
+                            guardrails: {
+                              ...editingDraft.guardrails,
+                              maxDurationMs: mins * 60_000
+                            }
+                          })
+                        }}
+                      />
+                    </label>
+                    <label className="orch-field">
+                      <span>Token 预算上限（留空表示不限）</span>
+                      <input
+                        type="number"
+                        min={1000}
+                        step={50000}
+                        className="orch-input"
+                        placeholder="例如 1000000"
+                        value={editingDraft.guardrails?.maxTotalTokens ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim()
+                          const parsed = raw ? Number(raw) : null
+                          setEditingDraft({
+                            ...editingDraft,
+                            guardrails: {
+                              ...editingDraft.guardrails,
+                              maxTotalTokens:
+                                parsed !== null && Number.isFinite(parsed) ? Math.floor(parsed) : null
+                            }
+                          })
+                        }}
+                      />
+                    </label>
+                  </div>
 
                   <div className="orch-node-row-top">
                     <span className="orch-node-title">步骤编排 ({editingDraft.steps.length})</span>
@@ -442,13 +519,14 @@ export const RunbookCenterModal: React.FC = () => {
                       type="button"
                       className="orch-action-btn"
                       disabled={editingDraft.steps.length >= 10}
-                      onClick={() =>
+                      onClick={() => {
+                        const nextId = allocateNextRunbookStepId(editingDraft.steps)
                         setEditingDraft({
                           ...editingDraft,
                           steps: [
                             ...editingDraft.steps,
                             {
-                              id: `step-${editingDraft.steps.length + 1}`,
+                              id: nextId,
                               title: `步骤 ${editingDraft.steps.length + 1}`,
                               engine: 'agy',
                               model: null,
@@ -463,7 +541,7 @@ export const RunbookCenterModal: React.FC = () => {
                             }
                           ]
                         })
-                      }
+                      }}
                     >
                       <Plus size={12} />
                       <span>添加步骤</span>
@@ -524,7 +602,12 @@ export const RunbookCenterModal: React.FC = () => {
                         </select>
                         <select
                           className="orch-select"
-                          value={step.mode}
+                          disabled={editingDraft.worktreeStrategy === 'main-read-only'}
+                          value={
+                            editingDraft.worktreeStrategy === 'main-read-only'
+                              ? 'read-only'
+                              : step.mode
+                          }
                           onChange={(e) =>
                             setEditingDraft({
                               ...editingDraft,
@@ -590,6 +673,16 @@ export const RunbookCenterModal: React.FC = () => {
                     </div>
                     {canLaunchHostRunbook && (
                       <div className="orch-node-actions">
+                        {!selectedTemplate.builtin && (
+                          <button
+                            type="button"
+                            className="orch-action-btn"
+                            onClick={() => setEditingDraft(buildEditRunbookDraft(selectedTemplate))}
+                          >
+                            <Pencil size={12} />
+                            <span>编辑</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="orch-action-btn"
@@ -851,7 +944,7 @@ export const RunbookCenterModal: React.FC = () => {
                         <div
                           style={{
                             fontSize: 12,
-                            color: 'var(--text-muted)',
+                            color: 'var(--text-2)',
                             whiteSpace: 'pre-wrap'
                           }}
                         >

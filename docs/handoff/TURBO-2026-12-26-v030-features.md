@@ -41,21 +41,42 @@
 
 ---
 
-## 2. 全量实证验证记录
+## 2. 深度复核与边界加固记录（第 2 轮实证修复）
 
-在 `cbfc6d9` 基础上执行全仓门禁与构建命令：`npm run typecheck && npm run lint && npm run check:gateway-contract && npm run test:run && npm run build` — **全部通过（退出码 `0`）**：
+在完成首轮落地后，针对 Windows 真实子进程路径、并发竞态、远端脱敏与前端状态闭环执行了破坏性复核并修复以下确定性缺陷：
+
+1. **Windows 真实 `npm.cmd` 后置门禁修复与进程树回收等待**（`src/core/utils/resolveExecutable.ts`、`src/core/utils/runBoundedCommand.ts`）：
+   - `resolveExecutable.ts` 补齐官方 Windows Node.js 间接变量启动器（`SET "<VAR>=%~dp0\...\*.js"` + `"%NODE_EXE%" "%<VAR>%" %*`）安全解析，使 `defaultRunCheckCommand` 调用 `npm run typecheck/lint/test:run/check:gateway-contract` 在 Windows 实机可直接以 `node.exe`（`shell: false`）执行，仍严拒任意 `.cmd` 批处理与目录穿越；
+   - `runBoundedCommand.ts` 修复 `abort`/`timeout` 期间 `child.on('close')` 抢先于 `terminateProcessTree`（`taskkill /T /F`）完成结算的竞态，杜绝取消运行中门禁后立即清理工作区目录时触发 Windows `EPERM`/`EBUSY`。
+2. **Runbook 外部止损、时长看门狗与异常状态收敛**（`src/core/orchestration/RunbookService.ts`、`src/core/orchestration/builtinRunbooks.ts`、`src/core/services/PatchbayCore.ts`）：
+   - 同步打通 `abortOrchestrationSubtree`、`abortTurn`、`forceStopSession` 与 `turn.completed` 中止信号到 `RunbookService`，杜绝外部停止步骤回合后 Runbook 误判成功并继续拉起下一步；
+   - 为 `maxDurationMs` 增加真实运行中超时看门狗定时器（并按剩余预算裁剪门禁子进程超时），超预算时主动中止卡死步骤并准确落态为 `budget-exceeded`；
+   - 外层异常捕获补齐 `activeStepIndex` 收敛与会话被删除检测，杜绝异常后步骤永久滞留 `running` / `pending`；
+   - `sanitizeCustomRunbookId` 封堵带扩展名的 Windows 保留设备名（如 `con.v1`、`nul.audit`）；`safeStepId` 清理 `..` 与首尾点号防止运行期写交接文档触发 `HandoffStore` 拒绝；补齐 `isDeletingProject`/`isWorktreeRemoving` 启动锁、`create-isolated` 随机后缀防同毫秒冲突、`persistRuns` 活跃运行防驱逐及 `runTtlCleanup` 活跃会话保护。
+3. **编排拓扑远端计数脱敏一致性与列表预过滤**（`src/core/orchestration/OrchestrationTopologyService.ts`、`src/core/gateway/LocalGatewayServer.ts`）：
+   - 远端 `getOrchestrationTree` 与 `listActiveOrchestrationTrees` 统一在聚合计数前按 `isLexicallySensitiveRemoteRelPath` 剔除敏感路径，消除 `summary.totalChangedFiles` / `node.changedFilesCount` 与 `aggregatedDiffs` 不一致及敏感改动计数泄漏；
+   - `listActiveOrchestrationTrees` 增加纯内存前置过滤，跳过已过期或全归档历史树，避免无谓的 `listSessionDiffs` 与 `listWorktrees` I/O。
+4. **双弹窗交互与令牌修复**（`OrchestrationTopologyModal.tsx`、`RunbookCenterModal.tsx`、`runbookViewHelpers.ts`）：
+   - `OrchestrationTopologyModal` 修复「内联审阅」打开 Worktree Diff 时未同步 `setSelectedWorktree` 与 `worktreePath` 的问题，消除 `selectedRootId` 进入 `refreshAll` 依赖导致的重复拉取，并增加活跃树低频静默轮询；
+   - `RunbookCenterModal` 修复删步再加步产生重复 `stepId` 的缺陷（`allocateNextRunbookStepId`）、补齐自定义模板「编辑」入口（`buildEditRunbookDraft`）与时长/Token 熔断表单项、修复刷新重置 `strategyOverride` 缺陷、替换未定义变量 `--text-muted` 为 `--text-2`，并补齐 `requestSeqRef` 防乱序与运行中自动刷新。
+
+---
+
+## 3. 全量实证验证记录
+
+执行全仓门禁与构建命令：`npm run typecheck && npm run lint && npm run check:gateway-contract && npm run test:run && npm run build` — **全部通过（退出码 `0`）**：
 
 - `npm run typecheck`（`tsconfig.node.json` + `tsconfig.web.json` + `tsconfig.test.json`）：通过（0 errors）
 - `npm run lint`（`eslint src tests`）：通过（0 errors, 0 warnings）
 - `npm run check:gateway-contract`：`Gateway contract v1 check passed (7 fixtures, sha256=b5babf4b4940...)`
-- `npm run test:run`：**`168 passed (168)`** 测试文件、**`1692 passed | 2 skipped (1694)`** 用例（2 项 skipped 为需 `PATCHBAY_LIVE_CLI_SMOKE=1` 的实机 CLI 冒烟；含 `round1-browser.test.ts` Chromium 实测与新增 3 套 `v03` 测试文件共 11 项深度测试全过）
-- `npm run build`（`electron-vite build`）：通过（`main` `1.23s`、`preload` `7ms`、`renderer` `12.94s`；独立懒加载分包 `OrchestrationTopologyModal` `12.76 kB`、`RunbookCenterModal` `18.59 kB`）
+- `npm run test:run`：**`169 passed (169)`** 测试文件、**`1698 passed | 2 skipped (1700)`** 用例（2 项 skipped 为需 `PATCHBAY_LIVE_CLI_SMOKE=1` 的实机 CLI 冒烟；含 `round1-browser.test.ts` Chromium 实测、Windows 含中文与空格路径的真实 `defaultRunCheckCommand` / `npm` 门禁通过/失败/取消进程树实测、外部止损与看门狗回归测试以及双弹窗 React SSR 冒烟测试）
+- `npm run build`（`electron-vite build`）：通过（`main` `1.22s`、`preload` `7ms`、`renderer` `15.02s`）
 
 ### 工程红线实测快照
 | 校验项 | 实测结果 | 门禁 |
 |---|---|---|
 | `src/core/mcp/PatchbayHostMcpServer.ts` | **606 行**（原 2,045 行） | `<= 650` |
-| `src/core/services/PatchbayCore.ts` | **1,702 行** / 163 public 方法 | `< 1,800` |
+| `src/core/services/PatchbayCore.ts` | **1,711 行** / 163 public 方法 | `< 1,800` |
 | `src/renderer/components/ChatPane.tsx` | **1,645 行**（未改动） | `<= 1,650` |
 | `src/renderer/components/PromptComposer.tsx` | **981 行**（未改动） | `<= 1,000` |
 | `src/renderer/components/RightWorkbench.tsx` | **1,331 行**（未改动） | `<= 1,450` |
@@ -64,8 +85,7 @@
 
 ---
 
-## 3. 未验证边界与后续人工抽检建议
+## 4. 未验证边界与后续人工抽检建议
 
-- **未实机启动 Electron 桌面 GUI 点击验视觉排版**：已通过 `electron-vite build`、CSS 令牌/重复选择器测试及纯逻辑辅助单测，但 `OrchestrationTopologyModal` 与 `RunbookCenterModal` 的亮/暗双主题视觉细节与弹窗交互需在桌面实机 `npm run dev` 下抽检（对应提案 `M-V03.1`）。
+- **未实机启动 Electron 桌面 GUI 点击验视觉排版**：已通过 `electron-vite build`、双弹窗 React SSR 渲染冒烟、CSS 令牌/重复选择器测试及纯逻辑辅助单测，但 `OrchestrationTopologyModal` 与 `RunbookCenterModal` 的亮/暗双主题视觉细节与弹窗交互仍需在桌面实机 `npm run dev` 下抽检（对应提案 `M-V03.1`）。
 - **未运行 `PATCHBAY_LIVE_CLI_SMOKE=1` 与 Codex `review/start` / `thread/goal/*` 实机协议探针**（提案切片 `V03.2a` 留待按需独立验证，确保不触碰 `experimentalApi: false` 稳定基线）。
-- **并发极限下的既有测试备注**：全仓 168 文件并行跑 Git Worktree 时，偶发 I/O 争抢可能导致既有 `tests/audit-p0-fixes.test.ts` 短时 WS 超时（独立重跑 21/21 稳定通过，终验全仓并行亦 168/168 一次全绿）。

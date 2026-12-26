@@ -99,6 +99,42 @@ export function buildCloneRunbookDraft(source: RunbookTemplate): SaveRunbookInpu
   }
 }
 
+export function buildEditRunbookDraft(source: RunbookTemplate): SaveRunbookInput {
+  return {
+    id: source.id,
+    name: source.name,
+    description: source.description,
+    worktreeStrategy: source.worktreeStrategy,
+    steps: source.steps.map((s) => ({
+      ...s,
+      postCheckPreset: s.postCheckPreset ?? 'none',
+      stopOnCheckFailure: s.stopOnCheckFailure !== false
+    })),
+    guardrails: {
+      maxDurationMs: source.guardrails.maxDurationMs,
+      maxTotalTokens: source.guardrails.maxTotalTokens
+    }
+  }
+}
+
+export function allocateNextRunbookStepId(steps: readonly { id: string }[]): string {
+  const existing = new Set(steps.map((s) => s.id))
+  let nextNum = steps.length + 1
+  for (const s of steps) {
+    const match = /^step-(\d+)$/.exec(s.id)
+    if (match) {
+      const parsed = Number.parseInt(match[1]!, 10)
+      if (Number.isFinite(parsed) && parsed >= nextNum) {
+        nextNum = parsed + 1
+      }
+    }
+  }
+  while (existing.has(`step-${nextNum}`)) {
+    nextNum += 1
+  }
+  return `step-${nextNum}`
+}
+
 export function createBlankRunbookDraft(): SaveRunbookInput {
   return {
     name: '自定义工程巡检',
