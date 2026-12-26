@@ -114,7 +114,7 @@ describe('G4.2 PatchbayCore collaborator split (SessionLifecycleService & Sessio
     expect(fs.existsSync(diffCoordFile)).toBe(true)
 
     const publicMethods = collectPublicMethodNames(coreFile, 'PatchbayCore')
-    expect(publicMethods).toHaveLength(153)
+    expect(publicMethods).toHaveLength(163)
 
     for (const required of [
       'getWorkspace',
@@ -165,7 +165,17 @@ describe('G4.2 PatchbayCore collaborator split (SessionLifecycleService & Sessio
       'getAppUpdateStatus',
       'checkAppUpdates',
       'checkCliUpdates',
-      'writeProjectFile'
+      'writeProjectFile',
+      'getOrchestrationTree',
+      'listActiveOrchestrationTrees',
+      'abortOrchestrationSubtree',
+      'listRunbooks',
+      'saveRunbook',
+      'deleteRunbook',
+      'listRunbookRuns',
+      'getRunbookRun',
+      'startRunbookRun',
+      'cancelRunbookRun'
     ]) {
       expect(publicMethods).toContain(required)
     }

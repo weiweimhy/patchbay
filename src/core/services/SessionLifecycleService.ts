@@ -208,6 +208,12 @@ export interface SessionLifecycleServiceDeps {
   clearSessionModelCache: (sessionId: string) => void
   clearSessionRateLimitCache: (sessionId: string) => void
   clearAllSessionRuntimeCaches: () => void
+  isRunbookUsingProject?: (projectId: string) => boolean
+  isRunbookUsingWorktree?: (worktreePath: string | null | undefined) => boolean
+  onSessionDeleting?: (sessionId: string) => void
+  waitRunbookSessionReleased?: (sessionId: string) => Promise<void>
+  onProjectDeleting?: (projectId: string) => void
+  waitRunbookProjectReleased?: (projectId: string) => Promise<void>
   sendPrompt: (input: SendPromptInput, opts?: SendPromptOptions) => Promise<void>
   resolveSessionWorkRoot: (session: Session, project: Project) => Promise<string>
   resolveValidatedProjectWorkRoot: (
@@ -773,6 +779,9 @@ export class SessionLifecycleService {
         `该项目存在正在运行或等待审批/输入的会话（${previewTitles}${suffix}），请先停止后再修改项目路径`
       )
     }
+    if (this.deps.isRunbookUsingProject?.(id)) {
+      throw new Error('该项目正在被活跃 Runbook 使用，请先中止 Runbook 后再修改项目路径')
+    }
 
     this.relocatingProjects.add(id)
     this.relocatingTargetKeys.set(targetKey, id)
@@ -914,6 +923,7 @@ export class SessionLifecycleService {
     if (this.deletingProjects.has(id)) throw new Error('项目正在删除')
     if (this.relocatingProjects.has(id)) throw new Error('项目路径正在修改中，请稍候')
     this.deletingProjects.add(id)
+    this.deps.onProjectDeleting?.(id)
     try {
       const targetProject = this.deps.repo.getProject(id)
       const projectSessions = this.deps.repo.listSessions(id)
@@ -924,6 +934,7 @@ export class SessionLifecycleService {
         }
         await this.deleteSession(session.id)
       }
+      await this.deps.waitRunbookProjectReleased?.(id)
       for (const term of this.deps.terminals.listByProject(id)) {
         this.deps.terminals.close(term.terminalId)
       }
@@ -1168,6 +1179,9 @@ export class SessionLifecycleService {
         `该 Worktree 存在正在运行或等待审批/输入的会话（${previewTitles}${suffix}），请先停止后再删除 Worktree`
       )
     }
+    if (this.deps.isRunbookUsingWorktree?.(target.path)) {
+      throw new Error('该 Worktree 正在被活跃 Runbook 使用（含门禁检查），请先中止 Runbook 后再删除')
+    }
 
     this.removingWorktrees.add(canonicalKey)
     try {
@@ -1199,6 +1213,9 @@ export class SessionLifecycleService {
         throw new Error(
           `该 Worktree 在清理期间出现运行中会话（${previewTitles}${suffix}），已中止删除`
         )
+      }
+      if (this.deps.isRunbookUsingWorktree?.(target.path)) {
+        throw new Error('该 Worktree 在清理期间正被活跃 Runbook 使用，已中止删除')
       }
 
       // 2. Close Patchbay PTY terminals across all projects whose cwd is equal to or inside this worktree
@@ -1324,6 +1341,13 @@ export class SessionLifecycleService {
     try {
       this.deps.assertNotClosing()
       if (this.deletingProjects.has(project.id)) throw new Error('项目正在删除')
+      if (this.relocatingProjects.has(project.id)) throw new Error('项目路径正在修改，请稍候')
+      if (
+        binding.worktreePath &&
+        (this.isWorktreeRemoving(binding.worktreePath) || this.isWorktreeRemoving(binding.effectiveRoot))
+      ) {
+        throw new Error('目标 Worktree 正在删除中，请稍候重试')
+      }
       const { worktree: _ignoredWorktree, ...repoInput } = input
       const session = this.deps.repo.createSession({
         ...repoInput,
@@ -1529,6 +1553,7 @@ export class SessionLifecycleService {
     }
     if (!this.deps.repo.getSession(id)) return
     this.deletingSessions.add(id)
+    this.deps.onSessionDeleting?.(id)
     this.deps.diffCoordinator.abortSessionBaselinesForDelete(id)
     const hadActiveTurn = this.deps.turnExecution.markTurnAbortedForDelete(id)
     try {
@@ -1563,6 +1588,7 @@ export class SessionLifecycleService {
       this.deps.repo.deleteSession(id)
       this.deps.diffCoordinator.clearSessionArtifacts(id)
       this.deps.sessionSearch.invalidateSession(id)
+      await this.deps.waitRunbookSessionReleased?.(id)
       await this.deps.messageStore.flushSession(id)
       await fs.promises.rm(this.deps.paths.sessionDir(id), { recursive: true, force: true })
       this.deps.clearSessionModelCache(id)
@@ -1653,7 +1679,19 @@ export class SessionLifecycleService {
         input.title ?? sourceSession.title
       )
     } else if (sourceSession.worktreePath?.trim()) {
+      if (this.isWorktreeRemoving(sourceSession.worktreePath)) {
+        throw new Error('源会话绑定的 Worktree 正在删除中，请稍候重试')
+      }
       const effectiveRoot = await this.deps.resolveSessionWorkRoot(sourceSession, project)
+      if (
+        this.isWorktreeRemoving(sourceSession.worktreePath) ||
+        this.isWorktreeRemoving(effectiveRoot)
+      ) {
+        throw new Error('源会话绑定的 Worktree 正在删除中，请稍候重试')
+      }
+      if (!fs.existsSync(effectiveRoot)) {
+        throw new WorktreeError('WORKTREE_NOT_FOUND', `Worktree 目录已缺失：${effectiveRoot}`)
+      }
       binding = {
         worktreePath: sourceSession.worktreePath,
         worktreeBranch: sourceSession.worktreeBranch ?? null,
@@ -1721,9 +1759,9 @@ export class SessionLifecycleService {
           if (this.deps.isDbClosed()) throw err
           // Fall through to HandoffPackService Markdown handoff fork
         }
-        this.deps.assertNotClosing()
         if (nativeFork?.externalSessionId) {
           try {
+            this.deps.assertNotClosing()
             return this.deps.handoffPack.createNativeForkedSession({
               input,
               newSessionId,
@@ -1731,10 +1769,12 @@ export class SessionLifecycleService {
               worktreeBinding: worktreeMeta
             })
           } catch (err) {
+            await adapter.closeSession(newSessionId).catch(() => {})
             this.deps.hostMcp.revokeSessionEndpoint(newSessionId)
             throw err
           }
         }
+        this.deps.assertNotClosing()
         this.deps.hostMcp.revokeSessionEndpoint(newSessionId)
       }
 

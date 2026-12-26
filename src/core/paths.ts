@@ -11,6 +11,8 @@ export interface PatchbayPaths {
   backupsDir: string
   certsDir: string
   updatesDir: string
+  workflowsDir: string
+  runbookRunsPath: string
   lanTlsCertPath: string
   lanTlsKeyPath: string
   remoteAuditLogPath: string
@@ -73,6 +75,8 @@ export function createPatchbayPaths(customRoot?: string): PatchbayPaths {
   const backupsDir = path.join(dataRoot, 'backups')
   const certsDir = path.join(dataRoot, 'certs')
   const updatesDir = path.join(dataRoot, 'updates')
+  const workflowsDir = path.join(dataRoot, 'workflows')
+  const runbookRunsPath = path.join(dataRoot, 'runbook-runs.json')
   const sessionsDir = path.join(dataRoot, 'sessions')
 
   const sessionDir = (sessionId: string): string =>
@@ -87,6 +91,8 @@ export function createPatchbayPaths(customRoot?: string): PatchbayPaths {
     backupsDir,
     certsDir,
     updatesDir,
+    workflowsDir,
+    runbookRunsPath,
     lanTlsCertPath: path.join(certsDir, 'lan-cert.pem'),
     lanTlsKeyPath: path.join(certsDir, 'lan-key.pem'),
     remoteAuditLogPath: path.join(logsDir, 'remote-audit.jsonl'),
@@ -104,6 +110,7 @@ export function createPatchbayPaths(customRoot?: string): PatchbayPaths {
       fs.mkdirSync(dataRoot, { recursive: true })
       fs.mkdirSync(logsDir, { recursive: true })
       fs.mkdirSync(backupsDir, { recursive: true })
+      fs.mkdirSync(workflowsDir, { recursive: true })
       fs.mkdirSync(sessionsDir, { recursive: true })
     },
     ensureSessionDirs(sessionId: string): void {

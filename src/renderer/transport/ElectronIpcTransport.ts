@@ -536,6 +536,35 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     invoke<ReturnType<IPatchbayTransport['getSessionLineage']>>('getSessionLineage', sessionId)
   getSessionSubagents = (sessionId: string) =>
     invoke<ReturnType<IPatchbayTransport['getSessionSubagents']>>('getSessionSubagents', sessionId)
+  getOrchestrationTree = (sessionId: string) =>
+    invoke<ReturnType<IPatchbayTransport['getOrchestrationTree']>>(
+      'getOrchestrationTree',
+      sessionId
+    )
+  listActiveOrchestrationTrees = (
+    options?: Parameters<IPatchbayTransport['listActiveOrchestrationTrees']>[0]
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['listActiveOrchestrationTrees']>>(
+      'listActiveOrchestrationTrees',
+      options
+    )
+  abortOrchestrationSubtree = (rootSessionId: string) =>
+    invoke<ReturnType<IPatchbayTransport['abortOrchestrationSubtree']>>(
+      'abortOrchestrationSubtree',
+      rootSessionId
+    )
+  listRunbooks = () => invoke<ReturnType<IPatchbayTransport['listRunbooks']>>('listRunbooks')
+  saveRunbook = (input: Parameters<IPatchbayTransport['saveRunbook']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['saveRunbook']>>('saveRunbook', input)
+  deleteRunbook = (id: string) => invoke<void>('deleteRunbook', id)
+  listRunbookRuns = (projectId?: string | null) =>
+    invoke<ReturnType<IPatchbayTransport['listRunbookRuns']>>('listRunbookRuns', projectId)
+  getRunbookRun = (runId: string) =>
+    invoke<ReturnType<IPatchbayTransport['getRunbookRun']>>('getRunbookRun', runId)
+  startRunbookRun = (input: Parameters<IPatchbayTransport['startRunbookRun']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['startRunbookRun']>>('startRunbookRun', input)
+  cancelRunbookRun = (runId: string) =>
+    invoke<ReturnType<IPatchbayTransport['cancelRunbookRun']>>('cancelRunbookRun', runId)
 
   listGlobalPlugins = () =>
     invoke<ReturnType<IPatchbayTransport['listGlobalPlugins']>>('listGlobalPlugins')

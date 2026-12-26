@@ -190,6 +190,7 @@ export interface TurnExecutionServiceDeps {
   isDeletingProject: (projectId: string) => boolean
   isSwitchingEngine: (sessionId: string) => boolean
   isWorktreeRemoving?: (worktreePath: string | null | undefined) => boolean
+  getSessionModeCeiling?: (sessionId: string) => UnifiedMode | null
   getClosingBaseline: (
     sessionId: string
   ) => { turnToken?: string; promise: Promise<void> } | undefined
@@ -663,6 +664,10 @@ export class TurnExecutionService {
     }
     const session = this.deps.repo.getSession(sessionId)
     if (!session) throw new Error(`Session not found: ${sessionId}`)
+    const modeCeiling = this.deps.getSessionModeCeiling?.(sessionId) ?? null
+    if (modeCeiling && MODE_PRIVILEGE_RANK[mode] > MODE_PRIVILEGE_RANK[modeCeiling]) {
+      throw new Error(`活跃 Runbook 步骤权限已锁定上限为 ${modeCeiling}，禁止提升至 ${mode}。`)
+    }
     const prevActiveTurn = this.activeTurns.get(sessionId)
     const prevTurnMode = prevActiveTurn && !prevActiveTurn.aborted ? prevActiveTurn.mode : null
     const elevatedBeforeAwait =
@@ -715,6 +720,12 @@ export class TurnExecutionService {
   }
 
   // ---------------- Attachment Validation ----------------
+
+  private clampModeByCeiling(sessionId: string, mode: UnifiedMode): UnifiedMode {
+    const ceiling = this.deps.getSessionModeCeiling?.(sessionId) ?? null
+    if (!ceiling) return mode
+    return MODE_PRIVILEGE_RANK[mode] > MODE_PRIVILEGE_RANK[ceiling] ? ceiling : mode
+  }
 
   private validateSessionAttachments(
     sessionId: string,
@@ -1013,7 +1024,7 @@ export class TurnExecutionService {
       forceApproval: turnForceApproval,
       allowRemoteTurbo: turnAllowRemoteTurbo,
       ...(opts?.remoteDeviceId ? { remoteDeviceId: opts.remoteDeviceId } : {}),
-      mode: clampRemoteTurnMode(input.mode ?? session.mode, opts),
+      mode: this.clampModeByCeiling(session.id, clampRemoteTurnMode(input.mode ?? session.mode, opts)),
       requestedModel: effectiveModel,
       assistantMessageId,
       startedAt: Date.now(),
@@ -1041,7 +1052,10 @@ export class TurnExecutionService {
       ) {
         throw new Error('当前会话绑定的 Worktree 正在删除中，无法发起新回合。')
       }
-      let effectiveMode = clampRemoteTurnMode(input.mode ?? session.mode, opts)
+      let effectiveMode = this.clampModeByCeiling(
+        session.id,
+        clampRemoteTurnMode(input.mode ?? session.mode, opts)
+      )
       const initialModeVersion = this.modeVersionBySession.get(session.id) ?? 0
       const effectiveReferencedSessionIds =
         input.referencedSessionIds !== undefined
@@ -1194,7 +1208,10 @@ export class TurnExecutionService {
       if ((this.modeVersionBySession.get(session.id) ?? 0) !== initialModeVersion) {
         const refreshedBeforeMode = this.deps.repo.getSession(session.id)
         if (!refreshedBeforeMode) return
-        effectiveMode = clampRemoteTurnMode(refreshedBeforeMode.mode, opts)
+        effectiveMode = this.clampModeByCeiling(
+          session.id,
+          clampRemoteTurnMode(refreshedBeforeMode.mode, opts)
+        )
         if (effectiveMode !== refreshedBeforeMode.mode) {
           await this.deps.adapters[session.engine].setMode(session.id, effectiveMode)
           if (cancelled()) return
@@ -1228,12 +1245,20 @@ export class TurnExecutionService {
       if (!latestSession) return
       const currentModeVersion = this.modeVersionBySession.get(session.id) ?? 0
       if (currentModeVersion !== initialModeVersion) {
-        effectiveMode = clampRemoteTurnMode(latestSession.mode, opts)
+        effectiveMode = this.clampModeByCeiling(
+          session.id,
+          clampRemoteTurnMode(latestSession.mode, opts)
+        )
       } else {
-        effectiveMode = clampRemoteTurnMode(effectiveMode, opts)
+        effectiveMode = this.clampModeByCeiling(
+          session.id,
+          clampRemoteTurnMode(effectiveMode, opts)
+        )
       }
       if (
-        (opts?.isRemoteTriggered || opts?.forceApproval) &&
+        (opts?.isRemoteTriggered ||
+          opts?.forceApproval ||
+          Boolean(this.deps.getSessionModeCeiling?.(session.id))) &&
         effectiveMode !== latestSession.mode
       ) {
         await this.deps.adapters[session.engine].setMode(session.id, effectiveMode)

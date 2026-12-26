@@ -290,7 +290,14 @@ export class HandoffPackService {
     }
 
     // Mark handoffInjected = false in meta.json so Turn 1 auto-injects even across app restarts
-    this.deps.messageStore.writeMeta(newSession, { handoffInjected: false })
+    const sourceMeta = this.deps.messageStore.readMeta(sourceSession.id)
+    this.deps.messageStore.writeMeta(newSession, {
+      handoffInjected: false,
+      dispatchedBySessionId: sourceSession.id,
+      dispatchKind: 'switch-engine',
+      orchestrationRootId: sourceMeta?.orchestrationRootId ?? sourceSession.id,
+      dispatchedAt: now
+    })
 
     // Append an informational system card in the new session ONLY (original session untouched)
     this.deps.messageStore.appendMessage(newSession.id, {
@@ -402,6 +409,10 @@ export class HandoffPackService {
       })
       this.deps.messageStore.writeMeta(newSession, {
         handoffInjected: false,
+        dispatchedBySessionId: sourceSession.id,
+        dispatchKind: 'manual-fork',
+        orchestrationRootId: sourceMeta?.orchestrationRootId ?? sourceSession.id,
+        dispatchedAt: Date.now(),
         ...(sameEngine && sourceMeta?.thoughtLevel !== undefined
           ? { thoughtLevel: sourceMeta.thoughtLevel }
           : {}),
@@ -495,6 +506,10 @@ export class HandoffPackService {
       }))
       this.deps.messageStore.writeMeta(newSession, {
         handoffInjected: true,
+        dispatchedBySessionId: sourceSession.id,
+        dispatchKind: 'manual-fork',
+        orchestrationRootId: sourceMeta?.orchestrationRootId ?? sourceSession.id,
+        dispatchedAt: Date.now(),
         ...(sourceMeta?.thoughtLevel !== undefined ? { thoughtLevel: sourceMeta.thoughtLevel } : {}),
         ...(sourceMeta?.serviceTier !== undefined ? { serviceTier: sourceMeta.serviceTier } : {}),
         ...(sourceMeta?.reasoningSummary !== undefined

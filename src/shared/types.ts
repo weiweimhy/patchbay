@@ -1823,3 +1823,257 @@ export interface SessionSubagentsSnapshot {
   subagents: SubagentWorkItem[]
   updatedAt: number
 }
+
+// ---------------- v0.3.0 Multi-Session Orchestration Topology & Aggregated Review ----------------
+
+export type OrchestrationDispatchKind =
+  | 'mcp-create'
+  | 'mcp-fork'
+  | 'switch-engine'
+  | 'manual-fork'
+  | 'runbook'
+
+export interface SessionOrchestrationMeta {
+  dispatchedBySessionId?: string | null
+  dispatchKind?: OrchestrationDispatchKind | null
+  orchestrationRootId?: string | null
+  runbookRunId?: string | null
+  runbookStepId?: string | null
+  dispatchedAt?: number | null
+}
+
+export interface OrchestrationDiffItem {
+  sessionId: string
+  sessionTitle: string
+  projectId: string
+  projectName: string
+  worktreePath: string | null
+  worktreeBranch: string | null
+  relPath: string
+  status: FileDiffSummary['status']
+  externalConflict: boolean
+  hunkCount: number
+  addedLineCount: number
+  removedLineCount: number
+  updatedAt: number
+}
+
+export interface OrchestrationApprovalItem {
+  sessionId: string
+  sessionTitle: string
+  projectId: string
+  projectName: string
+  requestId: string
+  kind: PendingApproval['kind']
+  summary: string
+  createdAt: number
+}
+
+export interface OrchestrationTopologyNode {
+  sessionId: string
+  parentSessionId: string | null
+  dispatchKind: OrchestrationDispatchKind | null
+  depth: number
+  childSessionIds: string[]
+  projectId: string
+  projectName: string
+  title: string
+  engine: EngineId
+  model: string | null
+  mode: UnifiedMode
+  status: SessionStatus
+  archived: boolean
+  pinned: boolean
+  createdAt: number
+  lastActiveAt: number
+  dispatchedAt: number | null
+  runbookRunId: string | null
+  runbookStepId: string | null
+  worktreePath: string | null
+  worktreeBranch: string | null
+  worktreeMergeStatus: WorktreeMergeStatus | null
+  hasActiveTurn: boolean
+  stalledSince: number | null
+  lastActivityLabel: string | null
+  activeToolCount: number
+  pendingApprovalsCount: number
+  changedFilesCount: number
+  conflictFilesCount: number
+  addedLineCount: number
+  removedLineCount: number
+  settledTokens: number
+  inFlightTokens: number
+  totalTokens: number
+  contextUsed: number | null
+  contextWindow: number | null
+  contextRatio: number | null
+}
+
+export interface OrchestrationTreeSummary {
+  rootSessionId: string
+  rootTitle: string
+  rootProjectId: string
+  rootProjectName: string
+  rootEngine: EngineId
+  runbookRunId: string | null
+  totalNodes: number
+  runningCount: number
+  waitingApprovalCount: number
+  errorCount: number
+  idleCount: number
+  totalChangedFiles: number
+  totalConflictFiles: number
+  totalPendingApprovals: number
+  totalTokens: number
+  hasActiveWork: boolean
+  updatedAt: number
+  truncated: boolean
+  cycleDetected: boolean
+}
+
+export interface OrchestrationTreeSnapshot {
+  summary: OrchestrationTreeSummary
+  focusSessionId: string
+  nodes: OrchestrationTopologyNode[]
+  aggregatedDiffs: OrchestrationDiffItem[]
+  aggregatedApprovals: OrchestrationApprovalItem[]
+}
+
+export interface ListOrchestrationTreesOptions {
+  projectId?: string | null
+  includeArchived?: boolean
+  recentWindowMs?: number
+  includeSingleRunbook?: boolean
+  limit?: number
+}
+
+export interface AbortOrchestrationSubtreeResult {
+  rootSessionId: string
+  visitedSessionIds: string[]
+  abortedSessionIds: string[]
+  skippedSessionIds: string[]
+  failed: Array<{ sessionId: string; error: string }>
+}
+
+// ---------------- v0.3.0 Local Structured Runbook Engine ----------------
+
+export type RunbookWorktreeStrategy = 'create-isolated' | 'main-read-only' | 'existing-worktree'
+
+export type RunbookCheckPresetId =
+  | 'none'
+  | 'typecheck'
+  | 'lint'
+  | 'test-run'
+  | 'gateway-contract'
+
+export interface RunbookStepDefinition {
+  id: string
+  title: string
+  engine: EngineId
+  model?: string | null
+  mode: UnifiedMode
+  promptTemplate: string
+  postCheckPreset?: RunbookCheckPresetId
+  stopOnCheckFailure?: boolean
+}
+
+export interface RunbookGuardrails {
+  maxDurationMs: number
+  maxTotalTokens: number | null
+  forbidRemoteGitWrite: true
+}
+
+export interface RunbookTemplate {
+  id: string
+  name: string
+  description: string
+  builtin: boolean
+  worktreeStrategy: RunbookWorktreeStrategy
+  steps: RunbookStepDefinition[]
+  guardrails: RunbookGuardrails
+  createdAt: number
+  updatedAt: number
+}
+
+export interface SaveRunbookInput {
+  id?: string
+  name: string
+  description?: string
+  worktreeStrategy: RunbookWorktreeStrategy
+  steps: RunbookStepDefinition[]
+  guardrails?: Partial<Omit<RunbookGuardrails, 'forbidRemoteGitWrite'>>
+}
+
+export type RunbookRunStatus =
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'budget-exceeded'
+  | 'gate-failed'
+  | 'interrupted'
+
+export type RunbookStepRunStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'skipped'
+
+export interface RunbookCheckResult {
+  preset: RunbookCheckPresetId
+  ok: boolean
+  exitCode: number | null
+  durationMs: number
+  outputTail: string
+}
+
+export interface RunbookStepRunRecord {
+  stepId: string
+  title: string
+  engine: EngineId
+  effectiveMode: UnifiedMode
+  status: RunbookStepRunStatus
+  sessionId: string | null
+  handoffFileName: string | null
+  startedAt: number | null
+  completedAt: number | null
+  tokensUsed: number
+  summaryPreview: string | null
+  checkResult: RunbookCheckResult | null
+  error: string | null
+}
+
+export interface RunbookRunRecord {
+  id: string
+  templateId: string
+  templateName: string
+  projectId: string
+  projectName: string
+  worktreeStrategy: RunbookWorktreeStrategy
+  worktreePath: string | null
+  worktreeBranch: string | null
+  userGoal: string | null
+  orchestrationRootId: string | null
+  status: RunbookRunStatus
+  startedAt: number
+  updatedAt: number
+  completedAt: number | null
+  totalTokensUsed: number
+  maxDurationMs: number
+  maxTotalTokens: number | null
+  stopReason: string | null
+  steps: RunbookStepRunRecord[]
+}
+
+export interface StartRunbookRunInput {
+  templateId: string
+  projectId: string
+  userGoal?: string | null
+  worktreeStrategy?: RunbookWorktreeStrategy
+  worktreePath?: string | null
+  worktreeBranch?: string | null
+  maxDurationMs?: number
+  maxTotalTokens?: number | null
+}

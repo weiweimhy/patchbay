@@ -27,9 +27,11 @@ import { RemotePolicyGuard } from '../gateway/RemotePolicyGuard'
 import { LocalGatewayServer } from '../gateway/LocalGatewayServer'
 import { PatchbayHostMcpServer } from '../mcp/PatchbayHostMcpServer'
 import { createHostMcpCoreBridge } from '../mcp/hostMcpBridge'
+import { OrchestrationTopologyService } from '../orchestration/OrchestrationTopologyService'
+import { RunbookService, type RunbookCheckRunner } from '../orchestration/RunbookService'
 import { SessionReferenceService } from './SessionReferenceService'
 import type {
-  AddApprovalRuleInput, AppUpdateCheckOptions, AppUpdateCheckResult, ApprovalAuditEntry, ApprovalRule,
+  AbortOrchestrationSubtreeResult, AddApprovalRuleInput, AppUpdateCheckOptions, AppUpdateCheckResult, ApprovalAuditEntry, ApprovalRule,
   BackupArchiveInfo, BackupExportResult, BackupStatus, CacheStats, ChatMessage, ChatMessageFeedback,
   CliHistoryImportInput, CliHistoryImportResult, CliHistoryScanInput, CliHistoryScanResult, CliUpdatesCheckResult,
   ComposerCatalogResult, CreateGlobalPluginInput, CreateWorktreeInput, DiffBaselineSource, DiffMutationResult,
@@ -37,13 +39,14 @@ import type {
   EngineQuotaSnapshot, EngineSwitchPreview, EnvironmentProbeResult, ExternalIdeConfig, ExternalIdePresetInfo,
   ExternalFileContentResult, FileContentResult, FileDiffSummary, FileDiffView, FileSearchMatch, FileTreeEntry,
   ForkSessionInput, ForkSessionResult, GlobalPlugin, GlobalPluginState, HandoffFileContent, HandoffFileMeta,
-  InterruptedSessionRecoveryItem, MarkdownExportOptions, MarkdownExportResult, OpenInExternalIdeInput,
-  OpenInExternalIdeResult, PatchbaySettings, PinnedSkillBinding, Project, ProjectGroup, PruneWorktreesResult,
+  InterruptedSessionRecoveryItem, ListOrchestrationTreesOptions, MarkdownExportOptions, MarkdownExportResult, OpenInExternalIdeInput,
+  OpenInExternalIdeResult, OrchestrationTreeSnapshot, OrchestrationTreeSummary, PatchbaySettings, PinnedSkillBinding, Project, ProjectGroup, PruneWorktreesResult,
   RebuildSearchIndexResult, RelocateProjectOptions, RelocateProjectResult, RemoveApprovalRuleInput,
-  RemoveWorktreeInput, RemoveWorktreeResult, RestoreBackupResult, RestoreBackupSource, Session, SessionBatchAction,
+  RemoveWorktreeInput, RemoveWorktreeResult, RestoreBackupResult, RestoreBackupSource, RunbookRunRecord,
+  RunbookTemplate, SaveRunbookInput, Session, SessionBatchAction,
   SessionGroup, SessionLineage, SessionMessageSearchQuery, SessionMessageSearchResult, SessionSearchIndexStatus,
   SessionRuntimeInfo, SessionRuntimeState, SessionSubagentsSnapshot, SessionUsageSummary, StagedAttachment,
-  SteerTurnInput, SteerTurnResult, SubagentWorkItem, SwitchSessionEngineInput, SwitchSessionEngineResult,
+  StartRunbookRunInput, SteerTurnInput, SteerTurnResult, SwitchSessionEngineInput, SwitchSessionEngineResult,
   TerminalTabInfo, TtlCleanupResult, LocalGlobalUsageQuery, LocalGlobalUsageResult, UpdateGlobalPluginPatch,
   UsageAnalyticsQuery, UsageExportFormat, UsageExportResult, UsageRecord, UsageReportResult,
   VcsBlameLine, VcsCommit, VcsDiscardResult, VcsFileDiff, VcsFileStatus, VcsKind, WorktreeInfo,
@@ -88,7 +91,12 @@ import { TerminalManager } from '../terminal/TerminalManager'
 import { TtlCleanupService } from '../ttl/TtlCleanupService'
 import { createWorktreeRootResolver, GitWorktreeService, type WorktreeRootResolver } from '../vcs/GitWorktreeService'
 import { VcsService } from '../vcs/VcsService'
-import { AgyQuotaService, cloneRateLimitInfo } from './AgyQuotaService'
+import { AgyQuotaService } from './AgyQuotaService'
+import {
+  fetchEngineQuotasFromCore,
+  inspectSessionSubagentsFromCore,
+  mergeModelOptionsWithThoughtLevels
+} from './patchbayCoreHelpers'
 import { mergeEngineQuotaRateLimit } from './engineQuotaMerge'
 import { ApprovalPolicyService } from './ApprovalPolicyService'
 import { CodexQuotaService } from './CodexQuotaService'
@@ -146,51 +154,8 @@ export interface PatchbayCoreOptions {
   externalIdeDeps?: ExternalIdeServiceDeps
   cliHistoryImportOptions?: CliHistoryImportServiceOptions
   subagentInspectorService?: SubagentInspectorService
+  runbookCheckRunner?: RunbookCheckRunner
   diagnosticLogger?: DiagnosticLogger; lanTlsSecretStorage?: LanTlsSecretStorage
-}
-
-function mergeModelOptionsWithThoughtLevels(
-  existing: readonly ModelOption[] | undefined,
-  incoming: readonly ModelOption[]
-): ModelOption[] {
-  if (!existing || existing.length === 0) {
-    return incoming.map((m) => ({
-      ...m,
-      ...(m.thoughtLevels ? { thoughtLevels: [...m.thoughtLevels] } : {}),
-      ...(m.serviceTiers ? { serviceTiers: m.serviceTiers.map((t) => ({ ...t })) } : {})
-    }))
-  }
-  const existingById = new Map(existing.map((m) => [m.id, m]))
-  const incomingHasExplicitDefault = incoming.some((m) => m.isDefault === true)
-  return incoming.map((m) => {
-    const prev = existingById.get(m.id)
-    const thoughtLevels =
-      m.thoughtLevels && m.thoughtLevels.length > 0
-        ? [...m.thoughtLevels]
-        : prev?.thoughtLevels && prev.thoughtLevels.length > 0
-          ? [...prev.thoughtLevels]
-          : undefined
-    const defaultThoughtLevel = m.defaultThoughtLevel ?? prev?.defaultThoughtLevel
-    const serviceTiers =
-      m.serviceTiers && m.serviceTiers.length > 0
-        ? m.serviceTiers.map((t) => ({ ...t }))
-        : prev?.serviceTiers && prev.serviceTiers.length > 0
-          ? prev.serviceTiers.map((t) => ({ ...t }))
-          : undefined
-    const defaultServiceTier = m.defaultServiceTier ?? prev?.defaultServiceTier
-    const isDefault = incomingHasExplicitDefault
-      ? m.isDefault === true
-      : prev?.isDefault === true
-    const { isDefault: _ignoredDefault, ...restIncoming } = m
-    return {
-      ...restIncoming,
-      ...(isDefault ? { isDefault: true } : {}),
-      ...(thoughtLevels ? { thoughtLevels } : {}),
-      ...(defaultThoughtLevel ? { defaultThoughtLevel } : {}),
-      ...(serviceTiers ? { serviceTiers } : {}),
-      ...(defaultServiceTier ? { defaultServiceTier } : {})
-    }
-  })
 }
 
 /**
@@ -237,6 +202,8 @@ export class PatchbayCore {
   public readonly backup: DataBackupService
   public readonly cliHistoryImport: CliHistoryImportService
   public readonly hostMcp: PatchbayHostMcpServer
+  public readonly orchestration: OrchestrationTopologyService
+  public readonly runbooks: RunbookService
   public readonly subagentInspector: SubagentInspectorService
   public readonly lanTlsCert: LanTlsCertService
   public readonly diagnostics: DiagnosticLogger; public readonly diagnosticBundle: DiagnosticBundleService
@@ -269,6 +236,7 @@ export class PatchbayCore {
   private readonly nowFn: () => number
   private disposePromise: Promise<void> | null = null
   private dbClosed = false
+  private restoringBackup = false
 
   constructor(options?: PatchbayCoreOptions) {
     this.nowFn = options?.now ?? (() => Date.now())
@@ -439,6 +407,7 @@ export class PatchbayCore {
         dataRoot: this.paths.dataRoot,
         getSessionDiffCoordinator: () => this.sessionDiffCoordinator,
         handoffs: this.handoffs,
+        getOrchestration: () => this.orchestration,
         assertNotClosing: () => this.assertNotClosing(),
         emitSessionEvent: (sessionId, event) => this.emitSessionEvent(sessionId, event)
       }),
@@ -535,6 +504,7 @@ export class PatchbayCore {
       isDeletingProject: (projectId) => this.sessionLifecycle.isDeletingProject(projectId),
       isSwitchingEngine: (sessionId) => this.sessionLifecycle.isSwitchingEngine(sessionId),
       isWorktreeRemoving: (worktreePath) => this.sessionLifecycle.isWorktreeRemoving(worktreePath),
+      getSessionModeCeiling: (sessionId) => this.runbooks?.getActiveStepModeCeiling(sessionId) ?? null,
       getClosingBaseline: (sessionId) => this.sessionDiffCoordinator.getClosingBaseline(sessionId),
       finalizeTurnBaselines: (sessionId, opts) => this.finalizeTurnBaselines(sessionId, opts),
       emitSessionEvent: (sessionId, event) => this.emitSessionEvent(sessionId, event),
@@ -603,6 +573,12 @@ export class PatchbayCore {
         this.modelsBySession.clear()
         this.rateLimitBySession.clear()
       },
+      isRunbookUsingProject: (pid) => this.runbooks?.isProjectInUse(pid) ?? false,
+      isRunbookUsingWorktree: (wt) => this.runbooks?.isWorktreeInUse(wt) ?? false,
+      onSessionDeleting: (sid) => this.runbooks?.notifySessionDeleting(sid),
+      waitRunbookSessionReleased: (sid) => this.runbooks?.waitForSessionReleased(sid) ?? Promise.resolve(),
+      onProjectDeleting: (pid) => this.runbooks?.notifyProjectDeleting(pid),
+      waitRunbookProjectReleased: (pid) => this.runbooks?.waitForProjectReleased(pid) ?? Promise.resolve(),
       sendPrompt: (input, opts) => this.sendPrompt(input, opts),
       resolveSessionWorkRoot: this.worktreeRoots.resolveSessionWorkRoot,
       resolveValidatedProjectWorkRoot: this.worktreeRoots.resolveProjectWorkRoot,
@@ -611,6 +587,40 @@ export class PatchbayCore {
 
     this.sessionLifecycle.reconcileColdStartInterruptedSessions()
     this.sessionLifecycle.bootstrapSnoozeTimers()
+
+    this.orchestration = new OrchestrationTopologyService({
+      repo: this.repo,
+      messageStore: this.messageStore,
+      getSessionRuntime: (sid) => this.getSessionRuntime(sid),
+      listActiveTurnUsageSnapshots: () => this.turnExecution.listActiveTurnUsageSnapshots(),
+      listSessionDiffs: (sid) => this.sessionDiffCoordinator.listSessionDiffsAsync(sid),
+      listWorktrees: (pid, opts) => this.sessionLifecycle.listWorktrees(pid, opts),
+      hasActiveTurn: (sid) => this.turnExecution.hasActiveTurn(sid),
+      abortTurn: (sid) => this.turnExecution.abortTurn(sid),
+      onSubtreeAborted: (sids) => this.runbooks?.notifyExternalSubtreeAbort(sids),
+      now: this.nowFn
+    })
+
+    this.runbooks = new RunbookService({
+      paths: this.paths,
+      repo: this.repo,
+      createSession: (input) => this.createSession(input),
+      sendPrompt: (input) => this.sendPrompt(input),
+      readSessionMessages: (sid) => this.messageStore.readMessages(sid),
+      handoffs: this.handoffs,
+      recordOrchestrationDispatch: (sid, meta) => this.orchestration.recordDispatch(sid, meta),
+      listWorktrees: (pid, opts) => this.sessionLifecycle.listWorktrees(pid, opts),
+      createWorktree: (pid, input) => this.sessionLifecycle.createWorktree(pid, input),
+      resolveSessionWorkRoot: this.worktreeRoots.resolveSessionWorkRoot,
+      abortOrchestrationSubtree: (rootId) => this.orchestration.abortOrchestrationSubtree(rootId),
+      abortTurn: (sid) => this.turnExecution.abortTurn(sid),
+      isDeletingProject: (pid) => this.sessionLifecycle.isDeletingProject(pid),
+      isDeletingSession: (sid) => this.sessionLifecycle.isDeletingSession(sid),
+      isWorktreeRemoving: (wt) => this.sessionLifecycle.isWorktreeRemoving(wt),
+      isRestoringBackup: () => this.restoringBackup,
+      ...(options?.runbookCheckRunner ? { runCheckCommand: options.runbookCheckRunner } : {}),
+      now: this.nowFn
+    })
   }
 
   // ---------------- Session Metadata & Snooze ----------------
@@ -676,7 +686,9 @@ export class PatchbayCore {
   } {
     const waitingSessionIds = this.approvalPolicy.getWaitingApprovalSessionIds()
     const runningSessionIds = this.turnExecution.getRunningSessionIds(waitingSessionIds)
-    const runningCount = runningSessionIds.size
+    const counted = new Set<string>([...waitingSessionIds, ...runningSessionIds])
+    const extraRunbookCount = this.runbooks?.countActiveRunsWithoutTurn(counted) ?? 0
+    const runningCount = runningSessionIds.size + extraRunbookCount
     const waitingApprovalCount = waitingSessionIds.size
     return {
       runningCount,
@@ -749,6 +761,9 @@ export class PatchbayCore {
   }
 
   private emitSessionEvent(sessionId: string, event: UnifiedEvent): EventEnvelope {
+    if (event.type === 'turn.completed') {
+      this.runbooks?.notifyExternalTurnCompleted(sessionId, event.stopReason)
+    }
     const envelope = this.events.push(sessionId, event)
     for (const listener of [...this.sessionListeners]) {
       try {
@@ -1079,10 +1094,12 @@ export class PatchbayCore {
   }
 
   async abortTurn(sessionId: string): Promise<void> {
+    this.runbooks?.notifyExternalTurnAbort(sessionId, '步骤会话回合已被外部中止')
     return this.turnExecution.abortTurn(sessionId)
   }
 
   async forceStopSession(sessionId: string): Promise<void> {
+    this.runbooks?.notifyExternalTurnAbort(sessionId, '步骤会话已被强制停止')
     return this.turnExecution.forceStopSession(sessionId)
   }
 
@@ -1143,8 +1160,13 @@ export class PatchbayCore {
   async writeProjectFile(input: WriteProjectFileInput): Promise<WriteProjectFileResult> {
     this.assertNotClosing()
     return this.quickEdit.writeProjectFile(input, {
-      getProject: (id) => this.repo.getProject(id),
-      resolveProjectWorkRoot: (project, worktreePath) => this.worktreeRoots.resolveProjectWorkRoot(project, worktreePath)
+      getProject: (id) => (this.sessionLifecycle.isDeletingProject(id) ? null : this.repo.getProject(id)),
+      resolveProjectWorkRoot: async (project, worktreePath) => {
+        if (worktreePath && this.sessionLifecycle.isWorktreeRemoving(worktreePath)) throw new Error('目标 Worktree 正在删除中')
+        const resolved = await this.worktreeRoots.resolveProjectWorkRoot(project, worktreePath)
+        if (worktreePath && this.sessionLifecycle.isWorktreeRemoving(resolved)) throw new Error('目标 Worktree 正在删除中')
+        return resolved
+      }
     })
   }
   async searchProjectFiles(projectId: string, query: string, limit = 40, options?: { includeDirectories?: boolean; worktreePath?: string | null }): Promise<FileSearchMatch[]> {
@@ -1271,7 +1293,12 @@ export class PatchbayCore {
     const project = this.sessionLifecycle.requireProject(projectId)
     const shellPreset = this.settings.get().workbench?.terminalShell ?? 'auto'
     const res = typeof worktreePath === 'string' && worktreePath.trim()
-      ? this.worktreeRoots.resolveProjectWorkRoot(project, worktreePath).then((root) => this.terminals.create(projectId, root, title, shellPreset))
+      ? (this.sessionLifecycle.isWorktreeRemoving(worktreePath)
+          ? Promise.reject(new Error('目标 Worktree 正在删除中，无法打开终端'))
+          : this.worktreeRoots.resolveProjectWorkRoot(project, worktreePath).then((root) => {
+              if (this.sessionLifecycle.isWorktreeRemoving(worktreePath) || this.sessionLifecycle.isWorktreeRemoving(root)) throw new Error('目标 Worktree 正在删除中，无法打开终端')
+              return this.terminals.create(projectId, root, title, shellPreset)
+            }))
       : this.terminals.create(projectId, project.rootPath, title, shellPreset)
     return res as W extends string ? Promise<TerminalTabInfo> : TerminalTabInfo
   }
@@ -1299,6 +1326,7 @@ export class PatchbayCore {
     this.sessionLifecycle.collectActiveSessionIds(activeSessionIds)
     this.turnExecution.collectActiveSessionIds(activeSessionIds)
     this.approvalPolicy.collectActiveSessionIds(activeSessionIds)
+    this.runbooks.collectActiveSessionIds(activeSessionIds)
     return this.ttl.runCleanup(this.settings.get().ttl, {
       ...options,
       activeSessionIds
@@ -1358,61 +1386,40 @@ export class PatchbayCore {
   }
 
   async getSessionSubagents(sessionId: string): Promise<SessionSubagentsSnapshot> {
-    const session = this.repo.getSession(sessionId)
-    if (!session) {
-      return {
-        sessionId,
-        engine: 'agy',
-        subagents: [],
-        updatedAt: Date.now()
-      }
-    }
-
-    const sessionToolCalls: Array<import('@shared/types').ChatToolCallItem & { createdAt?: number }> = []
-    const seenCallIds = new Set<string>()
-
-    try {
-      const persisted = this.messageStore.readMessages(sessionId)
-      for (const msg of persisted) {
-        if (!msg.toolCalls || msg.toolCalls.length === 0) continue
-        for (const tc of msg.toolCalls) {
-          if (seenCallIds.has(tc.callId)) continue
-          seenCallIds.add(tc.callId)
-          sessionToolCalls.push({ ...tc, createdAt: msg.createdAt })
-        }
-      }
-    } catch {
-      // Fall back to active turn tool calls if persisted messages are unreadable
-    }
-
-    const activeTurn = this.turnExecution.getActiveTurnSnapshot(sessionId)
-    if (activeTurn && activeTurn.toolCalls.length > 0) {
-      for (const tc of activeTurn.toolCalls) {
-        const existingIdx = sessionToolCalls.findIndex((item) => item.callId === tc.callId)
-        if (existingIdx >= 0) {
-          sessionToolCalls[existingIdx] = { ...tc, createdAt: activeTurn.startedAt }
-        } else {
-          seenCallIds.add(tc.callId)
-          sessionToolCalls.push({ ...tc, createdAt: activeTurn.startedAt })
-        }
-      }
-    }
-
-    const codexAdapter = this.adapters.codex as {
-      getTrackedSubagents?: (id: string) => SubagentWorkItem[]
-    }
-    const liveCodexSubagents =
-      session.engine === 'codex' ? codexAdapter.getTrackedSubagents?.(sessionId) : undefined
-
-    return this.subagentInspector.inspectSessionSubagents({
+    return inspectSessionSubagentsFromCore({
       sessionId,
-      engine: session.engine,
-      externalSessionId: session.externalSessionId,
-      isSessionRunning: Boolean(activeTurn) || session.status === 'running',
-      sessionToolCalls,
-      liveCodexSubagents
+      repo: this.repo,
+      messageStore: this.messageStore,
+      turnExecution: this.turnExecution,
+      adapters: this.adapters,
+      subagentInspector: this.subagentInspector
     })
   }
+
+  getOrchestrationTree(sessionId: string): Promise<OrchestrationTreeSnapshot | null> {
+    this.assertNotClosing()
+    return this.orchestration.getOrchestrationTree(sessionId)
+  }
+
+  listActiveOrchestrationTrees(
+    options?: ListOrchestrationTreesOptions
+  ): Promise<OrchestrationTreeSummary[]> {
+    this.assertNotClosing()
+    return this.orchestration.listActiveOrchestrationTrees(options)
+  }
+
+  abortOrchestrationSubtree(rootSessionId: string): Promise<AbortOrchestrationSubtreeResult> {
+    this.assertNotClosing()
+    return this.orchestration.abortOrchestrationSubtree(rootSessionId)
+  }
+
+  listRunbooks(): RunbookTemplate[] { this.assertNotClosing(); return this.runbooks.listRunbooks() }
+  saveRunbook(input: SaveRunbookInput): RunbookTemplate { this.assertNotClosing(); return this.runbooks.saveRunbook(input) }
+  deleteRunbook(id: string): void { this.assertNotClosing(); this.runbooks.deleteRunbook(id) }
+  listRunbookRuns(projectId?: string | null): RunbookRunRecord[] { this.assertNotClosing(); return this.runbooks.listRunbookRuns(projectId) }
+  getRunbookRun(runId: string): RunbookRunRecord | null { this.assertNotClosing(); return this.runbooks.getRunbookRun(runId) }
+  startRunbookRun(input: StartRunbookRunInput): Promise<RunbookRunRecord> { this.assertNotClosing(); return this.runbooks.startRunbookRun(input) }
+  cancelRunbookRun(runId: string): Promise<RunbookRunRecord> { this.assertNotClosing(); return this.runbooks.cancelRunbookRun(runId) }
 
   // ---------------- Global Plugins (P2.3a) ----------------
 
@@ -1461,65 +1468,13 @@ export class PatchbayCore {
   }
 
   async getEngineQuotas(options?: EngineQuotaQueryOptions): Promise<EngineQuotaSnapshot[]> {
-    const forceRefresh = options?.forceRefresh === true
-    const requestedEngines =
-      Array.isArray(options?.engines) && options.engines.length > 0
-        ? new Set<EngineId>(
-            options.engines.filter((e): e is EngineId => e === 'agy' || e === 'codex')
-          )
-        : null
-    const shouldQueryAgy = !requestedEngines || requestedEngines.has('agy')
-    const shouldQueryCodex = !requestedEngines || requestedEngines.has('codex')
-
-    const [agyRes, codexRes] = await Promise.allSettled([
-      shouldQueryAgy ? this.agyQuota.fetchQuotaWithMeta({ forceRefresh }) : Promise.resolve(null),
-      shouldQueryCodex
-        ? this.codexQuota.fetchQuotaWithMeta({ forceRefresh })
-        : Promise.resolve(null)
-    ])
-
-    const applyFetched = (
-      engine: EngineId,
-      settled: PromiseSettledResult<{ rateLimit: RateLimitInfo; fetchedAt: number } | null>
-    ): void => {
-      if (settled.status !== 'fulfilled' || !settled.value) return
-      const fetched = settled.value
-      const existing = this.engineQuotas.get(engine)
-      const existingRl = existing?.rateLimit ?? null
-      const existingHasWindows = Boolean(existingRl?.primary || existingRl?.secondary)
-      const shouldApply =
-        forceRefresh ||
-        !existingRl ||
-        !existingHasWindows ||
-        existing?.updatedAt === null ||
-        existing?.updatedAt === undefined ||
-        fetched.fetchedAt > existing.updatedAt
-      if (shouldApply) {
-        this.recordEngineQuota(
-          engine,
-          fetched.rateLimit,
-          existing?.sourceSessionId ?? null,
-          fetched.fetchedAt,
-          'replace'
-        )
-      }
-    }
-
-    if (shouldQueryAgy) applyFetched('agy', agyRes)
-    if (shouldQueryCodex) applyFetched('codex', codexRes)
-
-    const engines: EngineId[] = ['agy', 'codex']
-    return engines.map((engine) => {
-      const snap = this.engineQuotas.get(engine)
-      if (!snap) {
-        return { engine, rateLimit: null, updatedAt: null, sourceSessionId: null }
-      }
-      return {
-        engine: snap.engine,
-        updatedAt: snap.updatedAt,
-        sourceSessionId: snap.sourceSessionId,
-        rateLimit: snap.rateLimit ? cloneRateLimitInfo(snap.rateLimit) : null
-      }
+    return fetchEngineQuotasFromCore({
+      options,
+      agyQuota: this.agyQuota,
+      codexQuota: this.codexQuota,
+      engineQuotas: this.engineQuotas,
+      recordEngineQuota: (engine, rateLimit, sourceSessionId, updatedAt, mode) =>
+        this.recordEngineQuota(engine, rateLimit, sourceSessionId, updatedAt, mode)
     })
   }
 
@@ -1575,44 +1530,56 @@ export class PatchbayCore {
 
   async restoreBackupArchive(source?: RestoreBackupSource): Promise<RestoreBackupResult> {
     this.assertNotClosing()
-    if (
-      this.getActiveTaskSummary().totalActiveCount > 0 ||
-      this.sessionLifecycle.hasSwitchingEngineSessions() ||
-      this.turnExecution.hasAnyInFlightLifecycleWork()
-    ) {
-      throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
+    if (this.restoringBackup) {
+      throw new Error('正在执行备份还原，请勿重复操作。')
     }
     if (!source || (!source.fileName && !source.filePath)) {
       throw new Error('未指定待还原的备份文件。')
     }
-    await this.ttl.waitForIdle()
-    await this.messageStore.waitForIdle()
-    await this.sessionDiffCoordinator.drainAndClearOnDispose(2000)
-    const preRestoreSessions = this.repo.listSessions()
-    const result = await this.backup.restoreFromArchive(source)
-    if (result.hotReloaded) {
-      // Immediately invalidate pending pairing tickets and terminate active remote gateway sockets
-      // so pre-restore online devices cannot issue RPCs against the newly restored database.
-      this.pairing.clearPendingPairingTicket()
-      await this.gateway.stop().catch(() => {
-        this.gateway.forceStopSync()
-      })
-      await this.sessionLifecycle.resetWorkspaceAfterBackupRestore(preRestoreSessions)
-      const refreshedSettings = this.settings.get()
-      for (const listener of this.settingsListeners) {
-        try {
-          listener(refreshedSettings)
-        } catch (err) {
-          // Ignore individual listener failures
-          this.diagnostics.debugThrottled(
-            'core.settings-listener.error',
-            { phase: 'restore-backup', ...formatDiagnosticError(err) },
-            'core.settings-listener.error'
-          )
+    this.restoringBackup = true
+    try {
+      if (
+        this.getActiveTaskSummary().totalActiveCount > 0 ||
+        this.sessionLifecycle.hasSwitchingEngineSessions() ||
+        this.turnExecution.hasAnyInFlightLifecycleWork() ||
+        this.runbooks.hasActiveRuns()
+      ) {
+        throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
+      }
+      await this.ttl.waitForIdle()
+      await this.messageStore.waitForIdle()
+      await this.sessionDiffCoordinator.drainAndClearOnDispose(2000)
+      if (this.runbooks.hasActiveRuns()) {
+        throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
+      }
+      const preRestoreSessions = this.repo.listSessions()
+      const result = await this.backup.restoreFromArchive(source)
+      if (result.hotReloaded) {
+        // Immediately invalidate pending pairing tickets and terminate active remote gateway sockets
+        // so pre-restore online devices cannot issue RPCs against the newly restored database.
+        this.pairing.clearPendingPairingTicket()
+        await this.gateway.stop().catch(() => {
+          this.gateway.forceStopSync()
+        })
+        await this.sessionLifecycle.resetWorkspaceAfterBackupRestore(preRestoreSessions)
+        const refreshedSettings = this.settings.get()
+        for (const listener of this.settingsListeners) {
+          try {
+            listener(refreshedSettings)
+          } catch (err) {
+            // Ignore individual listener failures
+            this.diagnostics.debugThrottled(
+              'core.settings-listener.error',
+              { phase: 'restore-backup', ...formatDiagnosticError(err) },
+              'core.settings-listener.error'
+            )
+          }
         }
       }
+      return result
+    } finally {
+      this.restoringBackup = false
     }
-    return result
   }
 
   startBackupMaintenance(patrolIntervalMs = 30 * 60 * 1000): void {
@@ -1690,6 +1657,7 @@ export class PatchbayCore {
       this.disposePromise = Promise.resolve().then(async () => {
         if (this.backupPatrolTimer) clearInterval(this.backupPatrolTimer)
         this.backupPatrolTimer = null
+        this.runbooks.dispose()
         this.sessionLifecycle.dispose()
         this.turnWatchdog.dispose()
         this.probe?.disposeSync?.()
@@ -1702,7 +1670,7 @@ export class PatchbayCore {
             () => this.modelDiscovery?.dispose?.(), () => this.codexQuota?.dispose?.(),
             () => this.terminals.disposeAllAsync(), () => this.adapters.agy.disposeAll(),
             () => this.adapters.codex.disposeAll(), () => this.backup.waitForIdle(),
-            () => this.messageStore.waitForIdle(), () => this.ttl.waitForIdle()
+            () => this.messageStore.waitForIdle(), () => this.ttl.waitForIdle(), () => this.runbooks.waitForIdle(3_500)
           ].map((fn) => Promise.resolve().then(fn))
         )
         await this.sessionDiffCoordinator.drainAndClearOnDispose(2000)
@@ -1718,6 +1686,7 @@ export class PatchbayCore {
       clearInterval(this.backupPatrolTimer)
       this.backupPatrolTimer = null
     }
+    this.runbooks.forceCleanupSync()
     this.sessionLifecycle.dispose()
     this.turnWatchdog.dispose()
     this.probe?.disposeSync?.()

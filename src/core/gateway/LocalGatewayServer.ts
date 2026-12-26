@@ -10,7 +10,7 @@ import type {
   GatewayAuthErrorCode, GatewayClientFrame, GatewayServerFrame, PairedDeviceInfo,
   RemoteAuditEntry, RemoteDeviceSecurityEvent, RemoteGatewayStatus
 } from '@shared/gateway'
-import type { FileTransferTicketRequest, FileTransferTicketResult, Project, Session, SwitchSessionEngineInput, VcsFileDiff } from '@shared/types'
+import type { FileTransferTicketRequest, FileTransferTicketResult, ListOrchestrationTreesOptions, Project, Session, SwitchSessionEngineInput, VcsFileDiff } from '@shared/types'
 import { validateGatewayPublicBaseUrl } from '@shared/gatewayUrl'
 import { DEFAULT_REMOTE_GATEWAY, type SettingsStore } from '../config/SettingsStore'
 import {
@@ -1119,6 +1119,15 @@ export class LocalGatewayServer {
           data = await getSessionMessagesAsync(core, args[0] as string)
         } else if (method === 'getWorkspace') {
           data = await getWorkspaceAsync(core)
+        } else if (method === 'getOrchestrationTree') {
+          data = await core.orchestration.getOrchestrationTree(args[0] as string, {
+            excludeDiffRelPath: isLexicallySensitiveRemoteRelPath
+          })
+        } else if (method === 'listActiveOrchestrationTrees') {
+          data = await core.orchestration.listActiveOrchestrationTrees(
+            args[0] as ListOrchestrationTreesOptions | undefined,
+            { excludeDiffRelPath: isLexicallySensitiveRemoteRelPath }
+          )
         } else if (method === 'getVcsCommitDiff') {
           const rawDiffs = await core.getVcsCommitDiff(
             args[0] as string,

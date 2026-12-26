@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import type { HandoffFileContent, HandoffFileMeta } from '@shared/types'
 import type { PatchbayPaths } from '../paths'
 
@@ -154,14 +155,17 @@ export class HandoffStore {
         if (bytesRead <= 0) break
         offset += bytesRead
       }
+      const bytesTruncated = stat.size > offset
+      const slice = buf.subarray(0, offset)
+      const content = bytesTruncated ? new StringDecoder('utf8').write(slice) : slice.toString('utf8')
       return {
         sessionId,
         fileName: safeName,
         filePath,
         size: stat.size,
         updatedAt: Math.round(stat.mtimeMs),
-        content: buf.subarray(0, offset).toString('utf8'),
-        bytesTruncated: stat.size > offset
+        content,
+        bytesTruncated
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {

@@ -19,6 +19,7 @@ import type {
   TunnelProbeResult
 } from './gateway'
 import type {
+  AbortOrchestrationSubtreeResult,
   AddApprovalRuleInput,
   AppUpdateCheckOptions,
   AppUpdateCheckResult,
@@ -69,12 +70,15 @@ import type {
   HandoffFileContent,
   HandoffFileMeta,
   InterruptedSessionRecoveryItem,
+  ListOrchestrationTreesOptions,
   MarkdownExportOptions,
   MarkdownExportResult,
   OpenDetachedWindowInput,
   OpenDetachedWindowResult,
   OpenInExternalIdeInput,
   OpenInExternalIdeResult,
+  OrchestrationTreeSnapshot,
+  OrchestrationTreeSummary,
   PatchbaySettings,
   PinnedSkillBinding,
   Project,
@@ -88,6 +92,9 @@ import type {
   RemoveWorktreeResult,
   RestoreBackupResult,
   RestoreBackupSource,
+  RunbookRunRecord,
+  RunbookTemplate,
+  SaveRunbookInput,
   Session,
   SessionBatchAction,
   SessionGroup,
@@ -101,6 +108,7 @@ import type {
   SessionUsageSummary,
   SessionWorktreeBindingInput,
   StagedAttachment,
+  StartRunbookRunInput,
   SteerTurnInput,
   SteerTurnResult,
   SwitchSessionEngineInput,
@@ -487,6 +495,22 @@ export interface IPatchbayTransport {
   forkSessionFromMessage(input: ForkSessionInput): Promise<ForkSessionResult>
   getSessionLineage(sessionId: string): Promise<SessionLineage>
   getSessionSubagents(sessionId: string): Promise<SessionSubagentsSnapshot>
+
+  // Multi-Session Orchestration Topology & Aggregated Review (v0.3.0)
+  getOrchestrationTree(sessionId: string): Promise<OrchestrationTreeSnapshot | null>
+  listActiveOrchestrationTrees(
+    options?: ListOrchestrationTreesOptions
+  ): Promise<OrchestrationTreeSummary[]>
+  abortOrchestrationSubtree(rootSessionId: string): Promise<AbortOrchestrationSubtreeResult>
+
+  // Local Structured Runbook Engine (v0.3.0)
+  listRunbooks(): Promise<RunbookTemplate[]>
+  saveRunbook(input: SaveRunbookInput): Promise<RunbookTemplate>
+  deleteRunbook(id: string): Promise<void>
+  listRunbookRuns(projectId?: string | null): Promise<RunbookRunRecord[]>
+  getRunbookRun(runId: string): Promise<RunbookRunRecord | null>
+  startRunbookRun(input: StartRunbookRunInput): Promise<RunbookRunRecord>
+  cancelRunbookRun(runId: string): Promise<RunbookRunRecord>
 
   // Global Plugin Dock (P2.3a / P2.3b)
   listGlobalPlugins(): Promise<GlobalPlugin[]>

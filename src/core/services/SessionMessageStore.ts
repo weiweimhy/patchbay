@@ -6,6 +6,7 @@ import type { ReasoningSummaryLevel } from '@shared/events'
 import type {
   ChatMessage,
   ChatMessageFeedback,
+  OrchestrationDispatchKind,
   PinnedSkillBinding,
   Session,
   SessionHistoryCorruption,
@@ -40,6 +41,12 @@ export interface SessionMetaFile {
   pinnedSkill?: PinnedSkillBinding | null
   status?: Session['status']
   externalSessionId?: string | null
+  dispatchedBySessionId?: string | null
+  dispatchKind?: OrchestrationDispatchKind | null
+  orchestrationRootId?: string | null
+  runbookRunId?: string | null
+  runbookStepId?: string | null
+  dispatchedAt?: number | null
 }
 
 type MetaReadOutcome =
@@ -71,6 +78,27 @@ function sleepAsync(ms: number): Promise<void> {
 function normalizeSnoozedUntil(raw: unknown): number | null {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return null
   return Math.floor(raw)
+}
+
+const VALID_DISPATCH_KINDS = new Set<OrchestrationDispatchKind>([
+  'mcp-create',
+  'mcp-fork',
+  'switch-engine',
+  'manual-fork',
+  'runbook'
+])
+
+function normalizeOptionalId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : null
+}
+
+function normalizeDispatchKind(raw: unknown): OrchestrationDispatchKind | null {
+  if (typeof raw !== 'string') return null
+  return VALID_DISPATCH_KINDS.has(raw as OrchestrationDispatchKind)
+    ? (raw as OrchestrationDispatchKind)
+    : null
 }
 
 export function normalizePinnedSkillBinding(raw: unknown): PinnedSkillBinding | null {
@@ -382,6 +410,12 @@ export class SessionMessageStore {
       pinnedSkill?: PinnedSkillBinding | null
       status?: Session['status']
       externalSessionId?: string | null
+      dispatchedBySessionId?: string | null
+      dispatchKind?: OrchestrationDispatchKind | null
+      orchestrationRootId?: string | null
+      runbookRunId?: string | null
+      runbookStepId?: string | null
+      dispatchedAt?: number | null
     }
   ): void {
     this.paths.ensureSessionDirs(session.id)
@@ -491,6 +525,36 @@ export class SessionMessageStore {
         ? normalizePinnedSkillBinding(opts.pinnedSkill)
         : normalizePinnedSkillBinding(prev?.pinnedSkill)
     if (nextPinnedSkill !== null) meta.pinnedSkill = nextPinnedSkill
+    const nextDispatchedBy =
+      opts?.dispatchedBySessionId !== undefined
+        ? normalizeOptionalId(opts.dispatchedBySessionId)
+        : normalizeOptionalId(prev?.dispatchedBySessionId)
+    if (nextDispatchedBy !== null) meta.dispatchedBySessionId = nextDispatchedBy
+    const nextDispatchKind =
+      opts?.dispatchKind !== undefined
+        ? normalizeDispatchKind(opts.dispatchKind)
+        : normalizeDispatchKind(prev?.dispatchKind)
+    if (nextDispatchKind !== null) meta.dispatchKind = nextDispatchKind
+    const nextRootId =
+      opts?.orchestrationRootId !== undefined
+        ? normalizeOptionalId(opts.orchestrationRootId)
+        : normalizeOptionalId(prev?.orchestrationRootId)
+    if (nextRootId !== null) meta.orchestrationRootId = nextRootId
+    const nextRunbookRunId =
+      opts?.runbookRunId !== undefined
+        ? normalizeOptionalId(opts.runbookRunId)
+        : normalizeOptionalId(prev?.runbookRunId)
+    if (nextRunbookRunId !== null) meta.runbookRunId = nextRunbookRunId
+    const nextRunbookStepId =
+      opts?.runbookStepId !== undefined
+        ? normalizeOptionalId(opts.runbookStepId)
+        : normalizeOptionalId(prev?.runbookStepId)
+    if (nextRunbookStepId !== null) meta.runbookStepId = nextRunbookStepId
+    const nextDispatchedAt =
+      opts?.dispatchedAt !== undefined
+        ? normalizeSnoozedUntil(opts.dispatchedAt)
+        : normalizeSnoozedUntil(prev?.dispatchedAt)
+    if (nextDispatchedAt !== null) meta.dispatchedAt = nextDispatchedAt
     return meta
   }
 

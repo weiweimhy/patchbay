@@ -1824,6 +1824,48 @@ export class WebSocketTransport implements IPatchbayTransport {
       'getSessionSubagents',
       sessionId
     )
+  getOrchestrationTree = (sessionId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getOrchestrationTree']>>>(
+      'getOrchestrationTree',
+      sessionId
+    )
+  listActiveOrchestrationTrees = (
+    options?: Parameters<IPatchbayTransport['listActiveOrchestrationTrees']>[0]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listActiveOrchestrationTrees']>>>(
+      'listActiveOrchestrationTrees',
+      ...(options !== undefined ? [options] : [])
+    )
+  abortOrchestrationSubtree = (rootSessionId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['abortOrchestrationSubtree']>>>(
+      'abortOrchestrationSubtree',
+      rootSessionId
+    )
+  listRunbooks = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listRunbooks']>>>('listRunbooks')
+  saveRunbook = (input: Parameters<IPatchbayTransport['saveRunbook']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['saveRunbook']>>>('saveRunbook', input)
+  deleteRunbook = (id: string) => this.invokeRpc<void>('deleteRunbook', id)
+  listRunbookRuns = (projectId?: string | null) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listRunbookRuns']>>>(
+      'listRunbookRuns',
+      ...(projectId !== undefined ? [projectId] : [])
+    )
+  getRunbookRun = (runId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getRunbookRun']>>>(
+      'getRunbookRun',
+      runId
+    )
+  startRunbookRun = (input: Parameters<IPatchbayTransport['startRunbookRun']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['startRunbookRun']>>>(
+      'startRunbookRun',
+      input
+    )
+  cancelRunbookRun = (runId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['cancelRunbookRun']>>>(
+      'cancelRunbookRun',
+      runId
+    )
 
   listGlobalPlugins = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listGlobalPlugins']>>>('listGlobalPlugins')
