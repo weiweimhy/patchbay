@@ -430,6 +430,7 @@ export class OrchestrationTopologyService {
 
     interface TreeCandidate {
       rootId: string
+      sessionIds: string[]
       cycleDetected: boolean
       waitingApprovalCount: number
       hasActiveWork: boolean
@@ -488,6 +489,7 @@ export class OrchestrationTopologyService {
 
       candidates.push({
         rootId,
+        sessionIds: full.sessionIds,
         cycleDetected: rootCycle || full.cycleDetected,
         waitingApprovalCount,
         hasActiveWork,
@@ -513,10 +515,17 @@ export class OrchestrationTopologyService {
     const topCandidates = candidates.slice(0, limit)
     if (topCandidates.length === 0) return []
 
-    // Synchronously snapshot in-flight + settled usage together BEFORE any async worktree/diff awaits
-    // so a turn settling mid-snapshot can never be double-counted.
+    // Synchronously snapshot in-flight + settled usage together for ALL top candidates BEFORE any
+    // async worktree/diff awaits so a turn settling during tree #1 cannot double-count in tree #2.
     const inFlightBySession = this.indexInFlightUsage()
     const settledUsageCache = new Map<string, SessionUsageSummary>()
+    for (const candidate of topCandidates) {
+      for (const sid of candidate.sessionIds) {
+        if (!settledUsageCache.has(sid)) {
+          settledUsageCache.set(sid, this.deps.repo.getSessionUsageSummary(sid))
+        }
+      }
+    }
     const worktreesByProject = new Map<string, Map<string, WorktreeInfo>>()
     const summaries: OrchestrationTreeSummary[] = []
 
