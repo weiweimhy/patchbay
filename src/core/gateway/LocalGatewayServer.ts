@@ -10,7 +10,7 @@ import type {
   GatewayAuthErrorCode, GatewayClientFrame, GatewayServerFrame, PairedDeviceInfo,
   RemoteAuditEntry, RemoteDeviceSecurityEvent, RemoteGatewayStatus
 } from '@shared/gateway'
-import type { FileTransferTicketRequest, FileTransferTicketResult, OrchestrationTreeSnapshot, Project, Session, SwitchSessionEngineInput, VcsFileDiff } from '@shared/types'
+import type { FileTransferTicketRequest, FileTransferTicketResult, ListOrchestrationTreesOptions, Project, Session, SwitchSessionEngineInput, VcsFileDiff } from '@shared/types'
 import { validateGatewayPublicBaseUrl } from '@shared/gatewayUrl'
 import { DEFAULT_REMOTE_GATEWAY, type SettingsStore } from '../config/SettingsStore'
 import {
@@ -1120,17 +1120,14 @@ export class LocalGatewayServer {
         } else if (method === 'getWorkspace') {
           data = await getWorkspaceAsync(core)
         } else if (method === 'getOrchestrationTree') {
-          const rawTree: OrchestrationTreeSnapshot | null = await core.getOrchestrationTree(
-            args[0] as string
+          data = await core.orchestration.getOrchestrationTree(args[0] as string, {
+            excludeDiffRelPath: isLexicallySensitiveRemoteRelPath
+          })
+        } else if (method === 'listActiveOrchestrationTrees') {
+          data = await core.orchestration.listActiveOrchestrationTrees(
+            args[0] as ListOrchestrationTreesOptions | undefined,
+            { excludeDiffRelPath: isLexicallySensitiveRemoteRelPath }
           )
-          if (rawTree) {
-            const safeDiffs = rawTree.aggregatedDiffs.filter(
-              (entry) => typeof entry?.relPath === 'string' && !isLexicallySensitiveRemoteRelPath(entry.relPath)
-            )
-            data = { ...rawTree, aggregatedDiffs: safeDiffs }
-          } else {
-            data = null
-          }
         } else if (method === 'getVcsCommitDiff') {
           const rawDiffs = await core.getVcsCommitDiff(
             args[0] as string,

@@ -8,7 +8,8 @@ import type { IAgentAdapter } from '@core/adapters/types'
 import { DEFAULT_REMOTE_GATEWAY } from '@core/config/SettingsStore'
 import {
   ORCHESTRATION_MAX_DEPTH,
-  ORCHESTRATION_MAX_NODES
+  ORCHESTRATION_MAX_NODES,
+  OrchestrationTopologyService
 } from '@core/orchestration/OrchestrationTopologyService'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import {
@@ -21,7 +22,7 @@ import {
 } from '@renderer/utils/orchestrationViewHelpers'
 import type { GatewayServerFrame, PairExchangeResponse } from '@shared/gateway'
 import { SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
-import type { OrchestrationTreeSnapshot } from '@shared/types'
+import type { OrchestrationTreeSnapshot, OrchestrationTreeSummary } from '@shared/types'
 
 const REPO_ROOT = path.resolve(__dirname, '..')
 const tempDirs: string[] = []
@@ -525,11 +526,77 @@ describe('v0.3.0 Phase 1: Multi-Session Orchestration Topology, Aggregated Revie
         if (res.ok) {
           const snap = res.data as OrchestrationTreeSnapshot
           expect(snap.aggregatedDiffs.map((d) => d.relPath)).toEqual(['safe.ts'])
+          // Per-node and tree-level diff counts must match redacted diffs (zero sensitive count leak)
+          expect(snap.summary.totalChangedFiles).toBe(1)
+          const childNode = snap.nodes.find((n) => n.sessionId === child.id)!
+          expect(childNode.changedFilesCount).toBe(1)
         }
+      }
+
+      const listRes = await client.roundTrip({
+        type: 'rpc.req',
+        id: 'orch-2',
+        method: 'listActiveOrchestrationTrees',
+        args: []
+      })
+      expect(listRes.type).toBe('rpc.res')
+      if (listRes.type === 'rpc.res' && listRes.ok) {
+        const summaries = listRes.data as OrchestrationTreeSummary[]
+        const matched = summaries.find((s) => s.rootSessionId === root.id)
+        expect(matched?.totalChangedFiles).toBe(1)
       }
     } finally {
       client.ws.close()
     }
+  })
+
+  it('skips expensive diff/worktree I/O for stale or archived trees via in-memory pre-filtering', async () => {
+    const dataRoot = makeTempDir('pb-v03-orch-prefilter-data-')
+    const repoDir = makeTempDir('pb-v03-orch-prefilter-repo-')
+    const now = 1_766_900_000_000
+    const core = new PatchbayCore({ dataRoot, inMemoryDb: true, now: () => now })
+    cores.push(core)
+
+    const proj = core.createProject({ name: 'PreFilterProj', rootPath: repoDir })
+    const oldRoot = core.createSession({ projectId: proj.id, engine: 'codex', title: 'Old Root' })
+    const oldChild = core.createSession({ projectId: proj.id, engine: 'codex', title: 'Old Child' })
+    core.orchestration.recordDispatch(oldChild.id, {
+      dispatchedBySessionId: oldRoot.id,
+      dispatchKind: 'mcp-create'
+    })
+    // Age old tree well beyond 24h cutoff
+    const staleTs = now - 7 * 24 * 60 * 60 * 1000
+    core.repo.updateSession(oldRoot.id, { lastActiveAt: staleTs })
+    core.repo.updateSession(oldChild.id, { lastActiveAt: staleTs })
+
+    const freshRoot = core.createSession({ projectId: proj.id, engine: 'agy', title: 'Fresh Root' })
+    const freshChild = core.createSession({ projectId: proj.id, engine: 'agy', title: 'Fresh Child' })
+    core.orchestration.recordDispatch(freshChild.id, {
+      dispatchedBySessionId: freshRoot.id,
+      dispatchKind: 'mcp-create'
+    })
+
+    const inspectedDiffSessions: string[] = []
+    const topo = new OrchestrationTopologyService({
+      repo: core.repo,
+      messageStore: core.messageStore,
+      getSessionRuntime: (sid) => core.getSessionRuntime(sid),
+      listActiveTurnUsageSnapshots: () => [],
+      listSessionDiffs: (sid) => {
+        inspectedDiffSessions.push(sid)
+        return []
+      },
+      listWorktrees: async () => [],
+      hasActiveTurn: () => false,
+      abortTurn: async () => {},
+      now: () => now
+    })
+
+    const listed = await topo.listActiveOrchestrationTrees({ recentWindowMs: 24 * 60 * 60 * 1000 })
+    expect(listed.map((t) => t.rootSessionId)).toEqual([freshRoot.id])
+    expect(inspectedDiffSessions.sort()).toEqual([freshChild.id, freshRoot.id].sort())
+    expect(inspectedDiffSessions).not.toContain(oldRoot.id)
+    expect(inspectedDiffSessions).not.toContain(oldChild.id)
   })
 
   it('verifies renderer topology view helpers and lazy modal / zero-arg store guardrails', () => {
@@ -716,5 +783,9 @@ describe('v0.3.0 Phase 1: Multi-Session Orchestration Topology, Aggregated Revie
     expect(modalSrc).not.toMatch(/:\s*any\b|\bas\s+any\b/)
     expect(modalSrc).not.toContain('dangerouslySetInnerHTML')
     expect(modalSrc).not.toMatch(/\buse[A-Z][A-Za-z0-9]*Store\(\s*\)/)
+    // Regression checks: Worktree-scoped inline diff jump & no selectedRootId refreshAll loop
+    expect(modalSrc).toContain('setSelectedWorktree(item.projectId, item.worktreePath ?? null)')
+    expect(modalSrc).toContain('worktreePath: item.worktreePath ?? null')
+    expect(modalSrc).toContain('selectedRootIdRef')
   })
 })

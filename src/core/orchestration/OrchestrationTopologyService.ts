@@ -57,7 +57,12 @@ export interface OrchestrationTopologyServiceDeps {
   ): Promise<WorktreeInfo[]>
   hasActiveTurn(sessionId: string): boolean
   abortTurn(sessionId: string): Promise<void>
+  onSubtreeAborted?: (visitedSessionIds: readonly string[]) => void
   now?: () => number
+}
+
+export interface OrchestrationTopologyFilterOptions {
+  excludeDiffRelPath?: (relPath: string) => boolean
 }
 
 interface SessionGraph {
@@ -306,7 +311,10 @@ export class OrchestrationTopologyService {
     return { ordered, truncated, cycleDetected }
   }
 
-  async getOrchestrationTree(sessionId: string): Promise<OrchestrationTreeSnapshot | null> {
+  async getOrchestrationTree(
+    sessionId: string,
+    filterOpts?: OrchestrationTopologyFilterOptions
+  ): Promise<OrchestrationTreeSnapshot | null> {
     if (typeof sessionId !== 'string' || !sessionId.trim()) return null
     const graph = this.buildGraph()
     const focusId = sessionId.trim()
@@ -317,12 +325,16 @@ export class OrchestrationTopologyService {
       graph,
       rootInfo.rootSessionId,
       focusId,
-      rootInfo.cycleDetected
+      rootInfo.cycleDetected,
+      undefined,
+      undefined,
+      filterOpts
     )
   }
 
   async listActiveOrchestrationTrees(
-    options?: ListOrchestrationTreesOptions
+    options?: ListOrchestrationTreesOptions,
+    filterOpts?: OrchestrationTopologyFilterOptions
   ): Promise<OrchestrationTreeSummary[]> {
     const graph = this.buildGraph()
     const includeArchived = options?.includeArchived === true
@@ -375,13 +387,40 @@ export class OrchestrationTopologyService {
         if (!matchesProject) continue
       }
 
+      // Fast in-memory pre-filter BEFORE expensive per-node listSessionDiffs / listWorktrees I/O
+      let preHasActiveWork = false
+      let preAllArchived = true
+      let preUpdatedAt = 0
+      for (const item of collected.ordered) {
+        const sess = graph.sessionsById.get(item.sessionId)
+        if (!sess) continue
+        if (sess.archivedAt === null) preAllArchived = false
+        if (sess.lastActiveAt > preUpdatedAt) preUpdatedAt = sess.lastActiveAt
+        const rt = this.deps.getSessionRuntime(sess.id)
+        if (
+          rt.pendingApprovals.length > 0 ||
+          sess.status === 'waiting-approval' ||
+          rt.hasActiveTurn === true ||
+          sess.status === 'running'
+        ) {
+          preHasActiveWork = true
+        }
+      }
+      if (!includeArchived && preAllArchived && !preHasActiveWork) {
+        continue
+      }
+      if (!preHasActiveWork && preUpdatedAt < cutoff) {
+        continue
+      }
+
       const snapshot = await this.buildTreeSnapshotFromRoot(
         graph,
         rootId,
         rootId,
         rootCycle || collected.cycleDetected,
         inFlightBySession,
-        worktreesByProject
+        worktreesByProject,
+        filterOpts
       )
       if (!snapshot) continue
 
@@ -427,6 +466,13 @@ export class OrchestrationTopologyService {
 
     const { ordered } = this.collectSubtreeOrder(graph, trimmedRootId)
     const visitedSessionIds = ordered.map((item) => item.sessionId)
+    // Notify active Runbook orchestrator before aborting turns so aborted steps
+    // never silently advance to the next Runbook step and running checks stop too.
+    try {
+      this.deps.onSubtreeAborted?.(visitedSessionIds)
+    } catch {
+      // Non-fatal: still proceed with aborting active turns in this subtree
+    }
     const abortedSessionIds: string[] = []
     const skippedSessionIds: string[] = []
     const failed: Array<{ sessionId: string; error: string }> = []
@@ -495,7 +541,8 @@ export class OrchestrationTopologyService {
     focusSessionId: string,
     rootCycleDetected: boolean,
     sharedInFlight?: Map<string, InFlightUsageItem>,
-    sharedWorktreeCache?: Map<string, Map<string, WorktreeInfo>>
+    sharedWorktreeCache?: Map<string, Map<string, WorktreeInfo>>,
+    filterOpts?: OrchestrationTopologyFilterOptions
   ): Promise<OrchestrationTreeSnapshot | null> {
     const rootSession = graph.sessionsById.get(rootSessionId)
     if (!rootSession) return null
@@ -564,7 +611,10 @@ export class OrchestrationTopologyService {
         }
 
         const pendingDiffs = diffs.filter(
-          (d) => d.status !== 'accepted' && d.status !== 'reverted'
+          (d) =>
+            d.status !== 'accepted' &&
+            d.status !== 'reverted' &&
+            !(filterOpts?.excludeDiffRelPath && filterOpts.excludeDiffRelPath(d.relPath))
         )
         const conflictFilesCount = pendingDiffs.filter((d) => d.externalConflict).length
         const addedLineCount = pendingDiffs.reduce((acc, d) => acc + d.addedLineCount, 0)
