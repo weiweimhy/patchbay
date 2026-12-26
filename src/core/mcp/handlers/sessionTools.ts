@@ -136,6 +136,12 @@ export async function handleCreateSession(
     created = ctx.core.updateSession(created.id, { tags })
   }
 
+  ctx.core.recordOrchestrationDispatch?.(created.id, {
+    dispatchedBySessionId: callingSessionId,
+    dispatchKind: 'mcp-create',
+    dispatchedAt: ctx.now()
+  })
+
   ctx.core.notifySessionWorkspaceMeta(created)
 
   let promptSubmitted = false
@@ -459,6 +465,11 @@ export async function handleForkSession(
   })
 
   let forked = result.newSession
+  ctx.core.recordOrchestrationDispatch?.(forked.id, {
+    dispatchedBySessionId: callingSessionId,
+    dispatchKind: 'mcp-fork',
+    dispatchedAt: ctx.now()
+  })
   ctx.core.notifySessionWorkspaceMeta(forked)
 
   let promptSubmitted = false

@@ -19,12 +19,14 @@ const readOnly = new Set([
   'searchProjectFiles', 'resolveWorkspaceLink', 'listSessionDiffs', 'getFileDiff', 'getVcsKind',
   'getVcsBranch', 'getVcsStatus', 'getVcsLog', 'getVcsCommitDiff', 'getVcsBlame', 'listWorktrees', 'getCacheStats',
   'listSessionHandoffs', 'readSessionHandoff', 'getSessionLineage', 'getSessionSubagents',
+  'getOrchestrationTree', 'listActiveOrchestrationTrees',
   'listGlobalPlugins', 'getPluginRuntimeStates', 'getUsageReport', 'getEngineQuotas', 'listExternalIdePresets',
   'exportSessionMarkdown', 'exportUsageReport', 'readSessionAttachment', 'getAppUpdateStatus',
   'createFileTransferTicket'
 ])
 const controlled = new Set([
   'createSession', 'updateSession', 'switchEmptySessionEngine', 'setMessageFeedback', 'forkSessionFromMessage', 'sendPrompt', 'steerSession', 'setSessionMode', 'respondApproval', 'respondUserInput', 'abortTurn', 'forceStopSession',
+  'abortOrchestrationSubtree',
   'resetTurnWatchdog', 'resumeSession', 'triggerCompact', 'stageImageAttachment',
   'prepareEngineSwitchHandoff', 'switchSessionEngine', 'captureBaseline', 'acceptDiffHunk',
   'acceptAllDiff', 'createProjectGroup', 'updateProjectGroup', 'reorderProjectGroups',
@@ -466,6 +468,65 @@ export class RemotePolicyGuard {
       }
       // Enforce host TTL cache for remote quota queries to prevent forced CLI probe spam.
       if (method === 'getEngineQuotas') return allow('L0', [])
+      if (method === 'getOrchestrationTree') {
+        if (
+          typeof args[0] !== 'string' ||
+          !args[0].trim() ||
+          args[0].length > 128 ||
+          REMOTE_CONTROL_OR_NEWLINE_RE.test(args[0])
+        ) {
+          return deny('L0')
+        }
+        return allow('L0', [args[0].trim()])
+      }
+      if (method === 'listActiveOrchestrationTrees') {
+        if (input === undefined) return allow('L0', [])
+        if (!record(input)) return deny('L0')
+        const allowedKeys = new Set([
+          'projectId',
+          'includeArchived',
+          'recentWindowMs',
+          'includeSingleRunbook',
+          'limit'
+        ])
+        if (Object.keys(input).some((k) => !allowedKeys.has(k))) return deny('L0')
+        if (
+          input.projectId !== undefined &&
+          input.projectId !== null &&
+          (typeof input.projectId !== 'string' ||
+            input.projectId.length > 128 ||
+            REMOTE_CONTROL_OR_NEWLINE_RE.test(input.projectId))
+        ) {
+          return deny('L0')
+        }
+        if (input.includeArchived !== undefined && typeof input.includeArchived !== 'boolean') {
+          return deny('L0')
+        }
+        if (
+          input.includeSingleRunbook !== undefined &&
+          typeof input.includeSingleRunbook !== 'boolean'
+        ) {
+          return deny('L0')
+        }
+        if (
+          input.recentWindowMs !== undefined &&
+          (typeof input.recentWindowMs !== 'number' ||
+            !Number.isFinite(input.recentWindowMs) ||
+            input.recentWindowMs < 0)
+        ) {
+          return deny('L0')
+        }
+        if (
+          input.limit !== undefined &&
+          (typeof input.limit !== 'number' ||
+            !Number.isFinite(input.limit) ||
+            input.limit < 1 ||
+            input.limit > 50)
+        ) {
+          return deny('L0')
+        }
+        return allow('L0', [input])
+      }
       if (method === 'createFileTransferTicket') {
         if (!record(input)) return deny('L0')
         const allowedKeys = new Set(['projectId', 'relPath', 'worktreePath', 'purpose'])
@@ -597,6 +658,17 @@ export class RemotePolicyGuard {
     const allowedModes = turboAllowed ? allModes : standardModes
 
     switch (method) {
+      case 'abortOrchestrationSubtree': {
+        if (
+          typeof args[0] !== 'string' ||
+          !args[0].trim() ||
+          args[0].length > 128 ||
+          REMOTE_CONTROL_OR_NEWLINE_RE.test(args[0])
+        ) {
+          return deny('L1')
+        }
+        return allow('L1', [args[0].trim()])
+      }
       case 'createSession':
       case 'sendPrompt':
       case 'switchSessionEngine':

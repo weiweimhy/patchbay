@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { ArrowUpLeft, Moon, PanelLeft, PanelRight, Plug, Search, ShieldAlert, Sun } from 'lucide-react'
+import { ArrowUpLeft, Moon, Network, PanelLeft, PanelRight, Plug, Search, ShieldAlert, Sun } from 'lucide-react'
 import {
   DEFAULT_SHORTCUT_SETTINGS,
   formatShortcutDisplay,
@@ -39,7 +39,8 @@ export const TitleBar: React.FC = () => {
     activeSessionId,
     selectSession,
     settings,
-    updateSettings
+    updateSettings,
+    openOrchestrationModal
   } = useWorkspaceStore(
     useShallow((s) => ({
       projects: s.projects,
@@ -48,7 +49,8 @@ export const TitleBar: React.FC = () => {
       activeSessionId: s.activeSessionId,
       selectSession: s.selectSession,
       settings: s.settings,
-      updateSettings: s.updateSettings
+      updateSettings: s.updateSettings,
+      openOrchestrationModal: s.openOrchestrationModal
     }))
   )
   const shortcuts = useMemo(
@@ -340,6 +342,17 @@ export const TitleBar: React.FC = () => {
             <span>{pendingApprovals.totalCount} 待审批</span>
           </button>
         )}
+
+        <button
+          type="button"
+          className="icon-btn titlebar-btn"
+          title="多会话编排拓扑与聚合审阅台"
+          aria-label="多会话编排拓扑与聚合审阅台"
+          data-testid="titlebar-orchestration-btn"
+          onClick={() => openOrchestrationModal(activeSessionId)}
+        >
+          <Network size={14} strokeWidth={1.85} />
+        </button>
 
         <button
           type="button"

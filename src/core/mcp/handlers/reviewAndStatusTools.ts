@@ -176,13 +176,51 @@ export async function handleGetSessionReview(
     }
   }
 
+  let orchestration:
+    | {
+        rootSessionId: string
+        dispatchedBySessionId: string | null
+        dispatchKind: string | null
+        totalNodes: number
+        runningCount: number
+        waitingApprovalCount: number
+        totalPendingApprovals: number
+        totalChangedFiles: number
+        totalConflictFiles: number
+        totalTokens: number
+      }
+    | undefined
+  if (includeLineage && ctx.core.getOrchestrationTree) {
+    try {
+      const tree = await ctx.core.getOrchestrationTree(session.id)
+      if (tree) {
+        const selfNode = tree.nodes.find((n) => n.sessionId === session.id)
+        orchestration = {
+          rootSessionId: tree.summary.rootSessionId,
+          dispatchedBySessionId: selfNode?.parentSessionId ?? null,
+          dispatchKind: selfNode?.dispatchKind ?? null,
+          totalNodes: tree.summary.totalNodes,
+          runningCount: tree.summary.runningCount,
+          waitingApprovalCount: tree.summary.waitingApprovalCount,
+          totalPendingApprovals: tree.summary.totalPendingApprovals,
+          totalChangedFiles: tree.summary.totalChangedFiles,
+          totalConflictFiles: tree.summary.totalConflictFiles,
+          totalTokens: tree.summary.totalTokens
+        }
+      }
+    } catch {
+      // Non-fatal: keep get_session_review resilient if topology aggregation fails
+    }
+  }
+
   return {
     ok: true,
     session: formatSessionSummary(session, project?.name),
     ...(diffs !== undefined ? { diffTotals, diffs } : {}),
     ...(handoffs !== undefined ? { handoffs } : {}),
     ...(handoffDocument !== undefined ? { handoffDocument } : {}),
-    ...(lineage !== undefined ? { lineage } : {})
+    ...(lineage !== undefined ? { lineage } : {}),
+    ...(orchestration !== undefined ? { orchestration } : {})
   }
 }
 

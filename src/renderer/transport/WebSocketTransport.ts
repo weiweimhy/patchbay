@@ -1824,6 +1824,23 @@ export class WebSocketTransport implements IPatchbayTransport {
       'getSessionSubagents',
       sessionId
     )
+  getOrchestrationTree = (sessionId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getOrchestrationTree']>>>(
+      'getOrchestrationTree',
+      sessionId
+    )
+  listActiveOrchestrationTrees = (
+    options?: Parameters<IPatchbayTransport['listActiveOrchestrationTrees']>[0]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listActiveOrchestrationTrees']>>>(
+      'listActiveOrchestrationTrees',
+      options
+    )
+  abortOrchestrationSubtree = (rootSessionId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['abortOrchestrationSubtree']>>>(
+      'abortOrchestrationSubtree',
+      rootSessionId
+    )
 
   listGlobalPlugins = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listGlobalPlugins']>>>('listGlobalPlugins')

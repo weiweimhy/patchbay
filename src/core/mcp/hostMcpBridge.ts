@@ -8,6 +8,7 @@ import type {
   ForkSessionResult,
   HandoffFileContent,
   HandoffFileMeta,
+  OrchestrationTreeSnapshot,
   PatchbaySettings,
   Project,
   ProjectGroup,
@@ -16,6 +17,7 @@ import type {
   SessionLineage,
   SessionMessageSearchQuery,
   SessionMessageSearchResult,
+  SessionOrchestrationMeta,
   SessionRuntimeInfo,
   SessionUsageSummary,
   SessionWorktreeBindingInput,
@@ -69,6 +71,7 @@ export interface HostMcpCoreBridgeSource {
   listSessionHandoffs(sessionId: string): HandoffFileMeta[]
   readSessionHandoff(sessionId: string, fileName: string): HandoffFileContent
   getSessionLineage(sessionId: string): SessionLineage
+  getOrchestrationTree?(sessionId: string): Promise<OrchestrationTreeSnapshot | null>
 }
 
 export interface HostMcpBridgeDeps {
@@ -106,6 +109,9 @@ export interface HostMcpBridgeDeps {
       maxBytes: number
     ): Promise<HandoffFileContent & { bytesTruncated: boolean }>
   }
+  getOrchestration?: () => {
+    recordDispatch(sessionId: string, meta: SessionOrchestrationMeta): void
+  }
   assertNotClosing(): void
   emitSessionEvent(sessionId: string, event: UnifiedEvent): void
 }
@@ -122,6 +128,7 @@ export function createHostMcpCoreBridge(deps: HostMcpBridgeDeps): PatchbayHostMc
     settings,
     getSessionDiffCoordinator,
     handoffs,
+    getOrchestration,
     assertNotClosing,
     emitSessionEvent
   } = deps
@@ -201,6 +208,12 @@ export function createHostMcpCoreBridge(deps: HostMcpBridgeDeps): PatchbayHostMc
       return core.readSessionHandoff(sessionId, fileName)
     },
     getSessionLineage: (sessionId) => core.getSessionLineage(sessionId),
+    recordOrchestrationDispatch: (sessionId, meta) => {
+      getOrchestration?.().recordDispatch(sessionId, meta)
+    },
+    ...(core.getOrchestrationTree
+      ? { getOrchestrationTree: (sessionId: string) => core.getOrchestrationTree!(sessionId) }
+      : {}),
     notifySessionWorkspaceMeta: (session) => {
       emitSessionEvent(session.id, {
         type: 'session.meta',

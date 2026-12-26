@@ -19,6 +19,7 @@ import type {
   TunnelProbeResult
 } from './gateway'
 import type {
+  AbortOrchestrationSubtreeResult,
   AddApprovalRuleInput,
   AppUpdateCheckOptions,
   AppUpdateCheckResult,
@@ -69,12 +70,15 @@ import type {
   HandoffFileContent,
   HandoffFileMeta,
   InterruptedSessionRecoveryItem,
+  ListOrchestrationTreesOptions,
   MarkdownExportOptions,
   MarkdownExportResult,
   OpenDetachedWindowInput,
   OpenDetachedWindowResult,
   OpenInExternalIdeInput,
   OpenInExternalIdeResult,
+  OrchestrationTreeSnapshot,
+  OrchestrationTreeSummary,
   PatchbaySettings,
   PinnedSkillBinding,
   Project,
@@ -487,6 +491,13 @@ export interface IPatchbayTransport {
   forkSessionFromMessage(input: ForkSessionInput): Promise<ForkSessionResult>
   getSessionLineage(sessionId: string): Promise<SessionLineage>
   getSessionSubagents(sessionId: string): Promise<SessionSubagentsSnapshot>
+
+  // Multi-Session Orchestration Topology & Aggregated Review (v0.3.0)
+  getOrchestrationTree(sessionId: string): Promise<OrchestrationTreeSnapshot | null>
+  listActiveOrchestrationTrees(
+    options?: ListOrchestrationTreesOptions
+  ): Promise<OrchestrationTreeSummary[]>
+  abortOrchestrationSubtree(rootSessionId: string): Promise<AbortOrchestrationSubtreeResult>
 
   // Global Plugin Dock (P2.3a / P2.3b)
   listGlobalPlugins(): Promise<GlobalPlugin[]>

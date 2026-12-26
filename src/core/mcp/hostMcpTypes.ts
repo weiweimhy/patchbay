@@ -7,6 +7,7 @@ import type {
   ForkSessionResult,
   HandoffFileContent,
   HandoffFileMeta,
+  OrchestrationTreeSnapshot,
   Project,
   ProjectGroup,
   Session,
@@ -14,6 +15,7 @@ import type {
   SessionLineage,
   SessionMessageSearchQuery,
   SessionMessageSearchResult,
+  SessionOrchestrationMeta,
   SessionRuntimeInfo,
   SessionUsageSummary,
   SessionWorktreeBindingInput,
@@ -201,5 +203,7 @@ export interface PatchbayHostMcpCore {
     | (HandoffFileContent & { bytesTruncated?: boolean })
     | Promise<HandoffFileContent & { bytesTruncated?: boolean }>
   getSessionLineage?(sessionId: string): SessionLineage
+  recordOrchestrationDispatch?(sessionId: string, meta: SessionOrchestrationMeta): void
+  getOrchestrationTree?(sessionId: string): Promise<OrchestrationTreeSnapshot | null>
   notifySessionWorkspaceMeta(session: Session): void
 }

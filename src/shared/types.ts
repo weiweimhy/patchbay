@@ -1823,3 +1823,134 @@ export interface SessionSubagentsSnapshot {
   subagents: SubagentWorkItem[]
   updatedAt: number
 }
+
+// ---------------- v0.3.0 Multi-Session Orchestration Topology & Aggregated Review ----------------
+
+export type OrchestrationDispatchKind =
+  | 'mcp-create'
+  | 'mcp-fork'
+  | 'switch-engine'
+  | 'manual-fork'
+  | 'runbook'
+
+export interface SessionOrchestrationMeta {
+  dispatchedBySessionId?: string | null
+  dispatchKind?: OrchestrationDispatchKind | null
+  orchestrationRootId?: string | null
+  runbookRunId?: string | null
+  runbookStepId?: string | null
+  dispatchedAt?: number | null
+}
+
+export interface OrchestrationDiffItem {
+  sessionId: string
+  sessionTitle: string
+  projectId: string
+  projectName: string
+  worktreePath: string | null
+  worktreeBranch: string | null
+  relPath: string
+  status: FileDiffSummary['status']
+  externalConflict: boolean
+  hunkCount: number
+  addedLineCount: number
+  removedLineCount: number
+  updatedAt: number
+}
+
+export interface OrchestrationApprovalItem {
+  sessionId: string
+  sessionTitle: string
+  projectId: string
+  projectName: string
+  requestId: string
+  kind: PendingApproval['kind']
+  summary: string
+  createdAt: number
+}
+
+export interface OrchestrationTopologyNode {
+  sessionId: string
+  parentSessionId: string | null
+  dispatchKind: OrchestrationDispatchKind | null
+  depth: number
+  childSessionIds: string[]
+  projectId: string
+  projectName: string
+  title: string
+  engine: EngineId
+  model: string | null
+  mode: UnifiedMode
+  status: SessionStatus
+  archived: boolean
+  pinned: boolean
+  createdAt: number
+  lastActiveAt: number
+  dispatchedAt: number | null
+  runbookRunId: string | null
+  runbookStepId: string | null
+  worktreePath: string | null
+  worktreeBranch: string | null
+  worktreeMergeStatus: WorktreeMergeStatus | null
+  hasActiveTurn: boolean
+  stalledSince: number | null
+  lastActivityLabel: string | null
+  activeToolCount: number
+  pendingApprovalsCount: number
+  changedFilesCount: number
+  conflictFilesCount: number
+  addedLineCount: number
+  removedLineCount: number
+  settledTokens: number
+  inFlightTokens: number
+  totalTokens: number
+  contextUsed: number | null
+  contextWindow: number | null
+  contextRatio: number | null
+}
+
+export interface OrchestrationTreeSummary {
+  rootSessionId: string
+  rootTitle: string
+  rootProjectId: string
+  rootProjectName: string
+  rootEngine: EngineId
+  runbookRunId: string | null
+  totalNodes: number
+  runningCount: number
+  waitingApprovalCount: number
+  errorCount: number
+  idleCount: number
+  totalChangedFiles: number
+  totalConflictFiles: number
+  totalPendingApprovals: number
+  totalTokens: number
+  hasActiveWork: boolean
+  updatedAt: number
+  truncated: boolean
+  cycleDetected: boolean
+}
+
+export interface OrchestrationTreeSnapshot {
+  summary: OrchestrationTreeSummary
+  focusSessionId: string
+  nodes: OrchestrationTopologyNode[]
+  aggregatedDiffs: OrchestrationDiffItem[]
+  aggregatedApprovals: OrchestrationApprovalItem[]
+}
+
+export interface ListOrchestrationTreesOptions {
+  projectId?: string | null
+  includeArchived?: boolean
+  recentWindowMs?: number
+  includeSingleRunbook?: boolean
+  limit?: number
+}
+
+export interface AbortOrchestrationSubtreeResult {
+  rootSessionId: string
+  visitedSessionIds: string[]
+  abortedSessionIds: string[]
+  skippedSessionIds: string[]
+  failed: Array<{ sessionId: string; error: string }>
+}

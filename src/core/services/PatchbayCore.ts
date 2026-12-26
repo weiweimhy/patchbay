@@ -27,9 +27,10 @@ import { RemotePolicyGuard } from '../gateway/RemotePolicyGuard'
 import { LocalGatewayServer } from '../gateway/LocalGatewayServer'
 import { PatchbayHostMcpServer } from '../mcp/PatchbayHostMcpServer'
 import { createHostMcpCoreBridge } from '../mcp/hostMcpBridge'
+import { OrchestrationTopologyService } from '../orchestration/OrchestrationTopologyService'
 import { SessionReferenceService } from './SessionReferenceService'
 import type {
-  AddApprovalRuleInput, AppUpdateCheckOptions, AppUpdateCheckResult, ApprovalAuditEntry, ApprovalRule,
+  AbortOrchestrationSubtreeResult, AddApprovalRuleInput, AppUpdateCheckOptions, AppUpdateCheckResult, ApprovalAuditEntry, ApprovalRule,
   BackupArchiveInfo, BackupExportResult, BackupStatus, CacheStats, ChatMessage, ChatMessageFeedback,
   CliHistoryImportInput, CliHistoryImportResult, CliHistoryScanInput, CliHistoryScanResult, CliUpdatesCheckResult,
   ComposerCatalogResult, CreateGlobalPluginInput, CreateWorktreeInput, DiffBaselineSource, DiffMutationResult,
@@ -37,8 +38,8 @@ import type {
   EngineQuotaSnapshot, EngineSwitchPreview, EnvironmentProbeResult, ExternalIdeConfig, ExternalIdePresetInfo,
   ExternalFileContentResult, FileContentResult, FileDiffSummary, FileDiffView, FileSearchMatch, FileTreeEntry,
   ForkSessionInput, ForkSessionResult, GlobalPlugin, GlobalPluginState, HandoffFileContent, HandoffFileMeta,
-  InterruptedSessionRecoveryItem, MarkdownExportOptions, MarkdownExportResult, OpenInExternalIdeInput,
-  OpenInExternalIdeResult, PatchbaySettings, PinnedSkillBinding, Project, ProjectGroup, PruneWorktreesResult,
+  InterruptedSessionRecoveryItem, ListOrchestrationTreesOptions, MarkdownExportOptions, MarkdownExportResult, OpenInExternalIdeInput,
+  OpenInExternalIdeResult, OrchestrationTreeSnapshot, OrchestrationTreeSummary, PatchbaySettings, PinnedSkillBinding, Project, ProjectGroup, PruneWorktreesResult,
   RebuildSearchIndexResult, RelocateProjectOptions, RelocateProjectResult, RemoveApprovalRuleInput,
   RemoveWorktreeInput, RemoveWorktreeResult, RestoreBackupResult, RestoreBackupSource, Session, SessionBatchAction,
   SessionGroup, SessionLineage, SessionMessageSearchQuery, SessionMessageSearchResult, SessionSearchIndexStatus,
@@ -198,6 +199,7 @@ export class PatchbayCore {
   public readonly backup: DataBackupService
   public readonly cliHistoryImport: CliHistoryImportService
   public readonly hostMcp: PatchbayHostMcpServer
+  public readonly orchestration: OrchestrationTopologyService
   public readonly subagentInspector: SubagentInspectorService
   public readonly lanTlsCert: LanTlsCertService
   public readonly diagnostics: DiagnosticLogger; public readonly diagnosticBundle: DiagnosticBundleService
@@ -399,6 +401,7 @@ export class PatchbayCore {
         settings: this.settings,
         getSessionDiffCoordinator: () => this.sessionDiffCoordinator,
         handoffs: this.handoffs,
+        getOrchestration: () => this.orchestration,
         assertNotClosing: () => this.assertNotClosing(),
         emitSessionEvent: (sessionId, event) => this.emitSessionEvent(sessionId, event)
       }),
@@ -571,6 +574,18 @@ export class PatchbayCore {
 
     this.sessionLifecycle.reconcileColdStartInterruptedSessions()
     this.sessionLifecycle.bootstrapSnoozeTimers()
+
+    this.orchestration = new OrchestrationTopologyService({
+      repo: this.repo,
+      messageStore: this.messageStore,
+      getSessionRuntime: (sid) => this.getSessionRuntime(sid),
+      listActiveTurnUsageSnapshots: () => this.turnExecution.listActiveTurnUsageSnapshots(),
+      listSessionDiffs: (sid) => this.sessionDiffCoordinator.listSessionDiffsAsync(sid),
+      listWorktrees: (pid, opts) => this.sessionLifecycle.listWorktrees(pid, opts),
+      hasActiveTurn: (sid) => this.turnExecution.hasActiveTurn(sid),
+      abortTurn: (sid) => this.turnExecution.abortTurn(sid),
+      now: this.nowFn
+    })
   }
 
   // ---------------- Session Metadata & Snooze ----------------
@@ -1336,6 +1351,23 @@ export class PatchbayCore {
       adapters: this.adapters,
       subagentInspector: this.subagentInspector
     })
+  }
+
+  getOrchestrationTree(sessionId: string): Promise<OrchestrationTreeSnapshot | null> {
+    this.assertNotClosing()
+    return this.orchestration.getOrchestrationTree(sessionId)
+  }
+
+  listActiveOrchestrationTrees(
+    options?: ListOrchestrationTreesOptions
+  ): Promise<OrchestrationTreeSummary[]> {
+    this.assertNotClosing()
+    return this.orchestration.listActiveOrchestrationTrees(options)
+  }
+
+  abortOrchestrationSubtree(rootSessionId: string): Promise<AbortOrchestrationSubtreeResult> {
+    this.assertNotClosing()
+    return this.orchestration.abortOrchestrationSubtree(rootSessionId)
   }
 
   // ---------------- Global Plugins (P2.3a) ----------------

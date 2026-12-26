@@ -536,6 +536,23 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     invoke<ReturnType<IPatchbayTransport['getSessionLineage']>>('getSessionLineage', sessionId)
   getSessionSubagents = (sessionId: string) =>
     invoke<ReturnType<IPatchbayTransport['getSessionSubagents']>>('getSessionSubagents', sessionId)
+  getOrchestrationTree = (sessionId: string) =>
+    invoke<ReturnType<IPatchbayTransport['getOrchestrationTree']>>(
+      'getOrchestrationTree',
+      sessionId
+    )
+  listActiveOrchestrationTrees = (
+    options?: Parameters<IPatchbayTransport['listActiveOrchestrationTrees']>[0]
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['listActiveOrchestrationTrees']>>(
+      'listActiveOrchestrationTrees',
+      options
+    )
+  abortOrchestrationSubtree = (rootSessionId: string) =>
+    invoke<ReturnType<IPatchbayTransport['abortOrchestrationSubtree']>>(
+      'abortOrchestrationSubtree',
+      rootSessionId
+    )
 
   listGlobalPlugins = () =>
     invoke<ReturnType<IPatchbayTransport['listGlobalPlugins']>>('listGlobalPlugins')

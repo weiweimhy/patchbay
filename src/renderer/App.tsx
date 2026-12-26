@@ -94,6 +94,11 @@ const UsageReportModal = lazy(() =>
     default: m.UsageReportModal
   }))
 )
+const OrchestrationTopologyModal = lazy(() =>
+  import('./components/orchestration/OrchestrationTopologyModal').then((m) => ({
+    default: m.OrchestrationTopologyModal
+  }))
+)
 const WorktreeManagerModal = lazy(() =>
   import('./components/WorktreeManagerModal').then((m) => ({
     default: m.WorktreeManagerModal
@@ -164,6 +169,7 @@ function hasBlockingModalOpen(): boolean {
       ws.settingsOpen ||
       ws.usageReportOpen ||
       ws.cliHistoryImportOpen ||
+      ws.orchestrationModalOpen ||
       Boolean(ws.worktreeManagerProjectId) ||
       Boolean(ws.worktreeDialogRequest) ||
       useRemoteHostStore.getState().connectViewOpen
@@ -230,6 +236,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   const updateModalOpen = useWorkspaceStore((s) => s.updateModalOpen)
   const usageReportOpen = useWorkspaceStore((s) => s.usageReportOpen)
   const cliHistoryImportOpen = useWorkspaceStore((s) => s.cliHistoryImportOpen)
+  const orchestrationModalOpen = useWorkspaceStore((s) => s.orchestrationModalOpen)
   const worktreeManagerProjectId = useWorkspaceStore((s) => s.worktreeManagerProjectId)
   const closeWorktreeManager = useWorkspaceStore((s) => s.closeWorktreeManager)
   const worktreeDialogRequest = useWorkspaceStore((s) => s.worktreeDialogRequest)
@@ -1389,6 +1396,11 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       {cliHistoryImportOpen && (
         <Suspense fallback={<LazyViewFallback variant="modal" label="正在加载历史导入…" />}>
           <CliHistoryImportModal />
+        </Suspense>
+      )}
+      {orchestrationModalOpen && (
+        <Suspense fallback={<LazyViewFallback variant="modal" label="正在加载编排拓扑…" />}>
+          <OrchestrationTopologyModal />
         </Suspense>
       )}
       {worktreeManagerProject && (
