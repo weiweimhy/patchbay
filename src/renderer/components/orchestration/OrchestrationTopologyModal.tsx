@@ -403,6 +403,7 @@ export const OrchestrationTopologyModal: React.FC = () => {
                       <button
                         type="button"
                         className="orch-action-btn is-danger"
+                        disabled={abortingId !== null}
                         onClick={() => setConfirmAbortId(snapshot.summary.rootSessionId)}
                       >
                         <Square size={12} />
@@ -505,6 +506,7 @@ export const OrchestrationTopologyModal: React.FC = () => {
                                 <button
                                   type="button"
                                   className="orch-action-btn is-danger"
+                                  disabled={abortingId !== null}
                                   onClick={() => setConfirmAbortId(node.sessionId)}
                                 >
                                   <Square size={11} />
