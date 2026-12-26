@@ -6,13 +6,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { IAgentAdapter } from '@core/adapters/types'
 import { DEFAULT_REMOTE_GATEWAY } from '@core/config/SettingsStore'
 import {
+  clampRunbookPostCheckPreset,
   clampRunbookStepMode,
+  MAX_CONCURRENT_RUNBOOKS,
   MAX_RUNBOOK_HISTORY,
   renderRunbookStepPrompt,
   sanitizeCustomRunbookId
 } from '@core/orchestration/builtinRunbooks'
 import { PatchbayCore } from '@core/services/PatchbayCore'
-import { parseTaskkillKilledPids } from '@core/utils/processTree'
+import {
+  buildWindowsOrphanSweepScript,
+  parseTaskkillKilledPids,
+  sweepWindowsOrphanDescendants
+} from '@core/utils/processTree'
 import { runBoundedCommand } from '@core/utils/runBoundedCommand'
 import {
   allocateNextRunbookStepId,
@@ -25,7 +31,7 @@ import {
   formatRunbookStrategyLabel
 } from '@renderer/utils/runbookViewHelpers'
 import { createPatchbayPaths } from '@core/paths'
-import { RunbookService } from '@core/orchestration/RunbookService'
+import { buildSanitizedCheckEnv, RunbookService } from '@core/orchestration/RunbookService'
 import { resolveTrustedExecutable } from '@core/utils/resolveExecutable'
 import type { RemoteDeviceKind } from '@shared/gateway'
 
@@ -37,6 +43,19 @@ function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
   tempDirs.push(dir)
   return dir
+}
+
+function initTempGitRepo(dir: string, files: Record<string, string> = { 'README.md': '# demo\n' }): void {
+  execFileSync('git', ['init'], { cwd: dir, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.email', 'test@patchbay.local'], { cwd: dir, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.name', 'Patchbay Test'], { cwd: dir, stdio: 'ignore' })
+  for (const [relPath, content] of Object.entries(files)) {
+    const abs = path.join(dir, relPath)
+    fs.mkdirSync(path.dirname(abs), { recursive: true })
+    fs.writeFileSync(abs, content, 'utf8')
+  }
+  execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore' })
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'ignore' })
 }
 
 function createScriptedAdapter(
@@ -187,6 +206,7 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
     expect(saved.id).toBe('custom-night-audit')
     expect(saved.builtin).toBe(false)
     expect(saved.steps[0]!.mode).toBe('read-only')
+    expect(saved.steps[0]!.postCheckPreset).toBe('none')
     expect(saved.guardrails.forbidRemoteGitWrite).toBe(true)
     expect(fs.existsSync(path.join(dataRoot, 'workflows', 'custom-night-audit.json'))).toBe(true)
     // Business repo must remain 100% untouched
@@ -431,7 +451,7 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
     })
     const durDone = await core.runbooks.waitForRunCompletion(durRun.id)
     expect(durDone!.status).toBe('budget-exceeded')
-    expect(durDone!.steps[0]!.status).toBe('completed')
+    expect(durDone!.steps[0]!.status).toBe('failed')
     expect(durDone!.steps[1]!.status).toBe('skipped')
 
     // Clean up linked worktree directory before temp root cleanup
@@ -443,6 +463,7 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
   it('trips deterministic gate-failed and budget-exceeded circuit breakers, supports live cancellation, and recovers crashed runs on restart', async () => {
     const dataRoot = makeTempDir('pb-v03-rb-guard-data-')
     const repoDir = makeTempDir('pb-v03-rb-guard-repo-')
+    initTempGitRepo(repoDir)
     let checkShouldFail = true
     let step1Tokens = 500
     let hangOnCodex = false
@@ -472,10 +493,12 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
     cores.push(core)
 
     const proj = core.createProject({ name: 'GuardProj', rootPath: repoDir })
+    const linkedWt = await core.createWorktree(proj.id, { slug: 'guard-wt' })
+    tempDirs.push(linkedWt.path)
     const tpl = core.saveRunbook({
       id: 'gated-two-step',
       name: '带门禁双步流程',
-      worktreeStrategy: 'main-read-only',
+      worktreeStrategy: 'existing-worktree',
       steps: [
         {
           id: 'step-a',
@@ -499,29 +522,39 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
     })
 
     // 1. Deterministic gate failure trips gate-failed and skips step 2
-    const run1 = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+    const run1 = await core.startRunbookRun({
+      templateId: tpl.id,
+      projectId: proj.id,
+      worktreePath: linkedWt.path
+    })
     const done1 = await core.runbooks.waitForRunCompletion(run1.id)
     expect(done1!.status).toBe('gate-failed')
     expect(done1!.steps[0]!.status).toBe('failed')
     expect(done1!.steps[0]!.checkResult?.ok).toBe(false)
     expect(done1!.steps[1]!.status).toBe('skipped')
 
-    // 2. Token budget circuit breaker trips budget-exceeded after step 1
+    // 2. Token budget circuit breaker trips budget-exceeded immediately after Step 1 settles usage
     checkShouldFail = false
     step1Tokens = 12_000
     const run2 = await core.startRunbookRun({
       templateId: tpl.id,
       projectId: proj.id,
+      worktreePath: linkedWt.path,
       maxTotalTokens: 5_000
     })
     const done2 = await core.runbooks.waitForRunCompletion(run2.id)
     expect(done2!.status).toBe('budget-exceeded')
-    expect(done2!.steps[0]!.status).toBe('completed')
+    expect(done2!.steps[0]!.status).toBe('failed')
+    expect(done2!.steps[0]!.checkResult).toBeNull()
     expect(done2!.steps[1]!.status).toBe('skipped')
 
     // 3. Live cancellation aborts active step turn and cancels remaining steps
     hangOnCodex = true
-    const run3 = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+    const run3 = await core.startRunbookRun({
+      templateId: tpl.id,
+      projectId: proj.id,
+      worktreePath: linkedWt.path
+    })
     await vi.waitFor(() => {
       const snap = core.getRunbookRun(run3.id)
       const sid = snap?.steps[0]?.sessionId
@@ -636,6 +669,7 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
   it('halts active Runbook when aborted externally via abortOrchestrationSubtree or abortTurn, cleans up unhandled step throws & deleted sessions, and sanitizes dotted step IDs', async () => {
     const dataRoot = makeTempDir('pb-v03-rb-extstop-data-')
     const repoDir = makeTempDir('pb-v03-rb-extstop-repo-')
+    initTempGitRepo(repoDir)
     let agyStep2Calls = 0
     let deleteSessionDuringStep1 = false
     let throwInCheckRunner = false
@@ -694,10 +728,12 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
     cores.push(core)
 
     const proj = core.createProject({ name: 'ExtStopProj', rootPath: repoDir })
+    const linkedWt = await core.createWorktree(proj.id, { slug: 'extstop-wt' })
+    tempDirs.push(linkedWt.path)
     const tpl = core.saveRunbook({
       id: 'ext-stop-two-step',
       name: '外部止损验证',
-      worktreeStrategy: 'main-read-only',
+      worktreeStrategy: 'existing-worktree',
       steps: [
         {
           id: 'v1..2', // must be sanitized to v1-2 so HandoffStore.write never rejects '..'
@@ -720,7 +756,11 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
     expect(tpl.steps[0]!.id).toBe('v1-2')
 
     // 1. External abort via abortOrchestrationSubtree while Step 1 is running
-    const runSubtree = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+    const runSubtree = await core.startRunbookRun({
+      templateId: tpl.id,
+      projectId: proj.id,
+      worktreePath: linkedWt.path
+    })
     await vi.waitFor(() => {
       const sid = core.getRunbookRun(runSubtree.id)?.steps[0]?.sessionId
       expect(sid && codexMock.isRunningInAdapter(sid)).toBe(true)
@@ -734,7 +774,11 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
     expect(agyStep2Calls).toBe(0)
 
     // 2. External abort via ChatPane abortTurn while Step 1 is running
-    const runTurnAbort = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+    const runTurnAbort = await core.startRunbookRun({
+      templateId: tpl.id,
+      projectId: proj.id,
+      worktreePath: linkedWt.path
+    })
     await vi.waitFor(() => {
       const sid = core.getRunbookRun(runTurnAbort.id)?.steps[0]?.sessionId
       expect(sid && codexMock.isRunningInAdapter(sid)).toBe(true)
@@ -752,7 +796,11 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
     const checkStarted = new Promise<void>((resolve) => {
       checkStartedResolve = resolve
     })
-    const runCheckAbort = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+    const runCheckAbort = await core.startRunbookRun({
+      templateId: tpl.id,
+      projectId: proj.id,
+      worktreePath: linkedWt.path
+    })
     await checkStarted
     await core.abortOrchestrationSubtree(core.getRunbookRun(runCheckAbort.id)!.orchestrationRootId!)
     const afterCheckAbort = await core.runbooks.waitForRunCompletion(runCheckAbort.id)
@@ -766,7 +814,11 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
 
     // 4. Unhandled exception inside checkRunner marks Step 1 failed (NOT stuck 'running') and skips Step 2
     throwInCheckRunner = true
-    const runCrash = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+    const runCrash = await core.startRunbookRun({
+      templateId: tpl.id,
+      projectId: proj.id,
+      worktreePath: linkedWt.path
+    })
     const afterCrash = await core.runbooks.waitForRunCompletion(runCrash.id)
     expect(afterCrash?.status).toBe('failed')
     expect(afterCrash?.steps[0]?.status).toBe('failed')
@@ -777,7 +829,11 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
 
     // 5. Session deleted mid-step halts Runbook cleanly instead of writing orphan handoff
     deleteSessionDuringStep1 = true
-    const runDel = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+    const runDel = await core.startRunbookRun({
+      templateId: tpl.id,
+      projectId: proj.id,
+      worktreePath: linkedWt.path
+    })
     const afterDel = await core.runbooks.waitForRunCompletion(runDel.id)
     expect(afterDel?.status).toBe('failed')
     expect(afterDel?.steps[0]?.status).toBe('failed')
@@ -786,7 +842,11 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
     deleteSessionDuringStep1 = false
 
     // 6. Sanitized step ID writes valid handoff and completes both steps
-    const runOk = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+    const runOk = await core.startRunbookRun({
+      templateId: tpl.id,
+      projectId: proj.id,
+      worktreePath: linkedWt.path
+    })
     const afterOk = await core.runbooks.waitForRunCompletion(runOk.id)
     expect(afterOk?.status).toBe('completed')
     expect(afterOk?.steps[0]?.handoffFileName).toBe('runbook-step-01-v1-2.md')
@@ -942,9 +1002,8 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
   it('executes real defaultRunCheckCommand via npm on Windows paths with spaces and Chinese characters, including mid-check cancellation', async () => {
     const dataRoot = makeTempDir('pb-v03-rb-realcheck-data-')
     const repoDir = makeTempDir('pb-v03-rb-中文 目录-')
-    fs.writeFileSync(
-      path.join(repoDir, 'package.json'),
-      JSON.stringify(
+    initTempGitRepo(repoDir, {
+      'package.json': JSON.stringify(
         {
           name: 'realcheck-demo',
           private: true,
@@ -956,9 +1015,8 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
         },
         null,
         2
-      ),
-      'utf8'
-    )
+      )
+    })
 
     const agyMock = createScriptedAdapter('agy', async () => ({
       reply: 'Step finished before real npm check',
@@ -974,12 +1032,16 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
     cores.push(core)
 
     const proj = core.createProject({ name: 'RealCheckProj', rootPath: repoDir })
+    const wtRoot = makeTempDir('pb-v03-rb-wt 中文 目录-')
+    core.updateSettings({ worktreeRootDir: wtRoot })
+    const linkedWt = await core.createWorktree(proj.id, { slug: 'realcheck-wt' })
+    tempDirs.push(linkedWt.path)
 
-    // 1. Passing real npm run typecheck on path with spaces + Chinese chars
+    // 1. Passing real npm run typecheck on isolated Worktree path with spaces + Chinese chars
     const passTpl = core.saveRunbook({
       id: 'real-check-pass',
       name: '真实 npm typecheck 通过',
-      worktreeStrategy: 'main-read-only',
+      worktreeStrategy: 'existing-worktree',
       steps: [
         {
           id: 's1',
@@ -992,7 +1054,11 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
         }
       ]
     })
-    const passStart = await core.startRunbookRun({ templateId: passTpl.id, projectId: proj.id })
+    const passStart = await core.startRunbookRun({
+      templateId: passTpl.id,
+      projectId: proj.id,
+      worktreePath: linkedWt.path
+    })
     const passDone = await core.runbooks.waitForRunCompletion(passStart.id)
     expect(passDone?.status).toBe('completed')
     expect(passDone?.steps[0]?.checkResult?.ok).toBe(true)
@@ -1003,7 +1069,7 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
     const failTpl = core.saveRunbook({
       id: 'real-check-fail',
       name: '真实 npm lint 门禁失败',
-      worktreeStrategy: 'main-read-only',
+      worktreeStrategy: 'existing-worktree',
       steps: [
         {
           id: 's1',
@@ -1023,7 +1089,11 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
         }
       ]
     })
-    const failStart = await core.startRunbookRun({ templateId: failTpl.id, projectId: proj.id })
+    const failStart = await core.startRunbookRun({
+      templateId: failTpl.id,
+      projectId: proj.id,
+      worktreePath: linkedWt.path
+    })
     const failDone = await core.runbooks.waitForRunCompletion(failStart.id)
     expect(failDone?.status).toBe('gate-failed')
     expect(failDone?.steps[0]?.checkResult?.ok).toBe(false)
@@ -1035,7 +1105,7 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
     const slowTpl = core.saveRunbook({
       id: 'real-check-cancel',
       name: '真实 npm test:run 中途取消',
-      worktreeStrategy: 'main-read-only',
+      worktreeStrategy: 'existing-worktree',
       steps: [
         {
           id: 's1',
@@ -1048,7 +1118,11 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
         }
       ]
     })
-    const slowStart = await core.startRunbookRun({ templateId: slowTpl.id, projectId: proj.id })
+    const slowStart = await core.startRunbookRun({
+      templateId: slowTpl.id,
+      projectId: proj.id,
+      worktreePath: linkedWt.path
+    })
     await vi.waitFor(() => {
       const snap = core.getRunbookRun(slowStart.id)
       expect(snap?.steps[0]?.summaryPreview).toContain('Step finished before real npm check')
@@ -1502,12 +1576,13 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
       templateId: 'builtin-dual-engine-review',
       projectId: 'p-skew'
     })
-    // Must remain registered in memory & persisted JSON instead of being evicted by the 200-item cap
+    // Must remain registered in memory & persisted JSON; MAX_RUNBOOK_HISTORY applies ONLY to
+    // completed history, so 1 active + 200 finished = 201 entries persisted without evicting active.
     expect(svc.getRunbookRun(started.id)?.status).toBe('running')
     const persistedOnDisk = JSON.parse(
       fs.readFileSync(paths.runbookRunsPath, 'utf8')
     ) as Array<{ id: string }>
-    expect(persistedOnDisk).toHaveLength(MAX_RUNBOOK_HISTORY)
+    expect(persistedOnDisk).toHaveLength(MAX_RUNBOOK_HISTORY + 1)
     expect(persistedOnDisk[0]?.id).toBe(started.id)
 
     const cancelled = await svc.cancelRunbookRun(started.id)
@@ -1730,14 +1805,14 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
       vi.useRealTimers()
     }
 
-    // 2. PatchbayCore.restoreBackupArchive rejects cleanly while a Runbook is inside post-check,
-    //    AND PatchbayCore.dispose() awaits real npm post-check process-tree teardown before returning!
+    // 2. PatchbayCore.restoreBackupArchive & removeWorktree reject cleanly while a Runbook is
+    //    inside post-check, getActiveTaskSummary counts it, AND PatchbayCore.dispose() awaits real
+    //    npm post-check process-tree teardown before returning!
     {
       const dataRoot = makeTempDir('pb-v03-rb-dispose-data-')
       const repoDir = makeTempDir('pb-v03-rb-dispose-中文 目录-')
-      fs.writeFileSync(
-        path.join(repoDir, 'package.json'),
-        JSON.stringify(
+      initTempGitRepo(repoDir, {
+        'package.json': JSON.stringify(
           {
             name: 'dispose-check',
             private: true,
@@ -1747,9 +1822,8 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
           },
           null,
           2
-        ),
-        'utf8'
-      )
+        )
+      })
 
       const agyMock = createScriptedAdapter('agy', async () => ({
         reply: 'Step done before slow real npm check',
@@ -1763,10 +1837,15 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
       cores.push(core)
 
       const proj = core.createProject({ name: 'DisposeCheckProj', rootPath: repoDir })
+      const wtRoot = makeTempDir('pb-v03-rb-dispose-wt-中文 目录-')
+      core.updateSettings({ worktreeRootDir: wtRoot })
+      const linkedWt = await core.createWorktree(proj.id, { slug: 'dispose-wt' })
+      tempDirs.push(linkedWt.path)
+
       const tpl = core.saveRunbook({
         id: 'dispose-real-check',
         name: 'Dispose Real Check',
-        worktreeStrategy: 'main-read-only',
+        worktreeStrategy: 'existing-worktree',
         steps: [
           {
             id: 's1',
@@ -1780,7 +1859,11 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
         ]
       })
 
-      const started = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+      const started = await core.startRunbookRun({
+        templateId: tpl.id,
+        projectId: proj.id,
+        worktreePath: linkedWt.path
+      })
       await vi.waitFor(() => {
         const snap = core.getRunbookRun(started.id)
         expect(snap?.steps[0]?.summaryPreview).toContain('Step done before slow real npm check')
@@ -1788,16 +1871,22 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
       // Let real npm spawn its child tree
       await new Promise((r) => setTimeout(r, 200))
 
-      // Active turn count is 0 during post-check, yet restoreBackupArchive MUST refuse while Runbook is active
-      expect(core.getActiveTaskSummary().totalActiveCount).toBe(0)
+      // Active turn count is 0 during post-check, yet getActiveTaskSummary MUST include the
+      // active Runbook, and BOTH restoreBackupArchive and removeWorktree MUST refuse!
+      expect(core.getActiveTaskSummary().totalActiveCount).toBe(1)
       expect(core.runbooks.hasActiveRuns()).toBe(true)
       await expect(core.restoreBackupArchive({ fileName: 'dummy.json.gz' })).rejects.toThrow(
         /活跃任务/
       )
+      await expect(
+        core.removeWorktree(proj.id, { worktreePath: linkedWt.path, force: true })
+      ).rejects.toThrow(/活跃 Runbook/)
 
       // Dispose directly WITHOUT manually calling cancelRunbookRun -> must tear down npm tree cleanly
       await core.dispose()
       cores.pop()
+      fs.rmSync(linkedWt.path, { recursive: true, force: true })
+      expect(fs.existsSync(linkedWt.path)).toBe(false)
       fs.rmSync(repoDir, { recursive: true, force: true })
       expect(fs.existsSync(repoDir)).toBe(false)
     }
@@ -1864,5 +1953,565 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
       fs.rmSync(ovfDir, { recursive: true, force: true })
       expect(fs.existsSync(ovfDir)).toBe(false)
     }
+  }, 30_000)
+
+  it('enforces Codex review security & lifecycle invariants (P0-1/P0-2/P0-3/P1-2/P1-3/P1-5/P1-6/P1-7/P1-8/P1-9/P1-10/P2-4)', async () => {
+    // P0-1: Zero-PID-reuse sweeper refuses to run without cryptographic envMarker and verifies instance keys
+    expect(buildWindowsOrphanSweepScript({ envMarker: 'bad', spawnedAtMs: Date.now() })).toBeNull()
+    const validScript = buildWindowsOrphanSweepScript({
+      envMarker: 'PATCHBAY_CMD_TREE_ID=0123456789abcdef0123456789abcdef',
+      spawnedAtMs: 1_766_800_000_000
+    })
+    expect(validScript).toContain('HasExactEnvEntry')
+    expect(validScript).toContain('$verifiedInstances')
+    expect(validScript).toContain('$id|$($pr.CreationDate.Ticks)')
+    expect(validScript).not.toContain('$walkedSeeds')
+    // Bare seed PIDs without envMarker must be a safe no-op (never kills unrelated PIDs)
+    await expect(sweepWindowsOrphanDescendants([999999], Date.now())).resolves.toBeUndefined()
+
+    // P0-2: main-read-only clamps postCheckPreset to 'none' AND check env strips host credentials
+    expect(clampRunbookPostCheckPreset('typecheck', 'main-read-only')).toBe('none')
+    expect(clampRunbookPostCheckPreset('test-run', 'create-isolated')).toBe('test-run')
+    const sanitizedEnv = buildSanitizedCheckEnv({
+      PATH: '/usr/bin',
+      SystemRoot: 'C:\\Windows',
+      TEMP: 'C:\\Temp',
+      OPENAI_API_KEY: 'sk-secret',
+      GITHUB_TOKEN: 'ghp_secret',
+      PATCHBAY_AUTH_SECRET: 'top-secret',
+      SESSION_COOKIE: 'sid=123',
+      DB_PASSWORD: 'pw',
+      NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org/'
+    })
+    expect(sanitizedEnv.PATH).toBe('/usr/bin')
+    expect(sanitizedEnv.SystemRoot).toBe('C:\\Windows')
+    expect(sanitizedEnv.NPM_CONFIG_REGISTRY).toBe('https://registry.npmjs.org/')
+    expect(sanitizedEnv.OPENAI_API_KEY).toBeUndefined()
+    expect(sanitizedEnv.GITHUB_TOKEN).toBeUndefined()
+    expect(sanitizedEnv.PATCHBAY_AUTH_SECRET).toBeUndefined()
+    expect(sanitizedEnv.SESSION_COOKIE).toBeUndefined()
+    expect(sanitizedEnv.DB_PASSWORD).toBeUndefined()
+
+    // Setup real Git monorepo for P0-2 runtime override, P0-3 mode ceiling, P1-2 historical abort,
+    // P1-3 delete during post-check, P1-5 single-step budget, P1-6 waiting-input, P1-7 monorepo cwd,
+    // P1-8 existing-worktree main rejection, P1-9 restoreBackupArchive mutex, P1-10 forceCleanupSync.
+    const dataRoot = makeTempDir('pb-v03-codex-audit-data-')
+    const monoRoot = makeTempDir('pb-v03-codex-mono-')
+    initTempGitRepo(monoRoot, {
+      'README.md': '# mono\n',
+      'packages/app/package.json': '{"name":"subapp","private":true}\n'
+    })
+    const subProjectDir = path.join(monoRoot, 'packages', 'app')
+
+    const seenCheckCwds: string[] = []
+    let releaseStep1Turn: (() => void) | null = null
+    let releaseStep2Turn: (() => void) | null = null
+    let hangStep1 = false
+    let hangStep2 = false
+    let emitQuestionOnStep1 = false
+    let stepTokens = 100
+    let deleteStep1DuringCheck = false
+    let syncKillCalled = false
+    let coreRef: PatchbayCore | null = null
+
+    const codexAdapter: IAgentAdapter = {
+      engine: 'codex',
+      supportsSteer: true,
+      async ensureSession(p) {
+        return p.externalSessionId ?? `ext-codex-${p.sessionId}`
+      },
+      async sendPrompt(p, cb) {
+        cb.onEvent(p.sessionId, { type: 'turn.started', turnId: `t-${p.sessionId}` })
+        if (hangStep1) {
+          await new Promise<void>((resolve) => {
+            releaseStep1Turn = resolve
+          })
+          cb.onEvent(p.sessionId, {
+            type: 'turn.completed',
+            turnId: `t-${p.sessionId}`,
+            stopReason: 'end_turn',
+            usage: {
+              engine: 'codex',
+              inputTokens: stepTokens,
+              outputTokens: 0,
+              cachedReadTokens: 0,
+              cachedWriteTokens: 0,
+              reasoningTokens: 0,
+              totalTokens: stepTokens
+            }
+          })
+          return
+        }
+        if (emitQuestionOnStep1) {
+          cb.onEvent(p.sessionId, {
+            type: 'questions.updated',
+            requestId: `q-${p.sessionId}`,
+            questions: [
+              {
+                id: 'q1',
+                header: '确认',
+                question: '是否继续？',
+                options: ['是']
+              }
+            ]
+          })
+        }
+        cb.onEvent(p.sessionId, { type: 'text.delta', text: 'Codex step done' })
+        cb.onEvent(p.sessionId, {
+          type: 'turn.completed',
+          turnId: `t-${p.sessionId}`,
+          stopReason: 'end_turn',
+          usage: {
+            engine: 'codex',
+            inputTokens: stepTokens,
+            outputTokens: 0,
+            cachedReadTokens: 0,
+            cachedWriteTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: stepTokens
+          }
+        })
+      },
+      async respondApproval() {},
+      async setMode() {},
+      async abortTurn() {
+        releaseStep1Turn?.()
+      },
+      async compactSession() {
+        return { method: 'mock' }
+      },
+      async closeSession() {},
+      async disposeAll() {
+        releaseStep1Turn?.()
+      }
+    }
+
+    let agyRunCount = 0
+    const agyMock = createScriptedAdapter('agy', async () => {
+      agyRunCount += 1
+      if (hangStep2) {
+        await new Promise<void>((resolve) => {
+          releaseStep2Turn = resolve
+        })
+      }
+      return { reply: 'AGY step 2 done', tokens: 100 }
+    })
+
+    const core = new PatchbayCore({
+      dataRoot,
+      inMemoryDb: true,
+      adapters: { codex: codexAdapter, agy: agyMock.adapter },
+      runbookCheckRunner: async ({ preset, cwd, signal, onSpawn }) => {
+        seenCheckCwds.push(cwd)
+        onSpawn?.({
+          pid: 424242,
+          forceKillSync: () => {
+            syncKillCalled = true
+          }
+        })
+        if (deleteStep1DuringCheck && coreRef) {
+          const running = coreRef.listRunbookRuns().find((r) => r.status === 'running')
+          const sid = running?.steps[0]?.sessionId
+          if (sid) {
+            // Delete the active session asynchronously while post-check is in flight
+            void coreRef.deleteSession(sid)
+            await new Promise<void>((resolve) => {
+              if (signal.aborted) return resolve()
+              signal.addEventListener('abort', () => resolve(), { once: true })
+            })
+            return { preset, ok: true, exitCode: 0, durationMs: 5, outputTail: 'aborted-on-delete' }
+          }
+        }
+        return { preset, ok: true, exitCode: 0, durationMs: 5, outputTail: 'PASS' }
+      }
+    })
+    coreRef = core
+    cores.push(core)
+
+    const monoProj = core.createProject({ name: 'MonoApp', rootPath: subProjectDir })
+    const wtRoot = makeTempDir('pb-v03-codex-wt-')
+    core.updateSettings({ worktreeRootDir: wtRoot })
+    const linkedWt = await core.createWorktree(monoProj.id, { slug: 'mono-wt' })
+    tempDirs.push(linkedWt.path)
+
+    // P1-8: existing-worktree MUST reject main repository / main worktree binding
+    await expect(
+      core.startRunbookRun({
+        templateId: 'builtin-worktree-audit',
+        projectId: monoProj.id,
+        worktreeStrategy: 'existing-worktree',
+        worktreePath: monoRoot
+      })
+    ).rejects.toThrow(/主仓库|bare/)
+
+    // P0-2 runtime override: launching a gated template with main-read-only MUST NOT run checkRunner
+    const gatedTpl = core.saveRunbook({
+      id: 'codex-audit-gated',
+      name: 'Monorepo 门禁测试',
+      worktreeStrategy: 'existing-worktree',
+      steps: [
+        {
+          id: 'step-1',
+          title: 'Step 1',
+          engine: 'codex',
+          mode: 'read-only',
+          promptTemplate: 'Run step 1',
+          postCheckPreset: 'typecheck',
+          stopOnCheckFailure: true
+        },
+        {
+          id: 'step-2',
+          title: 'Step 2',
+          engine: 'agy',
+          mode: 'approve-edits',
+          promptTemplate: 'Run step 2'
+        }
+      ],
+      guardrails: { maxDurationMs: 600_000, maxTotalTokens: 10_000 }
+    })
+
+    const roOverride = await core.startRunbookRun({
+      templateId: gatedTpl.id,
+      projectId: monoProj.id,
+      worktreeStrategy: 'main-read-only'
+    })
+    const roDone = await core.runbooks.waitForRunCompletion(roOverride.id)
+    expect(roDone?.status).toBe('completed')
+    expect(seenCheckCwds).toHaveLength(0)
+
+    // P1-7: Monorepo subdirectory project runs post-check inside <worktree>/packages/app
+    const monoRun = await core.startRunbookRun({
+      templateId: gatedTpl.id,
+      projectId: monoProj.id,
+      worktreePath: linkedWt.path
+    })
+    const monoDone = await core.runbooks.waitForRunCompletion(monoRun.id)
+    expect(monoDone?.status).toBe('completed')
+    expect(seenCheckCwds).toHaveLength(1)
+    expect(path.resolve(seenCheckCwds[0]!)).toBe(path.resolve(linkedWt.path, 'packages', 'app'))
+
+    // P0-3: Runtime mode ceiling rejects setSessionMode escalation above step's effectiveMode
+    hangStep1 = true
+    const ceilRun = await core.startRunbookRun({
+      templateId: gatedTpl.id,
+      projectId: monoProj.id,
+      worktreePath: linkedWt.path
+    })
+    await vi.waitFor(
+      () => {
+        expect(core.getRunbookRun(ceilRun.id)?.steps[0]?.sessionId).toBeTruthy()
+        expect(releaseStep1Turn).not.toBeNull()
+      },
+      { timeout: 5_000 }
+    )
+    const ceilStep1Sid = core.getRunbookRun(ceilRun.id)!.steps[0]!.sessionId!
+    await expect(core.setSessionMode(ceilStep1Sid, 'turbo')).rejects.toThrow(/权限已锁定上限/)
+    await expect(core.setSessionMode(ceilStep1Sid, 'approve-edits')).rejects.toThrow(/权限已锁定上限/)
+    releaseStep1Turn!()
+    releaseStep1Turn = null
+    hangStep1 = false
+    const ceilDone = await core.runbooks.waitForRunCompletion(ceilRun.id)
+    expect(ceilDone?.status).toBe('completed')
+    // Unlocked again after step finishes
+    await expect(core.setSessionMode(ceilStep1Sid, 'approve-edits')).resolves.toMatchObject({
+      mode: 'approve-edits'
+    })
+
+    // P1-2: abortTurn on ALREADY-FINISHED Step 1 while Step 2 is running MUST NOT cancel Step 2
+    hangStep2 = true
+    const histRun = await core.startRunbookRun({
+      templateId: gatedTpl.id,
+      projectId: monoProj.id,
+      worktreePath: linkedWt.path
+    })
+    await vi.waitFor(
+      () => {
+        const snap = core.getRunbookRun(histRun.id)
+        expect(snap?.steps[0]?.status).toBe('completed')
+        expect(snap?.steps[1]?.status).toBe('running')
+        expect(releaseStep2Turn).not.toBeNull()
+      },
+      { timeout: 5_000 }
+    )
+    const histStep1Sid = core.getRunbookRun(histRun.id)!.steps[0]!.sessionId!
+    await core.abortTurn(histStep1Sid)
+    expect(core.getRunbookRun(histRun.id)?.status).toBe('running')
+    releaseStep2Turn!()
+    releaseStep2Turn = null
+    hangStep2 = false
+    const histDone = await core.runbooks.waitForRunCompletion(histRun.id)
+    expect(histDone?.status).toBe('completed')
+
+    // P1-3: Deleting Step 1 session during async post-check halts cleanly & NEVER recreates session dir
+    agyRunCount = 0
+    deleteStep1DuringCheck = true
+    const delCheckRun = await core.startRunbookRun({
+      templateId: gatedTpl.id,
+      projectId: monoProj.id,
+      worktreePath: linkedWt.path
+    })
+    const delCheckDone = await core.runbooks.waitForRunCompletion(delCheckRun.id)
+    deleteStep1DuringCheck = false
+    expect(delCheckDone?.status).toBe('failed')
+    expect(delCheckDone?.steps[0]?.status).toBe('failed')
+    expect(delCheckDone?.steps[0]?.handoffFileName).toBeNull()
+    expect(delCheckDone?.steps[1]?.status).toBe('skipped')
+    expect(agyRunCount).toBe(0)
+    const deletedSid = delCheckDone!.steps[0]!.sessionId!
+    await vi.waitFor(() => {
+      expect(fs.existsSync(core.paths.sessionDir(deletedSid))).toBe(false)
+    })
+
+    // P1-5: Single-step Runbook exceeding maxTotalTokens MUST settle as budget-exceeded (NOT completed)
+    // and skip postCheckPreset
+    const singleTpl = core.saveRunbook({
+      id: 'single-step-budget',
+      name: '单步 Token 预算',
+      worktreeStrategy: 'existing-worktree',
+      steps: [
+        {
+          id: 'only',
+          title: 'Only Step',
+          engine: 'codex',
+          mode: 'read-only',
+          promptTemplate: 'Run',
+          postCheckPreset: 'typecheck'
+        }
+      ],
+      guardrails: { maxDurationMs: 600_000, maxTotalTokens: 1_000 }
+    })
+    const checkCountBefore = seenCheckCwds.length
+    stepTokens = 2_000
+    const singleBudgetRun = await core.startRunbookRun({
+      templateId: singleTpl.id,
+      projectId: monoProj.id,
+      worktreePath: linkedWt.path
+    })
+    const singleBudgetDone = await core.runbooks.waitForRunCompletion(singleBudgetRun.id)
+    stepTokens = 100
+    expect(singleBudgetDone?.status).toBe('budget-exceeded')
+    expect(singleBudgetDone?.steps[0]?.status).toBe('failed')
+    expect(seenCheckCwds.length).toBe(checkCountBefore)
+
+    // P1-6: waiting-input status MUST halt Runbook instead of auto-advancing to Step 2
+    agyRunCount = 0
+    emitQuestionOnStep1 = true
+    const waitInputRun = await core.startRunbookRun({
+      templateId: gatedTpl.id,
+      projectId: monoProj.id,
+      worktreePath: linkedWt.path
+    })
+    const waitInputDone = await core.runbooks.waitForRunCompletion(waitInputRun.id)
+    emitQuestionOnStep1 = false
+    expect(waitInputDone?.status).toBe('failed')
+    expect(waitInputDone?.steps[0]?.status).toBe('failed')
+    expect(waitInputDone?.steps[0]?.error).toContain('waiting-input')
+    expect(waitInputDone?.steps[1]?.status).toBe('skipped')
+    expect(agyRunCount).toBe(0)
+
+    // P1-9 & P2-4: Bidirectional restoreBackupArchive mutex + MAX_CONCURRENT_RUNBOOKS cap
+    const guardData = makeTempDir('pb-v03-mutex-data-')
+    const guardPaths = createPatchbayPaths(guardData)
+    guardPaths.ensureBaseDirs()
+    let restoringFlag = true
+    let releaseCreateWt: (() => void) | null = null
+    const mutexSvc = new RunbookService({
+      paths: guardPaths,
+      repo: {
+        getProject: () => ({
+          id: 'p-m',
+          groupId: null,
+          name: 'MutexProj',
+          rootPath: monoRoot,
+          vcsType: 'git',
+          sortOrder: 0,
+          defaultEngine: 'codex',
+          defaultModel: null,
+          defaultMode: null,
+          createdAt: 1
+        }),
+        getSession: () => null,
+        getSessionUsageSummary: () => ({
+          sessionId: 'x',
+          turnCount: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 0,
+          cacheHitRate: 0,
+          latestContextUsed: null,
+          latestContextWindow: null
+        })
+      },
+      createSession: () => {
+        throw new Error('should not run')
+      },
+      sendPrompt: async () => {},
+      readSessionMessages: () => [],
+      handoffs: {
+        write: () => {
+          throw new Error('unused')
+        }
+      },
+      recordOrchestrationDispatch: () => {},
+      listWorktrees: async () => [],
+      createWorktree: async () => {
+        await new Promise<void>((resolve) => {
+          releaseCreateWt = resolve
+        })
+        throw new Error('aborted-wt')
+      },
+      abortOrchestrationSubtree: async () => {},
+      abortTurn: async () => {},
+      isRestoringBackup: () => restoringFlag
+    })
+    await expect(
+      mutexSvc.startRunbookRun({ templateId: 'builtin-dual-engine-review', projectId: 'p-m' })
+    ).rejects.toThrow(/备份还原/)
+    // During async createWorktree, hasActiveRuns() & isProjectInUse() MUST already be true
+    restoringFlag = false
+    const pendingLaunch = mutexSvc.startRunbookRun({
+      templateId: 'builtin-worktree-audit',
+      projectId: 'p-m'
+    })
+    expect(mutexSvc.hasActiveRuns()).toBe(true)
+    expect(mutexSvc.isProjectInUse('p-m')).toBe(true)
+    releaseCreateWt!()
+    await expect(pendingLaunch).rejects.toThrow(/aborted-wt/)
+    expect(mutexSvc.hasActiveRuns()).toBe(false)
+    expect(MAX_CONCURRENT_RUNBOOKS).toBe(16)
+    mutexSvc.dispose()
+
+    // P1-10: forceCleanupSync synchronously invokes tracked check handle forceKillSync
+    const syncSvc = new RunbookService({
+      paths: guardPaths,
+      repo: {
+        getProject: () => ({
+          id: 'p-s',
+          groupId: null,
+          name: 'SyncKill',
+          rootPath: monoRoot,
+          vcsType: 'git',
+          sortOrder: 0,
+          defaultEngine: 'codex',
+          defaultModel: null,
+          defaultMode: null,
+          createdAt: 1
+        }),
+        getSession: (id) => ({
+          id,
+          projectId: 'p-s',
+          groupId: null,
+          title: 'S',
+          engine: 'codex',
+          externalSessionId: null,
+          model: null,
+          mode: 'read-only',
+          status: 'idle',
+          unread: false,
+          pinned: false,
+          neverExpire: false,
+          sortOrder: 0,
+          tags: [],
+          parentSessionId: null,
+          handoffPath: null,
+          lastActiveAt: 1,
+          archivedAt: null,
+          createdAt: 1
+        }),
+        getSessionUsageSummary: () => ({
+          sessionId: 'x',
+          turnCount: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 0,
+          cacheHitRate: 0,
+          latestContextUsed: null,
+          latestContextWindow: null
+        })
+      },
+      createSession: () => ({
+        id: 'sync-s1',
+        projectId: 'p-s',
+        groupId: null,
+        title: 'S',
+        engine: 'codex',
+        externalSessionId: null,
+        model: null,
+        mode: 'read-only',
+        status: 'idle',
+        unread: false,
+        pinned: false,
+        neverExpire: false,
+        sortOrder: 0,
+        tags: [],
+        parentSessionId: null,
+        handoffPath: null,
+        lastActiveAt: 1,
+        archivedAt: null,
+        createdAt: 1
+      }),
+      sendPrompt: async () => {},
+      readSessionMessages: () => [],
+      handoffs: {
+        write: (sid, fileName) => ({
+          sessionId: sid,
+          fileName,
+          filePath: path.join(guardData, fileName),
+          size: 1,
+          updatedAt: 1
+        })
+      },
+      recordOrchestrationDispatch: () => {},
+      listWorktrees: async () => [linkedWt],
+      createWorktree: async () => linkedWt,
+      abortOrchestrationSubtree: async () => {},
+      abortTurn: async () => {},
+      runCheckCommand: async ({ preset, signal, onSpawn }) => {
+        onSpawn?.({
+          pid: 999111,
+          forceKillSync: () => {
+            syncKillCalled = true
+          }
+        })
+        await new Promise<void>((resolve) => {
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+        return { preset, ok: false, exitCode: 1, durationMs: 1, outputTail: 'aborted' }
+      }
+    })
+    syncKillCalled = false
+    const syncTpl = syncSvc.saveRunbook({
+      id: 'sync-kill-tpl',
+      name: 'Sync Kill',
+      worktreeStrategy: 'existing-worktree',
+      steps: [
+        {
+          id: 's1',
+          title: 'S1',
+          engine: 'codex',
+          mode: 'read-only',
+          promptTemplate: 'Run',
+          postCheckPreset: 'typecheck'
+        }
+      ]
+    })
+    await syncSvc.startRunbookRun({
+      templateId: syncTpl.id,
+      projectId: 'p-s',
+      worktreePath: linkedWt.path
+    })
+    await vi.waitFor(() => {
+      expect(syncSvc.hasActiveRuns()).toBe(true)
+    })
+    // Wait a tick for checkRunner onSpawn to register handle
+    await new Promise((r) => setTimeout(r, 20))
+    syncSvc.forceCleanupSync()
+    expect(syncKillCalled).toBe(true)
   }, 30_000)
 })

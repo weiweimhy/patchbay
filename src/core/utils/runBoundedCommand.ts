@@ -5,7 +5,11 @@ import {
 } from 'node:child_process'
 import crypto from 'node:crypto'
 import type { Readable } from 'node:stream'
-import { sweepWindowsOrphanDescendants, terminateProcessTree } from './processTree'
+import {
+  sweepWindowsOrphanDescendants,
+  terminateProcessTree,
+  terminateProcessTreeSync
+} from './processTree'
 import { resolveTrustedExecutableAsync } from './resolveExecutable'
 
 export const DEFAULT_BOUNDED_CMD_TIMEOUT_MS = 10_000
@@ -19,6 +23,12 @@ export interface BoundedCommandChild {
   kill(signal?: NodeJS.Signals): boolean
   on(event: 'error', listener: (error: Error) => void): this
   on(event: 'close', listener: (code: number | null, signal: NodeJS.Signals | null) => void): this
+  once?(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): this
+}
+
+export interface BoundedCommandHandle {
+  readonly pid?: number
+  forceKillSync(): void
 }
 
 export interface BoundedCommandOptions {
@@ -28,6 +38,7 @@ export interface BoundedCommandOptions {
   cwd?: string
   env?: NodeJS.ProcessEnv
   signal?: AbortSignal
+  onSpawn?: (handle: BoundedCommandHandle) => void
   spawnFn?: (
     command: string,
     args: string[],
@@ -86,6 +97,7 @@ export async function runBoundedCommand(
   return new Promise<BoundedCommandResult>((resolve) => {
     let settled = false
     let terminating = false
+    let childExited = false
     let childClosed = false
     let timedOut = false
     let aborted = false
@@ -97,7 +109,7 @@ export async function runBoundedCommand(
     const spawnedAtMs = Date.now()
     const winTreeToken =
       process.platform === 'win32' && !options.spawnFn && !options.killProcessTree
-        ? crypto.randomBytes(12).toString('hex')
+        ? crypto.randomBytes(16).toString('hex')
         : null
     const closeWaiters: Array<() => void> = []
 
@@ -157,6 +169,28 @@ export async function runBoundedCommand(
       return
     }
 
+    if (!options.spawnFn && typeof child.once === 'function') {
+      child.once('exit', () => {
+        childExited = true
+      })
+    }
+
+    if (options.onSpawn) {
+      try {
+        options.onSpawn({
+          pid: child.pid,
+          forceKillSync: () => {
+            if (settled || childClosed || childExited) return
+            terminateProcessTreeSync(child.pid, () => child.kill('SIGKILL'), {
+              timeoutMs: 1_500
+            })
+          }
+        })
+      } catch {
+        // Ignore observer callback errors
+      }
+    }
+
     let timer: NodeJS.Timeout | undefined
     let onAbort: (() => void) | undefined
 
@@ -210,32 +244,27 @@ export async function runBoundedCommand(
           return
         }
         if (process.platform === 'win32' && !options.killProcessTree) {
-          const killedPids = new Set<number>()
-          if (child.pid && Number.isSafeInteger(child.pid) && child.pid > 0) {
-            killedPids.add(child.pid)
+          // Only invoke taskkill while the direct child process has not yet exited,
+          // ensuring we never target a recycled PID after direct-child teardown.
+          if (!childExited) {
+            await terminateProcessTree(child.pid, () => child.kill('SIGKILL'), {
+              timeoutMs: 2_000
+            })
           }
-          await terminateProcessTree(child.pid, () => child.kill('SIGKILL'), {
-            onKilledPids: (pids) => {
-              for (const p of pids) killedPids.add(p)
-            }
-          })
           // Wait briefly for OS kernel teardown & pipe EOF ('close') on the happy kill path (~1-5ms).
           if (!childClosed) {
             await waitForChildClose(80)
           }
           // If 'close' still hasn't fired, an intermediate parent likely spawned a grandchild
-          // between taskkill's snapshot and TerminateProcess; escalate in two tiers:
-          // Tier 1: fast PPID-chain sweep (zero C# compilation);
-          // Tier 2: exact PEB env-marker sweep if an intermediate parent died before being observed.
-          if (!childClosed && killedPids.size > 0) {
-            await sweepWindowsOrphanDescendants([...killedPids], spawnedAtMs)
-            await waitForChildClose(150)
-          }
+          // between taskkill's snapshot and TerminateProcess (or exited before taskkill ran).
+          // Sweep ONLY processes positively verified via the exact 128-bit PEB env marker so
+          // Windows PID reuse can never kill unrelated processes.
           if (!childClosed && winTreeToken) {
-            await sweepWindowsOrphanDescendants([...killedPids], spawnedAtMs, {
-              envMarker: `PATCHBAY_CMD_TREE_ID=${winTreeToken}`
+            await sweepWindowsOrphanDescendants([], spawnedAtMs, {
+              envMarker: `PATCHBAY_CMD_TREE_ID=${winTreeToken}`,
+              timeoutMs: 2_200
             })
-            await waitForChildClose(2_500)
+            await waitForChildClose(800)
           }
           return
         }
@@ -291,12 +320,14 @@ export async function runBoundedCommand(
     })
 
     child.on('error', (err) => {
+      childExited = true
       markClosed()
       if (terminating || overflowed || timedOut || aborted) return
       finish(1, err.message || 'Command failed')
     })
 
     child.on('close', (code) => {
+      childExited = true
       markClosed()
       if (terminating || overflowed || timedOut || aborted) return
       const exitCode = typeof code === 'number' ? code : 1

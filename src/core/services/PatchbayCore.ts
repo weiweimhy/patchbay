@@ -236,6 +236,7 @@ export class PatchbayCore {
   private readonly nowFn: () => number
   private disposePromise: Promise<void> | null = null
   private dbClosed = false
+  private restoringBackup = false
 
   constructor(options?: PatchbayCoreOptions) {
     this.nowFn = options?.now ?? (() => Date.now())
@@ -502,6 +503,7 @@ export class PatchbayCore {
       isDeletingProject: (projectId) => this.sessionLifecycle.isDeletingProject(projectId),
       isSwitchingEngine: (sessionId) => this.sessionLifecycle.isSwitchingEngine(sessionId),
       isWorktreeRemoving: (worktreePath) => this.sessionLifecycle.isWorktreeRemoving(worktreePath),
+      getSessionModeCeiling: (sessionId) => this.runbooks?.getActiveStepModeCeiling(sessionId) ?? null,
       getClosingBaseline: (sessionId) => this.sessionDiffCoordinator.getClosingBaseline(sessionId),
       finalizeTurnBaselines: (sessionId, opts) => this.finalizeTurnBaselines(sessionId, opts),
       emitSessionEvent: (sessionId, event) => this.emitSessionEvent(sessionId, event),
@@ -570,6 +572,12 @@ export class PatchbayCore {
         this.modelsBySession.clear()
         this.rateLimitBySession.clear()
       },
+      isRunbookUsingProject: (pid) => this.runbooks?.isProjectInUse(pid) ?? false,
+      isRunbookUsingWorktree: (wt) => this.runbooks?.isWorktreeInUse(wt) ?? false,
+      onSessionDeleting: (sid) => this.runbooks?.notifySessionDeleting(sid),
+      waitRunbookSessionReleased: (sid) => this.runbooks?.waitForSessionReleased(sid) ?? Promise.resolve(),
+      onProjectDeleting: (pid) => this.runbooks?.notifyProjectDeleting(pid),
+      waitRunbookProjectReleased: (pid) => this.runbooks?.waitForProjectReleased(pid) ?? Promise.resolve(),
       sendPrompt: (input, opts) => this.sendPrompt(input, opts),
       resolveSessionWorkRoot: this.worktreeRoots.resolveSessionWorkRoot,
       resolveValidatedProjectWorkRoot: this.worktreeRoots.resolveProjectWorkRoot,
@@ -602,10 +610,13 @@ export class PatchbayCore {
       recordOrchestrationDispatch: (sid, meta) => this.orchestration.recordDispatch(sid, meta),
       listWorktrees: (pid, opts) => this.sessionLifecycle.listWorktrees(pid, opts),
       createWorktree: (pid, input) => this.sessionLifecycle.createWorktree(pid, input),
+      resolveSessionWorkRoot: this.worktreeRoots.resolveSessionWorkRoot,
       abortOrchestrationSubtree: (rootId) => this.orchestration.abortOrchestrationSubtree(rootId),
       abortTurn: (sid) => this.turnExecution.abortTurn(sid),
       isDeletingProject: (pid) => this.sessionLifecycle.isDeletingProject(pid),
+      isDeletingSession: (sid) => this.sessionLifecycle.isDeletingSession(sid),
       isWorktreeRemoving: (wt) => this.sessionLifecycle.isWorktreeRemoving(wt),
+      isRestoringBackup: () => this.restoringBackup,
       ...(options?.runbookCheckRunner ? { runCheckCommand: options.runbookCheckRunner } : {}),
       now: this.nowFn
     })
@@ -674,7 +685,9 @@ export class PatchbayCore {
   } {
     const waitingSessionIds = this.approvalPolicy.getWaitingApprovalSessionIds()
     const runningSessionIds = this.turnExecution.getRunningSessionIds(waitingSessionIds)
-    const runningCount = runningSessionIds.size
+    const counted = new Set<string>([...waitingSessionIds, ...runningSessionIds])
+    const extraRunbookCount = this.runbooks?.countActiveRunsWithoutTurn(counted) ?? 0
+    const runningCount = runningSessionIds.size + extraRunbookCount
     const waitingApprovalCount = waitingSessionIds.size
     return {
       runningCount,
@@ -1080,12 +1093,12 @@ export class PatchbayCore {
   }
 
   async abortTurn(sessionId: string): Promise<void> {
-    this.runbooks?.notifyExternalSubtreeAbort([sessionId], '步骤会话回合已被外部中止')
+    this.runbooks?.notifyExternalTurnAbort(sessionId, '步骤会话回合已被外部中止')
     return this.turnExecution.abortTurn(sessionId)
   }
 
   async forceStopSession(sessionId: string): Promise<void> {
-    this.runbooks?.notifyExternalSubtreeAbort([sessionId], '步骤会话已被强制停止')
+    this.runbooks?.notifyExternalTurnAbort(sessionId, '步骤会话已被强制停止')
     return this.turnExecution.forceStopSession(sessionId)
   }
 
@@ -1516,45 +1529,56 @@ export class PatchbayCore {
 
   async restoreBackupArchive(source?: RestoreBackupSource): Promise<RestoreBackupResult> {
     this.assertNotClosing()
-    if (
-      this.getActiveTaskSummary().totalActiveCount > 0 ||
-      this.sessionLifecycle.hasSwitchingEngineSessions() ||
-      this.turnExecution.hasAnyInFlightLifecycleWork() ||
-      this.runbooks.hasActiveRuns()
-    ) {
-      throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
+    if (this.restoringBackup) {
+      throw new Error('正在执行备份还原，请勿重复操作。')
     }
     if (!source || (!source.fileName && !source.filePath)) {
       throw new Error('未指定待还原的备份文件。')
     }
-    await this.ttl.waitForIdle()
-    await this.messageStore.waitForIdle()
-    await this.sessionDiffCoordinator.drainAndClearOnDispose(2000)
-    const preRestoreSessions = this.repo.listSessions()
-    const result = await this.backup.restoreFromArchive(source)
-    if (result.hotReloaded) {
-      // Immediately invalidate pending pairing tickets and terminate active remote gateway sockets
-      // so pre-restore online devices cannot issue RPCs against the newly restored database.
-      this.pairing.clearPendingPairingTicket()
-      await this.gateway.stop().catch(() => {
-        this.gateway.forceStopSync()
-      })
-      await this.sessionLifecycle.resetWorkspaceAfterBackupRestore(preRestoreSessions)
-      const refreshedSettings = this.settings.get()
-      for (const listener of this.settingsListeners) {
-        try {
-          listener(refreshedSettings)
-        } catch (err) {
-          // Ignore individual listener failures
-          this.diagnostics.debugThrottled(
-            'core.settings-listener.error',
-            { phase: 'restore-backup', ...formatDiagnosticError(err) },
-            'core.settings-listener.error'
-          )
+    this.restoringBackup = true
+    try {
+      if (
+        this.getActiveTaskSummary().totalActiveCount > 0 ||
+        this.sessionLifecycle.hasSwitchingEngineSessions() ||
+        this.turnExecution.hasAnyInFlightLifecycleWork() ||
+        this.runbooks.hasActiveRuns()
+      ) {
+        throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
+      }
+      await this.ttl.waitForIdle()
+      await this.messageStore.waitForIdle()
+      await this.sessionDiffCoordinator.drainAndClearOnDispose(2000)
+      if (this.runbooks.hasActiveRuns()) {
+        throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
+      }
+      const preRestoreSessions = this.repo.listSessions()
+      const result = await this.backup.restoreFromArchive(source)
+      if (result.hotReloaded) {
+        // Immediately invalidate pending pairing tickets and terminate active remote gateway sockets
+        // so pre-restore online devices cannot issue RPCs against the newly restored database.
+        this.pairing.clearPendingPairingTicket()
+        await this.gateway.stop().catch(() => {
+          this.gateway.forceStopSync()
+        })
+        await this.sessionLifecycle.resetWorkspaceAfterBackupRestore(preRestoreSessions)
+        const refreshedSettings = this.settings.get()
+        for (const listener of this.settingsListeners) {
+          try {
+            listener(refreshedSettings)
+          } catch (err) {
+            // Ignore individual listener failures
+            this.diagnostics.debugThrottled(
+              'core.settings-listener.error',
+              { phase: 'restore-backup', ...formatDiagnosticError(err) },
+              'core.settings-listener.error'
+            )
+          }
         }
       }
+      return result
+    } finally {
+      this.restoringBackup = false
     }
-    return result
   }
 
   startBackupMaintenance(patrolIntervalMs = 30 * 60 * 1000): void {
@@ -1645,7 +1669,7 @@ export class PatchbayCore {
             () => this.modelDiscovery?.dispose?.(), () => this.codexQuota?.dispose?.(),
             () => this.terminals.disposeAllAsync(), () => this.adapters.agy.disposeAll(),
             () => this.adapters.codex.disposeAll(), () => this.backup.waitForIdle(),
-            () => this.messageStore.waitForIdle(), () => this.ttl.waitForIdle(), () => this.runbooks.waitForIdle()
+            () => this.messageStore.waitForIdle(), () => this.ttl.waitForIdle(), () => this.runbooks.waitForIdle(3_500)
           ].map((fn) => Promise.resolve().then(fn))
         )
         await this.sessionDiffCoordinator.drainAndClearOnDispose(2000)
@@ -1661,7 +1685,7 @@ export class PatchbayCore {
       clearInterval(this.backupPatrolTimer)
       this.backupPatrolTimer = null
     }
-    this.runbooks.dispose()
+    this.runbooks.forceCleanupSync()
     this.sessionLifecycle.dispose()
     this.turnWatchdog.dispose()
     this.probe?.disposeSync?.()

@@ -21,12 +21,14 @@ import type {
 } from '@shared/types'
 import type { HandoffStore } from '../handoff/HandoffStore'
 import type { PatchbayPaths } from '../paths'
-import { runBoundedCommand } from '../utils/runBoundedCommand'
+import { runBoundedCommand, type BoundedCommandHandle } from '../utils/runBoundedCommand'
 import { normalizeWorktreePathKey } from '../vcs/GitWorktreeService'
 import {
   BUILTIN_RUNBOOK_TEMPLATES,
+  clampRunbookPostCheckPreset,
   clampRunbookStepMode,
   isBuiltinRunbookId,
+  MAX_CONCURRENT_RUNBOOKS,
   MAX_RUNBOOK_HISTORY,
   normalizeRunbookGuardrails,
   renderRunbookStepPrompt,
@@ -41,6 +43,7 @@ export interface RunbookCheckRunner {
     cwd: string
     signal: AbortSignal
     timeoutMs?: number
+    onSpawn?: (handle: BoundedCommandHandle) => void
   }): Promise<RunbookCheckResult>
 }
 
@@ -73,20 +76,32 @@ export interface RunbookServiceDeps {
     options?: { includeStatus?: boolean }
   ): Promise<WorktreeInfo[]>
   createWorktree(projectId: string, input?: CreateWorktreeInput): Promise<WorktreeInfo>
+  resolveSessionWorkRoot?: (session: Session, project: Project) => Promise<string>
   abortOrchestrationSubtree(rootSessionId: string): Promise<unknown>
   abortTurn(sessionId: string): Promise<void>
   isDeletingProject?: (projectId: string) => boolean
+  isDeletingSession?: (sessionId: string) => boolean
   isWorktreeRemoving?: (worktreePath: string | null | undefined) => boolean
+  isRestoringBackup?: () => boolean
   runCheckCommand?: RunbookCheckRunner
   now?: () => number
 }
 
+interface StartingRunReservation {
+  projectId: string
+  worktreeKey: string | null
+}
+
 interface ActiveRunControl {
+  projectId: string
+  worktreeKey: string | null
   cancelled: boolean
   cancelReason: string | null
+  deletedTargetReason: string | null
   budgetExceededReason: string | null
   abortController: AbortController
   currentSessionId: string | null
+  activeCheckHandle: BoundedCommandHandle | null
   sessionIds: Set<string>
   deadlineTimer: NodeJS.Timeout | null
   abortInFlight: Promise<void> | null
@@ -133,11 +148,77 @@ function atomicWriteJsonSync(filePath: string, payload: unknown): void {
   }
 }
 
+const ALLOWED_CHECK_ENV_EXACT = new Set([
+  'PATH',
+  'PATHEXT',
+  'SYSTEMROOT',
+  'WINDIR',
+  'COMSPEC',
+  'SYSTEMDRIVE',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'HOME',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'PROGRAMFILES',
+  'PROGRAMFILES(X86)',
+  'PROGRAMW6432',
+  'PROGRAMDATA',
+  'COMMONPROGRAMFILES',
+  'COMMONPROGRAMFILES(X86)',
+  'OS',
+  'NUMBER_OF_PROCESSORS',
+  'PROCESSOR_ARCHITECTURE',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
+  'CI',
+  'NO_COLOR',
+  'FORCE_COLOR',
+  'TERM',
+  'NODE_ENV',
+  'NODE_OPTIONS',
+  'NPM_CONFIG_REGISTRY',
+  'NPM_CONFIG_CACHE',
+  'NPM_CONFIG_PREFIX',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY'
+])
+
+const SENSITIVE_CHECK_ENV_RE =
+  /(?:TOKEN|SECRET|PASSWORD|PASSWD|COOKIE|CREDENTIAL|API_?KEY|PRIVATE_?KEY|AUTH|_KEY$)/i
+
+/**
+ * Builds a minimal, host-credential-stripped environment for deterministic Runbook
+ * post-check subprocesses so arbitrary repo scripts cannot harvest ambient tokens/keys.
+ */
+export function buildSanitizedCheckEnv(
+  sourceEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value === undefined) continue
+    const upper = key.toUpperCase()
+    if (SENSITIVE_CHECK_ENV_RE.test(upper)) continue
+    if (ALLOWED_CHECK_ENV_EXACT.has(upper)) {
+      sanitized[key] = value
+    }
+  }
+  return sanitized
+}
+
 function defaultRunCheckCommand(params: {
   preset: RunbookCheckPresetId
   cwd: string
   signal: AbortSignal
   timeoutMs?: number
+  onSpawn?: (handle: BoundedCommandHandle) => void
 }): Promise<RunbookCheckResult> {
   const spec = RUNBOOK_CHECK_PRESETS[params.preset]
   if (!spec || !spec.command) {
@@ -156,10 +237,12 @@ function defaultRunCheckCommand(params: {
       : spec.timeoutMs
   return runBoundedCommand(spec.command, [...spec.args], {
     cwd: params.cwd,
+    env: buildSanitizedCheckEnv(),
     timeoutMs: effectiveTimeoutMs,
     maxStdoutBytes: 512 * 1024,
     maxStderrBytes: 256 * 1024,
-    signal: params.signal
+    signal: params.signal,
+    ...(params.onSpawn ? { onSpawn: params.onSpawn } : {})
   }).then((res) => {
     const combined = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n')
     const outputTail =
@@ -198,6 +281,8 @@ export class RunbookService {
   private readonly checkRunner: RunbookCheckRunner
   private readonly runs = new Map<string, RunbookRunRecord>()
   private readonly activeRuns = new Map<string, ActiveRunControl>()
+  private readonly startingReservations = new Map<string, StartingRunReservation>()
+  private readonly activeStepModeCeilings = new Map<string, UnifiedMode>()
   private readonly pendingDisposePromises = new Set<Promise<void>>()
   private disposed = false
 
@@ -323,6 +408,12 @@ export class RunbookService {
     if (this.disposed) {
       throw new Error('Runbook 引擎已关闭，无法启动新任务。')
     }
+    if (this.deps.isRestoringBackup?.()) {
+      throw new Error('正在执行备份还原，暂不能启动新 Runbook。')
+    }
+    if (this.activeRuns.size + this.startingReservations.size >= MAX_CONCURRENT_RUNBOOKS) {
+      throw new Error(`同时运行的 Runbook 数量已达上限（${MAX_CONCURRENT_RUNBOOKS}），请先等待或中止后再启动。`)
+    }
     if (!input || typeof input !== 'object') {
       throw new Error('Runbook 启动参数无效。')
     }
@@ -354,122 +445,161 @@ export class RunbookService {
         input.maxTotalTokens !== undefined ? input.maxTotalTokens : template.guardrails.maxTotalTokens
     })
 
-    // Resolve / provision isolated worktree BEFORE launching step 1
-    let resolvedWorktreePath: string | null = null
-    let resolvedWorktreeBranch: string | null = null
-
-    if (strategy === 'create-isolated') {
-      if (project.vcsType !== 'git') {
-        throw new Error(
-          `项目「${project.name}」不是 Git 仓库（VCS=${project.vcsType}），无法按 create-isolated 策略创建隔离 Worktree；请改选 main-read-only 策略。`
-        )
-      }
-      const suffix = crypto.randomBytes(2).toString('hex')
-      const slug = `runbook-${template.id.replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 22)}-${this.nowFn().toString(36)}-${suffix}`
-      const createdWt = await this.deps.createWorktree(project.id, {
-        ...(input.worktreeBranch?.trim()
-          ? { branch: input.worktreeBranch.trim() }
-          : { slug })
-      })
-      resolvedWorktreePath = createdWt.path
-      resolvedWorktreeBranch = createdWt.branch ?? null
-    } else if (strategy === 'existing-worktree') {
-      if (project.vcsType !== 'git') {
-        throw new Error(`项目「${project.name}」不是 Git 仓库，不支持 existing-worktree 策略。`)
-      }
-      const requestedPath = input.worktreePath?.trim()
-      if (!requestedPath) {
-        throw new Error('existing-worktree 策略必须指定 worktreePath。')
-      }
-      if (this.deps.isWorktreeRemoving?.(requestedPath)) {
-        throw new Error(`目标 Worktree 正在移除中，无法启动 Runbook：${requestedPath}`)
-      }
-      const worktrees = await this.deps.listWorktrees(project.id, { includeStatus: false })
-      const requestedKey = normalizeWorktreePathKey(requestedPath)
-      const matched = worktrees.find((w) => normalizeWorktreePathKey(w.path) === requestedKey)
-      if (!matched || matched.missing) {
-        throw new Error(`目标 Worktree 不存在或未注册：${requestedPath}`)
-      }
-      if (this.deps.isWorktreeRemoving?.(matched.path)) {
-        throw new Error(`目标 Worktree 正在移除中，无法启动 Runbook：${matched.path}`)
-      }
-      resolvedWorktreePath = matched.path
-      resolvedWorktreeBranch = matched.branch ?? null
-    }
-
-    if (this.disposed || this.deps.isDeletingProject?.(project.id)) {
-      throw new Error('Runbook 引擎已关闭或项目正在删除，取消启动。')
-    }
-
-    const now = this.nowFn()
-    const runId = `rbrun-${crypto.randomUUID()}`
-    const userGoal =
-      typeof input.userGoal === 'string' && input.userGoal.trim()
-        ? input.userGoal.trim().slice(0, 4_000)
+    // Register starting reservation synchronously BEFORE the first `await` so concurrent
+    // backup restore, project relocate, or worktree removal observes this launch immediately.
+    const reservationId = crypto.randomUUID()
+    const initialRequestedWtKey =
+      strategy === 'existing-worktree' && typeof input.worktreePath === 'string' && input.worktreePath.trim()
+        ? normalizeWorktreePathKey(input.worktreePath.trim()) || null
         : null
-
-    const stepRecords: RunbookStepRunRecord[] = template.steps.map((step) => ({
-      stepId: step.id,
-      title: step.title,
-      engine: step.engine,
-      effectiveMode: clampRunbookStepMode(step.mode, strategy),
-      status: 'pending',
-      sessionId: null,
-      handoffFileName: null,
-      startedAt: null,
-      completedAt: null,
-      tokensUsed: 0,
-      summaryPreview: null,
-      checkResult: null,
-      error: null
-    }))
-
-    const record: RunbookRunRecord = {
-      id: runId,
-      templateId: template.id,
-      templateName: template.name,
+    const reservation: StartingRunReservation = {
       projectId: project.id,
-      projectName: project.name,
-      worktreeStrategy: strategy,
-      worktreePath: resolvedWorktreePath,
-      worktreeBranch: resolvedWorktreeBranch,
-      userGoal,
-      orchestrationRootId: null,
-      status: 'running',
-      startedAt: now,
-      updatedAt: now,
-      completedAt: null,
-      totalTokensUsed: 0,
-      maxDurationMs: guardrails.maxDurationMs,
-      maxTotalTokens: guardrails.maxTotalTokens,
-      stopReason: null,
-      steps: stepRecords
+      worktreeKey: initialRequestedWtKey
     }
+    this.startingReservations.set(reservationId, reservation)
 
-    const control: ActiveRunControl = {
-      cancelled: false,
-      cancelReason: null,
-      budgetExceededReason: null,
-      abortController: new AbortController(),
-      currentSessionId: null,
-      sessionIds: new Set<string>(),
-      deadlineTimer: null,
-      abortInFlight: null,
-      promise: Promise.resolve()
-    }
-    this.runs.set(runId, record)
-    this.activeRuns.set(runId, control)
-    this.persistRuns()
+    try {
+      // Resolve / provision isolated worktree BEFORE launching step 1
+      let resolvedWorktreePath: string | null = null
+      let resolvedWorktreeBranch: string | null = null
 
-    control.promise = this.executeRunLoop(record, template, project, control).finally(() => {
-      if (control.deadlineTimer) {
-        clearTimeout(control.deadlineTimer)
-        control.deadlineTimer = null
+      if (strategy === 'create-isolated') {
+        if (project.vcsType !== 'git') {
+          throw new Error(
+            `项目「${project.name}」不是 Git 仓库（VCS=${project.vcsType}），无法按 create-isolated 策略创建隔离 Worktree；请改选 main-read-only 策略。`
+          )
+        }
+        const suffix = crypto.randomBytes(2).toString('hex')
+        const slug = `runbook-${template.id.replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 22)}-${this.nowFn().toString(36)}-${suffix}`
+        const createdWt = await this.deps.createWorktree(project.id, {
+          ...(input.worktreeBranch?.trim()
+            ? { branch: input.worktreeBranch.trim() }
+            : { slug })
+        })
+        resolvedWorktreePath = createdWt.path
+        resolvedWorktreeBranch = createdWt.branch ?? null
+        reservation.worktreeKey = normalizeWorktreePathKey(createdWt.path) || null
+      } else if (strategy === 'existing-worktree') {
+        if (project.vcsType !== 'git') {
+          throw new Error(`项目「${project.name}」不是 Git 仓库，不支持 existing-worktree 策略。`)
+        }
+        const requestedPath = input.worktreePath?.trim()
+        if (!requestedPath) {
+          throw new Error('existing-worktree 策略必须指定 worktreePath。')
+        }
+        if (this.deps.isWorktreeRemoving?.(requestedPath)) {
+          throw new Error(`目标 Worktree 正在移除中，无法启动 Runbook：${requestedPath}`)
+        }
+        const worktrees = await this.deps.listWorktrees(project.id, { includeStatus: false })
+        const requestedKey = normalizeWorktreePathKey(requestedPath)
+        const mainRootKey = normalizeWorktreePathKey(project.rootPath)
+        const matched = worktrees.find((w) => normalizeWorktreePathKey(w.path) === requestedKey)
+        if (!matched || matched.missing) {
+          throw new Error(`目标 Worktree 不存在或未注册：${requestedPath}`)
+        }
+        if (
+          matched.isMain ||
+          matched.bare ||
+          normalizeWorktreePathKey(matched.path) === mainRootKey
+        ) {
+          throw new Error(
+            'existing-worktree 策略禁止直接绑定主仓库或 bare Worktree，请选择隔离 Worktree 或改用 main-read-only。'
+          )
+        }
+        if (this.deps.isWorktreeRemoving?.(matched.path)) {
+          throw new Error(`目标 Worktree 正在移除中，无法启动 Runbook：${matched.path}`)
+        }
+        resolvedWorktreePath = matched.path
+        resolvedWorktreeBranch = matched.branch ?? null
+        reservation.worktreeKey = normalizeWorktreePathKey(matched.path) || null
       }
-      this.activeRuns.delete(runId)
-    })
 
-    return structuredClone(record)
+      if (
+        this.disposed ||
+        this.deps.isRestoringBackup?.() ||
+        this.deps.isDeletingProject?.(project.id) ||
+        !this.deps.repo.getProject(project.id)
+      ) {
+        throw new Error('Runbook 引擎已关闭、正在还原备份或项目正在删除，取消启动。')
+      }
+
+      const now = this.nowFn()
+      const runId = `rbrun-${crypto.randomUUID()}`
+      const userGoal =
+        typeof input.userGoal === 'string' && input.userGoal.trim()
+          ? input.userGoal.trim().slice(0, 4_000)
+          : null
+
+      const stepRecords: RunbookStepRunRecord[] = template.steps.map((step) => ({
+        stepId: step.id,
+        title: step.title,
+        engine: step.engine,
+        effectiveMode: clampRunbookStepMode(step.mode, strategy),
+        status: 'pending',
+        sessionId: null,
+        handoffFileName: null,
+        startedAt: null,
+        completedAt: null,
+        tokensUsed: 0,
+        summaryPreview: null,
+        checkResult: null,
+        error: null
+      }))
+
+      const record: RunbookRunRecord = {
+        id: runId,
+        templateId: template.id,
+        templateName: template.name,
+        projectId: project.id,
+        projectName: project.name,
+        worktreeStrategy: strategy,
+        worktreePath: resolvedWorktreePath,
+        worktreeBranch: resolvedWorktreeBranch,
+        userGoal,
+        orchestrationRootId: null,
+        status: 'running',
+        startedAt: now,
+        updatedAt: now,
+        completedAt: null,
+        totalTokensUsed: 0,
+        maxDurationMs: guardrails.maxDurationMs,
+        maxTotalTokens: guardrails.maxTotalTokens,
+        stopReason: null,
+        steps: stepRecords
+      }
+
+      const control: ActiveRunControl = {
+        projectId: project.id,
+        worktreeKey: resolvedWorktreePath ? normalizeWorktreePathKey(resolvedWorktreePath) || null : null,
+        cancelled: false,
+        cancelReason: null,
+        deletedTargetReason: null,
+        budgetExceededReason: null,
+        abortController: new AbortController(),
+        currentSessionId: null,
+        activeCheckHandle: null,
+        sessionIds: new Set<string>(),
+        deadlineTimer: null,
+        abortInFlight: null,
+        promise: Promise.resolve()
+      }
+      this.runs.set(runId, record)
+      this.activeRuns.set(runId, control)
+      this.persistRuns()
+
+      control.promise = this.executeRunLoop(record, template, project, control).finally(() => {
+        if (control.deadlineTimer) {
+          clearTimeout(control.deadlineTimer)
+          control.deadlineTimer = null
+        }
+        control.activeCheckHandle = null
+        this.activeRuns.delete(runId)
+      })
+
+      return structuredClone(record)
+    } finally {
+      this.startingReservations.delete(reservationId)
+    }
   }
 
   async cancelRunbookRun(runId: string): Promise<RunbookRunRecord> {
@@ -503,9 +633,24 @@ export class RunbookService {
   }
 
   /**
+   * Called by PatchbayCore when a single session's turn is aborted/force-stopped from ChatPane.
+   * Only cancels an active Runbook if `sessionId` is its currently executing step session (stopping
+   * an already-finished historical step must NOT cancel a later active step or disarm its watchdog).
+   */
+  notifyExternalTurnAbort(sessionId: string, reason?: string): void {
+    if (!sessionId || this.activeRuns.size === 0) return
+    for (const [, control] of this.activeRuns) {
+      if (control.budgetExceededReason || control.currentSessionId !== sessionId) continue
+      control.cancelled = true
+      control.cancelReason = control.cancelReason ?? reason ?? '步骤会话回合已被外部中止'
+      control.abortController.abort()
+    }
+  }
+
+  /**
    * Called by OrchestrationTopologyService when a user stops a subtree externally,
-   * ensuring any owning Runbook stops cleanly (including running post-checks) instead
-   * of silently advancing to the next step.
+   * ensuring any owning Runbook stops cleanly (including running post-checks and any
+   * currently active step even if that step was not inside the aborted subtree slice).
    */
   notifyExternalSubtreeAbort(sessionIds: readonly string[], reason?: string): void {
     if (sessionIds.length === 0 || this.activeRuns.size === 0) return
@@ -513,16 +658,20 @@ export class RunbookService {
     for (const [runId, control] of this.activeRuns) {
       if (control.budgetExceededReason) continue
       const rec = this.runs.get(runId)
-      const matched =
-        (control.currentSessionId !== null && targetSet.has(control.currentSessionId)) ||
-        (rec?.orchestrationRootId !== null &&
-          rec?.orchestrationRootId !== undefined &&
-          targetSet.has(rec.orchestrationRootId)) ||
-        [...control.sessionIds].some((sid) => targetSet.has(sid))
-      if (!matched) continue
+      const hitsCurrent = control.currentSessionId !== null && targetSet.has(control.currentSessionId)
+      const hitsRoot =
+        rec?.orchestrationRootId !== null &&
+        rec?.orchestrationRootId !== undefined &&
+        targetSet.has(rec.orchestrationRootId)
+      if (!hitsCurrent && !hitsRoot) continue
       control.cancelled = true
       control.cancelReason = control.cancelReason ?? reason ?? '编排子树已被外部止损'
       control.abortController.abort()
+      // If root was stopped externally while an active step was outside `targetSet`,
+      // actively abort the live step so it never hangs with a disarmed deadline timer.
+      if (rec && control.currentSessionId && !targetSet.has(control.currentSessionId)) {
+        void this.abortActiveRunSessions(rec, control).catch(() => {})
+      }
     }
   }
 
@@ -547,6 +696,132 @@ export class RunbookService {
     }
   }
 
+  /**
+   * Called synchronously when a session is about to be deleted so any Runbook currently
+   * running a turn or post-check for that session immediately halts without recreating its dir.
+   */
+  notifySessionDeleting(sessionId: string): void {
+    if (!sessionId || this.activeRuns.size === 0) return
+    for (const [runId, control] of this.activeRuns) {
+      const rec = this.runs.get(runId)
+      const ownsSession =
+        control.currentSessionId === sessionId ||
+        Boolean(rec?.steps.some((s) => s.status === 'running' && s.sessionId === sessionId))
+      if (!ownsSession) continue
+      control.deletedTargetReason = control.deletedTargetReason ?? '步骤关联会话已被删除'
+      control.abortController.abort()
+    }
+  }
+
+  /**
+   * Waits (bounded) for any Runbook currently holding `sessionId` to finish unwinding
+   * (e.g. killing a running post-check) before `deleteSession` deletes `sessions/<id>/`.
+   */
+  async waitForSessionReleased(sessionId: string, timeoutMs = 2_000): Promise<void> {
+    if (!sessionId) return
+    const waiters: Promise<void>[] = []
+    for (const [runId, control] of this.activeRuns) {
+      const rec = this.runs.get(runId)
+      const ownsSession =
+        control.currentSessionId === sessionId ||
+        Boolean(rec?.steps.some((s) => s.status === 'running' && s.sessionId === sessionId))
+      if (ownsSession) {
+        waiters.push(control.promise.catch(() => {}))
+      }
+    }
+    if (waiters.length === 0) return
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([
+      Promise.allSettled(waiters).then(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs)
+        timer.unref?.()
+      })
+    ]).finally(() => {
+      if (timer) clearTimeout(timer)
+    })
+  }
+
+  /**
+   * Called synchronously when a project is about to be deleted so any Runbook running on
+   * that project aborts immediately and stops post-checks.
+   */
+  notifyProjectDeleting(projectId: string): void {
+    if (!projectId || this.activeRuns.size === 0) return
+    for (const [runId, control] of this.activeRuns) {
+      if (control.projectId !== projectId) continue
+      control.deletedTargetReason = control.deletedTargetReason ?? '项目已被删除，Runbook 已终止'
+      control.abortController.abort()
+      const rec = this.runs.get(runId)
+      if (rec) {
+        void this.abortActiveRunSessions(rec, control).catch(() => {})
+      }
+    }
+  }
+
+  async waitForProjectReleased(projectId: string, timeoutMs = 2_500): Promise<void> {
+    if (!projectId) return
+    const waiters: Promise<void>[] = []
+    for (const [, control] of this.activeRuns) {
+      if (control.projectId === projectId) {
+        waiters.push(control.promise.catch(() => {}))
+      }
+    }
+    if (waiters.length === 0) return
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([
+      Promise.allSettled(waiters).then(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs)
+        timer.unref?.()
+      })
+    ]).finally(() => {
+      if (timer) clearTimeout(timer)
+    })
+  }
+
+  getActiveStepModeCeiling(sessionId: string): UnifiedMode | null {
+    return this.activeStepModeCeilings.get(sessionId) ?? null
+  }
+
+  isProjectInUse(projectId: string): boolean {
+    if (!projectId) return false
+    for (const [, res] of this.startingReservations) {
+      if (res.projectId === projectId) return true
+    }
+    for (const [, control] of this.activeRuns) {
+      if (control.projectId === projectId) return true
+    }
+    return false
+  }
+
+  isWorktreeInUse(worktreePath: string | null | undefined): boolean {
+    if (!worktreePath || !worktreePath.trim()) return false
+    const key = normalizeWorktreePathKey(worktreePath)
+    if (!key) return false
+    for (const [, res] of this.startingReservations) {
+      if (res.worktreeKey === key) return true
+    }
+    for (const [, control] of this.activeRuns) {
+      if (control.worktreeKey === key) return true
+    }
+    return false
+  }
+
+  /**
+   * Counts active or launching Runbooks not already represented in `countedSessionIds`
+   * (e.g. during worktree provisioning, inter-step handoff, or post-check execution).
+   */
+  countActiveRunsWithoutTurn(countedSessionIds: ReadonlySet<string>): number {
+    let count = this.startingReservations.size
+    for (const [, control] of this.activeRuns) {
+      if (!control.currentSessionId || !countedSessionIds.has(control.currentSessionId)) {
+        count += 1
+      }
+    }
+    return count
+  }
+
   collectActiveSessionIds(out: Set<string>): void {
     for (const [, control] of this.activeRuns) {
       if (control.currentSessionId) out.add(control.currentSessionId)
@@ -555,10 +830,10 @@ export class RunbookService {
   }
 
   hasActiveRuns(): boolean {
-    return this.activeRuns.size > 0
+    return this.activeRuns.size > 0 || this.startingReservations.size > 0
   }
 
-  async waitForIdle(timeoutMs = 8_000): Promise<void> {
+  async waitForIdle(timeoutMs = 3_500): Promise<void> {
     const pending: Promise<void>[] = []
     for (const [, active] of this.activeRuns) {
       pending.push(active.promise)
@@ -584,6 +859,24 @@ export class RunbookService {
     })
   }
 
+  forceCleanupSync(): void {
+    const handles: BoundedCommandHandle[] = []
+    for (const [, active] of this.activeRuns) {
+      if (active.activeCheckHandle) {
+        handles.push(active.activeCheckHandle)
+        active.activeCheckHandle = null
+      }
+    }
+    this.dispose()
+    for (const handle of handles) {
+      try {
+        handle.forceKillSync()
+      } catch {
+        // Ignore emergency check-process kill failures
+      }
+    }
+  }
+
   dispose(): void {
     this.disposed = true
     for (const [runId, active] of this.activeRuns) {
@@ -605,6 +898,7 @@ export class RunbookService {
       })
     }
     this.activeRuns.clear()
+    this.activeStepModeCeilings.clear()
   }
 
   // ---------------- Internal Step Execution Pipeline ----------------
@@ -760,6 +1054,21 @@ export class RunbookService {
           return
         }
 
+        if (
+          control.deletedTargetReason ||
+          this.deps.isDeletingProject?.(project.id) ||
+          !this.deps.repo.getProject(project.id)
+        ) {
+          const reason = control.deletedTargetReason ?? `项目「${project.name}」已被删除`
+          markRemainingSteps(i, 'skipped')
+          record.status = 'failed'
+          record.stopReason = reason
+          record.completedAt = this.nowFn()
+          record.updatedAt = record.completedAt
+          this.persistRuns()
+          return
+        }
+
         activeStepIndex = i
         stepRec.status = 'running'
         stepRec.startedAt = this.nowFn()
@@ -783,6 +1092,7 @@ export class RunbookService {
         stepRec.sessionId = stepSession.id
         control.currentSessionId = stepSession.id
         control.sessionIds.add(stepSession.id)
+        this.activeStepModeCeilings.set(stepSession.id, stepRec.effectiveMode)
         if (!record.orchestrationRootId) {
           record.orchestrationRootId = stepSession.id
         }
@@ -798,6 +1108,7 @@ export class RunbookService {
         this.persistRuns()
 
         if (control.budgetExceededReason) {
+          this.activeStepModeCeilings.delete(stepSession.id)
           stepRec.status = 'failed'
           stepRec.error = control.budgetExceededReason
           stepRec.completedAt = this.nowFn()
@@ -810,7 +1121,22 @@ export class RunbookService {
           return
         }
 
+        if (control.deletedTargetReason) {
+          this.activeStepModeCeilings.delete(stepSession.id)
+          stepRec.status = 'failed'
+          stepRec.error = control.deletedTargetReason
+          stepRec.completedAt = this.nowFn()
+          markRemainingSteps(i + 1, 'skipped')
+          record.status = 'failed'
+          record.stopReason = control.deletedTargetReason
+          record.completedAt = stepRec.completedAt
+          record.updatedAt = stepRec.completedAt
+          this.persistRuns()
+          return
+        }
+
         if (control.cancelled || this.disposed) {
+          this.activeStepModeCeilings.delete(stepSession.id)
           stepRec.status = 'cancelled'
           stepRec.completedAt = this.nowFn()
           markRemainingSteps(i + 1, 'cancelled')
@@ -849,6 +1175,12 @@ export class RunbookService {
             markRemainingSteps(i + 1, 'skipped')
             record.status = 'budget-exceeded'
             record.stopReason = control.budgetExceededReason
+          } else if (control.deletedTargetReason) {
+            stepRec.status = 'failed'
+            stepRec.error = control.deletedTargetReason
+            markRemainingSteps(i + 1, 'skipped')
+            record.status = 'failed'
+            record.stopReason = control.deletedTargetReason
           } else if (control.cancelled || this.disposed) {
             stepRec.status = 'cancelled'
             stepRec.error = msg
@@ -868,6 +1200,7 @@ export class RunbookService {
           return
         } finally {
           control.currentSessionId = null
+          this.activeStepModeCeilings.delete(stepSession.id)
         }
 
         if (!this.disposed) {
@@ -883,13 +1216,29 @@ export class RunbookService {
         }
         const summaryPreview = stepRec.summaryPreview ?? '（该步骤未产生文本回复）'
 
-        if (control.budgetExceededReason) {
+        // Immediately enforce token & duration budget right after settling usage — including
+        // single-step and final steps, and BEFORE launching any post-check command.
+        const settledBudgetReason = checkBudgetExceeded()
+        if (settledBudgetReason) {
           stepRec.status = 'failed'
-          stepRec.error = control.budgetExceededReason
+          stepRec.error = settledBudgetReason
           stepRec.completedAt = this.nowFn()
           markRemainingSteps(i + 1, 'skipped')
           record.status = 'budget-exceeded'
-          record.stopReason = control.budgetExceededReason
+          record.stopReason = settledBudgetReason
+          record.completedAt = stepRec.completedAt
+          record.updatedAt = stepRec.completedAt
+          this.persistRuns()
+          return
+        }
+
+        if (control.deletedTargetReason) {
+          stepRec.status = 'failed'
+          stepRec.error = control.deletedTargetReason
+          stepRec.completedAt = this.nowFn()
+          markRemainingSteps(i + 1, 'skipped')
+          record.status = 'failed'
+          record.stopReason = control.deletedTargetReason
           record.completedAt = stepRec.completedAt
           record.updatedAt = stepRec.completedAt
           this.persistRuns()
@@ -909,21 +1258,14 @@ export class RunbookService {
         }
 
         const refreshedSession = this.deps.repo.getSession(stepSession.id)
-        if (!refreshedSession) {
+        if (
+          !refreshedSession ||
+          this.deps.isDeletingSession?.(stepSession.id) ||
+          this.deps.isDeletingProject?.(project.id) ||
+          !this.deps.repo.getProject(project.id)
+        ) {
           stepRec.status = 'failed'
-          stepRec.error = `步骤「${stepDef.title}」关联会话已被删除`
-          stepRec.completedAt = this.nowFn()
-          markRemainingSteps(i + 1, 'skipped')
-          record.status = 'failed'
-          record.stopReason = stepRec.error
-          record.completedAt = stepRec.completedAt
-          record.updatedAt = stepRec.completedAt
-          this.persistRuns()
-          return
-        }
-        if (refreshedSession.status === 'error') {
-          stepRec.status = 'failed'
-          stepRec.error = `步骤「${stepDef.title}」会话执行异常终止`
+          stepRec.error = `步骤「${stepDef.title}」关联会话或项目已被删除`
           stepRec.completedAt = this.nowFn()
           markRemainingSteps(i + 1, 'skipped')
           record.status = 'failed'
@@ -934,25 +1276,74 @@ export class RunbookService {
           return
         }
 
-        // Optional allowlisted deterministic post-step check
-        const checkPreset = stepDef.postCheckPreset ?? 'none'
+        // Explicit success-status allowlist: never treat `error`, `waiting-input`, or
+        // `waiting-approval` as a completed step that can auto-advance to subsequent edits.
+        const isTerminalSuccessStatus =
+          refreshedSession.status === 'idle' || refreshedSession.status === 'completed-unread'
+        if (!isTerminalSuccessStatus) {
+          stepRec.status = 'failed'
+          stepRec.error =
+            refreshedSession.status === 'waiting-input'
+              ? `步骤「${stepDef.title}」正在等待人工补充输入（waiting-input），已暂停后续自动推进`
+              : refreshedSession.status === 'waiting-approval'
+                ? `步骤「${stepDef.title}」仍有未处理审批（waiting-approval），已暂停后续自动推进`
+                : `步骤「${stepDef.title}」会话未正常结束（status=${refreshedSession.status}）`
+          stepRec.completedAt = this.nowFn()
+          markRemainingSteps(i + 1, 'skipped')
+          record.status = 'failed'
+          record.stopReason = stepRec.error
+          record.completedAt = stepRec.completedAt
+          record.updatedAt = stepRec.completedAt
+          this.persistRuns()
+          return
+        }
+
+        // Optional allowlisted deterministic post-step check (strictly clamped to 'none'
+        // under `main-read-only` so no project scripts ever run on the main repository).
+        const checkPreset = clampRunbookPostCheckPreset(
+          stepDef.postCheckPreset ?? 'none',
+          record.worktreeStrategy
+        )
         if (checkPreset !== 'none') {
           const remainingMs = Math.max(1_000, record.maxDurationMs - (this.nowFn() - record.startedAt))
-          const checkCwd = record.worktreePath ?? project.rootPath
-          const checkRes = await this.checkRunner({
-            preset: checkPreset,
-            cwd: checkCwd,
-            signal: control.abortController.signal,
-            timeoutMs: remainingMs
-          })
+          const checkCwd = this.deps.resolveSessionWorkRoot
+            ? await this.deps.resolveSessionWorkRoot(refreshedSession, project)
+            : (record.worktreePath ?? project.rootPath)
+          let checkRes: RunbookCheckResult
+          try {
+            checkRes = await this.checkRunner({
+              preset: checkPreset,
+              cwd: checkCwd,
+              signal: control.abortController.signal,
+              timeoutMs: remainingMs,
+              onSpawn: (handle) => {
+                control.activeCheckHandle = handle
+              }
+            })
+          } finally {
+            control.activeCheckHandle = null
+          }
           stepRec.checkResult = checkRes
-          if (control.budgetExceededReason) {
+          const postCheckBudgetReason = checkBudgetExceeded()
+          if (postCheckBudgetReason) {
             stepRec.status = 'failed'
-            stepRec.error = control.budgetExceededReason
+            stepRec.error = postCheckBudgetReason
             stepRec.completedAt = this.nowFn()
             markRemainingSteps(i + 1, 'skipped')
             record.status = 'budget-exceeded'
-            record.stopReason = control.budgetExceededReason
+            record.stopReason = postCheckBudgetReason
+            record.completedAt = stepRec.completedAt
+            record.updatedAt = stepRec.completedAt
+            this.persistRuns()
+            return
+          }
+          if (control.deletedTargetReason) {
+            stepRec.status = 'failed'
+            stepRec.error = control.deletedTargetReason
+            stepRec.completedAt = this.nowFn()
+            markRemainingSteps(i + 1, 'skipped')
+            record.status = 'failed'
+            record.stopReason = control.deletedTargetReason
             record.completedAt = stepRec.completedAt
             record.updatedAt = stepRec.completedAt
             this.persistRuns()
@@ -981,6 +1372,28 @@ export class RunbookService {
             this.persistRuns()
             return
           }
+        }
+
+        // Re-verify session & project existence RIGHT BEFORE writing handoff files so a session
+        // or project deleted while post-check was executing never gets an orphan directory recreated.
+        if (
+          this.disposed ||
+          control.deletedTargetReason ||
+          this.deps.isDeletingSession?.(stepSession.id) ||
+          this.deps.isDeletingProject?.(project.id) ||
+          !this.deps.repo.getSession(stepSession.id) ||
+          !this.deps.repo.getProject(project.id)
+        ) {
+          stepRec.status = 'failed'
+          stepRec.error = control.deletedTargetReason ?? `步骤「${stepDef.title}」关联会话或项目已被删除`
+          stepRec.completedAt = this.nowFn()
+          markRemainingSteps(i + 1, 'skipped')
+          record.status = 'failed'
+          record.stopReason = stepRec.error
+          record.completedAt = stepRec.completedAt
+          record.updatedAt = stepRec.completedAt
+          this.persistRuns()
+          return
         }
 
         // Persist private handoff document for the next step (zero business repo pollution!)
@@ -1017,20 +1430,6 @@ export class RunbookService {
         previousSummary = summaryPreview
         previousHandoffPath = writtenHandoff.filePath
         this.persistRuns()
-
-        // Check post-step budget before continuing to next step
-        if (i + 1 < template.steps.length) {
-          const postBudgetReason = checkBudgetExceeded()
-          if (postBudgetReason) {
-            markRemainingSteps(i + 1, 'skipped')
-            record.status = 'budget-exceeded'
-            record.stopReason = postBudgetReason
-            record.completedAt = this.nowFn()
-            record.updatedAt = record.completedAt
-            this.persistRuns()
-            return
-          }
-        }
       }
 
       record.status = 'completed'
@@ -1041,12 +1440,17 @@ export class RunbookService {
       const msg = err instanceof Error ? err.message : String(err)
       const now = this.nowFn()
       const isBudget = Boolean(control.budgetExceededReason)
-      const isCancelled = !isBudget && (control.cancelled || this.disposed)
+      const isDeleted = !isBudget && Boolean(control.deletedTargetReason)
+      const isCancelled = !isBudget && !isDeleted && (control.cancelled || this.disposed)
       if (activeStepIndex >= 0 && activeStepIndex < record.steps.length) {
         const failedStep = record.steps[activeStepIndex]!
         if (failedStep.status === 'running') {
           failedStep.status = isCancelled ? 'cancelled' : 'failed'
-          failedStep.error = isBudget ? control.budgetExceededReason : msg
+          failedStep.error = isBudget
+            ? control.budgetExceededReason
+            : isDeleted
+              ? control.deletedTargetReason
+              : msg
           failedStep.completedAt = now
         }
         markRemainingSteps(activeStepIndex + 1, isCancelled ? 'cancelled' : 'skipped')
@@ -1054,14 +1458,20 @@ export class RunbookService {
       record.status = isBudget ? 'budget-exceeded' : isCancelled ? 'cancelled' : 'failed'
       record.stopReason = isBudget
         ? control.budgetExceededReason
-        : isCancelled
-          ? (control.cancelReason ?? '用户手动中止')
-          : msg
+        : isDeleted
+          ? control.deletedTargetReason
+          : isCancelled
+            ? (control.cancelReason ?? '用户手动中止')
+            : msg
       record.completedAt = now
       record.updatedAt = now
       this.persistRuns()
     } finally {
+      if (control.currentSessionId) {
+        this.activeStepModeCeilings.delete(control.currentSessionId)
+      }
       control.currentSessionId = null
+      control.activeCheckHandle = null
       if (control.deadlineTimer) {
         clearTimeout(control.deadlineTimer)
         control.deadlineTimer = null
@@ -1109,19 +1519,23 @@ export class RunbookService {
 
   private persistRuns(): void {
     try {
-      const ordered = [...this.runs.values()]
-        .sort((a, b) => {
-          const aActive = this.activeRuns.has(a.id) ? 1 : 0
-          const bActive = this.activeRuns.has(b.id) ? 1 : 0
-          if (aActive !== bActive) return bActive - aActive
-          return b.startedAt - a.startedAt || a.id.localeCompare(b.id)
-        })
-        .slice(0, MAX_RUNBOOK_HISTORY)
-      if (ordered.length < this.runs.size) {
-        this.runs.clear()
-        for (const item of ordered) this.runs.set(item.id, item)
+      const activeList: RunbookRunRecord[] = []
+      const finishedList: RunbookRunRecord[] = []
+      for (const item of this.runs.values()) {
+        if (this.activeRuns.has(item.id)) activeList.push(item)
+        else finishedList.push(item)
       }
-      atomicWriteJsonSync(this.deps.paths.runbookRunsPath, ordered)
+      const byNewest = (a: RunbookRunRecord, b: RunbookRunRecord) =>
+        b.startedAt - a.startedAt || a.id.localeCompare(b.id)
+      activeList.sort(byNewest)
+      finishedList.sort(byNewest)
+      // Never evict active runs; apply MAX_RUNBOOK_HISTORY cap strictly to completed history.
+      const kept = [...activeList, ...finishedList.slice(0, MAX_RUNBOOK_HISTORY)]
+      if (kept.length < this.runs.size) {
+        this.runs.clear()
+        for (const item of kept) this.runs.set(item.id, item)
+      }
+      atomicWriteJsonSync(this.deps.paths.runbookRunsPath, kept)
     } catch {
       // Best-effort history persistence
     }

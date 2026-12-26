@@ -9,6 +9,7 @@ import type {
 } from '@shared/types'
 
 export const MAX_RUNBOOK_STEPS = 10
+export const MAX_CONCURRENT_RUNBOOKS = 16
 export const MAX_RUNBOOK_NAME_CHARS = 100
 export const MAX_RUNBOOK_DESC_CHARS = 400
 export const MAX_RUNBOOK_PROMPT_CHARS = 40_000
@@ -194,7 +195,7 @@ export const BUILTIN_RUNBOOK_TEMPLATES: readonly RunbookTemplate[] = [
     id: 'builtin-repo-health-patrol',
     name: '构建与测试健康巡检',
     description:
-      '在只读模式下盘点仓库体积红线、测试健康度与潜在回归风险，并附带自动类型检查门禁。',
+      '在主仓全程只读模式下盘点仓库体积红线、测试健康度与潜在回归风险（严格不执行项目脚本）。',
     builtin: true,
     worktreeStrategy: 'main-read-only',
     steps: [
@@ -209,7 +210,7 @@ export const BUILTIN_RUNBOOK_TEMPLATES: readonly RunbookTemplate[] = [
           '重点关注：{{userGoal}}',
           '请核查超大文件体积趋势、测试覆盖缺口、废弃依赖或文档与源码漂移，输出简明体检报告。'
         ].join('\n\n'),
-        postCheckPreset: 'typecheck',
+        postCheckPreset: 'none',
         stopOnCheckFailure: false
       }
     ],
@@ -255,6 +256,18 @@ export function clampRunbookStepMode(
   // Unattended / multi-step Runbooks never run in unsandboxed turbo mode
   if (requested === 'turbo') return 'approve-edits'
   return requested
+}
+
+/**
+ * `main-read-only` promises strict read-only inspection on the main repository without
+ * executing arbitrary project `package.json` scripts or lifecycle hooks on host privileges.
+ */
+export function clampRunbookPostCheckPreset(
+  requested: RunbookCheckPresetId | undefined | null,
+  strategy: RunbookWorktreeStrategy
+): RunbookCheckPresetId {
+  if (strategy === 'main-read-only') return 'none'
+  return requested && VALID_CHECK_PRESETS.has(requested) ? requested : 'none'
 }
 
 export function normalizeRunbookGuardrails(
@@ -363,10 +376,11 @@ export function validateAndNormalizeRunbookInput(
       )
     }
 
-    const postCheckPreset: RunbookCheckPresetId = step.postCheckPreset ?? 'none'
-    if (!VALID_CHECK_PRESETS.has(postCheckPreset)) {
-      throw new Error(`步骤 ${safeStepId} 检查预设无效：${String(postCheckPreset)}`)
+    const rawPostCheckPreset: RunbookCheckPresetId = step.postCheckPreset ?? 'none'
+    if (!VALID_CHECK_PRESETS.has(rawPostCheckPreset)) {
+      throw new Error(`步骤 ${safeStepId} 检查预设无效：${String(rawPostCheckPreset)}`)
     }
+    const postCheckPreset = clampRunbookPostCheckPreset(rawPostCheckPreset, input.worktreeStrategy)
 
     const model =
       typeof step.model === 'string' && step.model.trim() ? step.model.trim().slice(0, 128) : null

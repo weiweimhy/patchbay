@@ -185,51 +185,37 @@ export interface WindowsOrphanSweepOptions {
 const SAFE_ENV_MARKER_RE = /^[A-Z0-9_]+=[a-f0-9]{16,64}$/
 
 /**
- * Windows-only fallback sweep for descendants that spawned in the TOCTOU window between
- * `taskkill /T /F` snapshotting the process table and terminating an intermediate parent
- * (e.g. `npm` -> `cmd.exe` -> `node.exe`).
+ * Builds the Windows PowerShell script used by `sweepWindowsOrphanDescendants`.
  *
- * Combines two complementary passes:
- * 1. Transitive `Win32_Process.ParentProcessId` walk from `seedPids` (anti-PID-reuse guarded
- *    by `CreationDate`), requiring no native compilation;
- * 2. When `envMarker` is provided, an exact NUL-delimited PEB environment-block scan across
- *    processes created `>= spawnedAtMs - 5s`, catching orphans whose intermediate parent
- *    already exited before being observed.
+ * Security invariant (zero PID-reuse false-kill):
+ * - NEVER kills a process solely by matching a previously exited PID or dead parent PID.
+ * - Requires a cryptographically random `KEY=<hex>` environment marker verified directly in
+ *   each target process's live PEB environment block (`HasExactEnvEntry`).
+ * - Across retry rounds, caches verified instances by `(ProcessId, CreationDate.Ticks)` so a
+ *   reused PID with a newer creation timestamp cannot inherit an old instance's verification.
+ * - May expand direct children ONLY from a parent that is STILL ALIVE in the same snapshot,
+ *   already verified, and satisfies `child.CreationDate >= parent.CreationDate`.
  */
-export async function sweepWindowsOrphanDescendants(
-  seedPids: readonly number[],
-  spawnedAtMs: number,
-  options: WindowsOrphanSweepOptions = {}
-): Promise<void> {
-  if ((options.platform ?? process.platform) !== 'win32') return
-  const excluded = new Set<number>([process.pid, process.ppid])
-  const validSeeds = [...new Set(seedPids)].filter((p) => isKillablePid(p, excluded))
-  const validMarker =
-    typeof options.envMarker === 'string' && SAFE_ENV_MARKER_RE.test(options.envMarker)
-      ? options.envMarker
-      : null
-  if (validSeeds.length === 0 && !validMarker) return
+export function buildWindowsOrphanSweepScript(params: {
+  envMarker: string
+  spawnedAtMs: number
+  selfPid?: number
+  selfPpid?: number
+}): string | null {
+  if (!SAFE_ENV_MARKER_RE.test(params.envMarker)) return null
+  const selfPid = params.selfPid ?? process.pid
+  const selfPpid = params.selfPpid ?? process.ppid
+  const minTimeMs = Math.max(0, Math.floor(params.spawnedAtMs) - 5_000)
 
-  const minTimeMs = Math.max(0, Math.floor(spawnedAtMs) - 5_000)
-  const systemRoot = process.env.SystemRoot || 'C:\\Windows'
-  const fullPsPath = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  const psExe = fs.existsSync(fullPsPath) ? fullPsPath : 'powershell.exe'
-
-  // Pure integer literals + strict regex-validated ASCII hex envMarker — zero injection surface.
   const lines: string[] = [
-    `$walkedSeeds = New-Object 'System.Collections.Generic.HashSet[int]'`,
-    `$liveTargets = New-Object 'System.Collections.Generic.HashSet[int]'`,
-    ...(validSeeds.length > 0
-      ? [`foreach ($s in @(${validSeeds.join(',')})) { [void]$walkedSeeds.Add($s) }`]
-      : []),
-    `$selfPid = ${process.pid}`,
-    `$selfPpid = ${process.ppid}`,
+    `$selfPid = ${selfPid}`,
+    `$selfPpid = ${selfPpid}`,
     `$minTime = [DateTimeOffset]::FromUnixTimeMilliseconds(${minTimeMs}).LocalDateTime`,
-    `$marker = ${validMarker ? `'${validMarker}'` : '$null'}`,
+    `$marker = '${params.envMarker}'`,
+    `$verifiedInstances = New-Object 'System.Collections.Generic.HashSet[string]'`,
     `$pebReady = $false`,
-    `if ($marker) {`,
-    `  try {`,
-    `    Add-Type -ErrorAction Stop -TypeDefinition @'`,
+    `try {`,
+    `  Add-Type -ErrorAction Stop -TypeDefinition @'`,
     `using System;`,
     `using System.Runtime.InteropServices;`,
     `using System.Text;`,
@@ -298,32 +284,27 @@ export async function sweepWindowsOrphanDescendants(
     `  }`,
     `}`,
     `'@`,
-    `    $pebReady = $true`,
-    `  } catch { $pebReady = $false }`,
-    `}`,
+    `  $pebReady = $true`,
+    `} catch { $pebReady = $false }`,
+    `if (-not $pebReady) { exit 0 }`,
     `for ($round = 0; $round -lt 5; $round++) {`,
     `  $procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)`,
+    `  $verifiedLive = @{}`,
     `  $toKill = New-Object 'System.Collections.Generic.List[int]'`,
     `  $roundQueued = New-Object 'System.Collections.Generic.HashSet[int]'`,
     `  foreach ($pr in $procs) {`,
     `    $id = [int]$pr.ProcessId`,
     `    if ($id -le 4 -or $id -eq $selfPid -or $id -eq $selfPpid -or $id -eq $PID) { continue }`,
-    `    if ($null -ne $pr.CreationDate -and $pr.CreationDate -lt $minTime) { continue }`,
-    `    if ($liveTargets.Contains($id) -or ($round -eq 0 -and $walkedSeeds.Contains($id))) {`,
-    `      [void]$liveTargets.Add($id)`,
-    `      if ($roundQueued.Add($id)) { $toKill.Add($id) }`,
+    `    if ($null -eq $pr.CreationDate -or $pr.CreationDate -lt $minTime) { continue }`,
+    `    $instKey = "$id|$($pr.CreationDate.Ticks)"`,
+    `    $isOwner = $verifiedInstances.Contains($instKey)`,
+    `    if (-not $isOwner) {`,
+    `      $isOwner = [PatchbayPebEnvScanner]::HasExactEnvEntry($id, $marker)`,
+    `      if ($isOwner) { [void]$verifiedInstances.Add($instKey) }`,
     `    }`,
-    `  }`,
-    `  if ($pebReady) {`,
-    `    foreach ($pr in $procs) {`,
-    `      $id = [int]$pr.ProcessId`,
-    `      if ($id -le 4 -or $id -eq $selfPid -or $id -eq $selfPpid -or $id -eq $PID -or $walkedSeeds.Contains($id)) { continue }`,
-    `      if ($null -ne $pr.CreationDate -and $pr.CreationDate -lt $minTime) { continue }`,
-    `      if ([PatchbayPebEnvScanner]::HasExactEnvEntry($id, $marker)) {`,
-    `        [void]$walkedSeeds.Add($id)`,
-    `        [void]$liveTargets.Add($id)`,
-    `        if ($roundQueued.Add($id)) { $toKill.Add($id) }`,
-    `      }`,
+    `    if ($isOwner) {`,
+    `      $verifiedLive[$id] = $pr.CreationDate`,
+    `      if ($roundQueued.Add($id)) { $toKill.Add($id) }`,
     `    }`,
     `  }`,
     `  $added = $true`,
@@ -333,10 +314,12 @@ export async function sweepWindowsOrphanDescendants(
     `      $id = [int]$pr.ProcessId`,
     `      $ppid = [int]$pr.ParentProcessId`,
     `      if ($id -le 4 -or $id -eq $selfPid -or $id -eq $selfPpid -or $id -eq $PID) { continue }`,
-    `      if (-not $walkedSeeds.Contains($id) -and $walkedSeeds.Contains($ppid)) {`,
-    `        if ($null -eq $pr.CreationDate -or $pr.CreationDate -ge $minTime) {`,
-    `          [void]$walkedSeeds.Add($id)`,
-    `          [void]$liveTargets.Add($id)`,
+    `      if ($null -eq $pr.CreationDate -or $pr.CreationDate -lt $minTime) { continue }`,
+    `      if (-not $verifiedLive.ContainsKey($id) -and $verifiedLive.ContainsKey($ppid)) {`,
+    `        if ($pr.CreationDate -ge $verifiedLive[$ppid]) {`,
+    `          $instKey = "$id|$($pr.CreationDate.Ticks)"`,
+    `          [void]$verifiedInstances.Add($instKey)`,
+    `          $verifiedLive[$id] = $pr.CreationDate`,
     `          if ($roundQueued.Add($id)) { $toKill.Add($id) }`,
     `          $added = $true`,
     `        }`,
@@ -350,7 +333,40 @@ export async function sweepWindowsOrphanDescendants(
     `  Start-Sleep -Milliseconds 40`,
     `}`
   ]
-  const encodedScript = Buffer.from(lines.join('\n'), 'utf16le').toString('base64')
+  return lines.join('\n')
+}
+
+/**
+ * Windows-only fallback sweep for descendants that spawned in the TOCTOU window between
+ * `taskkill /T /F` snapshotting the process table and terminating an intermediate parent
+ * (e.g. `npm` -> `cmd.exe` -> `node.exe`).
+ *
+ * Strictly requires `options.envMarker` (`PATCHBAY_CMD_TREE_ID=<hex>`) verified inside each
+ * live process's PEB environment block; never terminates processes by bare exited PIDs so
+ * Windows PID reuse can never cause false kills of unrelated processes.
+ */
+export async function sweepWindowsOrphanDescendants(
+  _seedPids: readonly number[],
+  spawnedAtMs: number,
+  options: WindowsOrphanSweepOptions = {}
+): Promise<void> {
+  if ((options.platform ?? process.platform) !== 'win32') return
+  const validMarker =
+    typeof options.envMarker === 'string' && SAFE_ENV_MARKER_RE.test(options.envMarker)
+      ? options.envMarker
+      : null
+  if (!validMarker) return
+
+  const script = buildWindowsOrphanSweepScript({
+    envMarker: validMarker,
+    spawnedAtMs
+  })
+  if (!script) return
+
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows'
+  const fullPsPath = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const psExe = fs.existsSync(fullPsPath) ? fullPsPath : 'powershell.exe'
+  const encodedScript = Buffer.from(script, 'utf16le').toString('base64')
 
   await new Promise<void>((resolve) => {
     let settled = false
@@ -374,7 +390,7 @@ export async function sweepWindowsOrphanDescendants(
       timer = setTimeout(() => {
         safely(() => sweeper.kill('SIGKILL'))
         done()
-      }, options.timeoutMs ?? 6_000)
+      }, options.timeoutMs ?? 2_500)
       timer.unref?.()
       sweeper.on('error', done)
       sweeper.on('close', done)
