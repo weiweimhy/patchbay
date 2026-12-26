@@ -480,7 +480,7 @@ export class RemotePolicyGuard {
         return allow('L0', [args[0].trim()])
       }
       if (method === 'listActiveOrchestrationTrees') {
-        if (input === undefined) return allow('L0', [])
+        if (input === undefined || input === null) return allow('L0', [])
         if (!record(input)) return deny('L0')
         const allowedKeys = new Set([
           'projectId',

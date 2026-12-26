@@ -1834,7 +1834,7 @@ export class WebSocketTransport implements IPatchbayTransport {
   ) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listActiveOrchestrationTrees']>>>(
       'listActiveOrchestrationTrees',
-      options
+      ...(options !== undefined ? [options] : [])
     )
   abortOrchestrationSubtree = (rootSessionId: string) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['abortOrchestrationSubtree']>>>(
@@ -1849,7 +1849,7 @@ export class WebSocketTransport implements IPatchbayTransport {
   listRunbookRuns = (projectId?: string | null) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listRunbookRuns']>>>(
       'listRunbookRuns',
-      projectId
+      ...(projectId !== undefined ? [projectId] : [])
     )
   getRunbookRun = (runId: string) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getRunbookRun']>>>(

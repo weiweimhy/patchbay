@@ -192,7 +192,7 @@ export async function handleGetSessionReview(
     | undefined
   if (includeLineage && ctx.core.getOrchestrationTree) {
     try {
-      const tree = await ctx.core.getOrchestrationTree(session.id)
+      const tree = await ctx.core.getOrchestrationTree(session.id, { includeDiffs })
       if (tree) {
         const selfNode = tree.nodes.find((n) => n.sessionId === session.id)
         orchestration = {

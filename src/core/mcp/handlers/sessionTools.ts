@@ -136,11 +136,16 @@ export async function handleCreateSession(
     created = ctx.core.updateSession(created.id, { tags })
   }
 
-  ctx.core.recordOrchestrationDispatch?.(created.id, {
-    dispatchedBySessionId: callingSessionId,
-    dispatchKind: 'mcp-create',
-    dispatchedAt: ctx.now()
-  })
+  let orchestrationWarning: string | undefined
+  try {
+    ctx.core.recordOrchestrationDispatch?.(created.id, {
+      dispatchedBySessionId: callingSessionId,
+      dispatchKind: 'mcp-create',
+      dispatchedAt: ctx.now()
+    })
+  } catch (err) {
+    orchestrationWarning = `编排溯源元数据写入失败（会话已创建）：${err instanceof Error ? err.message : String(err)}`
+  }
 
   ctx.core.notifySessionWorkspaceMeta(created)
 
@@ -164,12 +169,13 @@ export async function handleCreateSession(
     }
   }
 
+  const warnings = [clamped.warning, orchestrationWarning].filter((w): w is string => Boolean(w))
   return {
     ok: true,
     session: formatSessionSummary(created, targetProject.name),
     promptSubmitted,
     ...(promptError ? { promptError } : {}),
-    ...(clamped.warning ? { warning: clamped.warning } : {})
+    ...(warnings.length > 0 ? { warning: warnings.join('；') } : {})
   }
 }
 
@@ -465,11 +471,16 @@ export async function handleForkSession(
   })
 
   let forked = result.newSession
-  ctx.core.recordOrchestrationDispatch?.(forked.id, {
-    dispatchedBySessionId: callingSessionId,
-    dispatchKind: 'mcp-fork',
-    dispatchedAt: ctx.now()
-  })
+  let orchestrationWarning: string | undefined
+  try {
+    ctx.core.recordOrchestrationDispatch?.(forked.id, {
+      dispatchedBySessionId: callingSessionId,
+      dispatchKind: 'mcp-fork',
+      dispatchedAt: ctx.now()
+    })
+  } catch (err) {
+    orchestrationWarning = `编排溯源元数据写入失败（分叉会话已创建）：${err instanceof Error ? err.message : String(err)}`
+  }
   ctx.core.notifySessionWorkspaceMeta(forked)
 
   let promptSubmitted = false
@@ -492,6 +503,7 @@ export async function handleForkSession(
     }
   }
 
+  const warnings = [clamped.warning, orchestrationWarning].filter((w): w is string => Boolean(w))
   return {
     ok: true,
     session: formatSessionSummary(forked, targetProject.name),
@@ -502,7 +514,7 @@ export async function handleForkSession(
     handoff: result.handoff,
     promptSubmitted,
     ...(promptError ? { promptError } : {}),
-    ...(clamped.warning ? { warning: clamped.warning } : {})
+    ...(warnings.length > 0 ? { warning: warnings.join('；') } : {})
   }
 }
 

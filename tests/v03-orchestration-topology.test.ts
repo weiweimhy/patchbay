@@ -6,6 +6,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import type { IAgentAdapter } from '@core/adapters/types'
 import { DEFAULT_REMOTE_GATEWAY } from '@core/config/SettingsStore'
+import { RemotePolicyGuard } from '@core/gateway/RemotePolicyGuard'
+import type { HostMcpHandlerContext } from '@core/mcp/handlers/mcpHandlerContext'
+import { handleGetSessionReview } from '@core/mcp/handlers/reviewAndStatusTools'
+import { handleCreateSession, handleForkSession } from '@core/mcp/handlers/sessionTools'
 import {
   ORCHESTRATION_MAX_DEPTH,
   ORCHESTRATION_MAX_NODES,
@@ -789,5 +793,260 @@ describe('v0.3.0 Phase 1: Multi-Session Orchestration Topology, Aggregated Revie
     expect(modalSrc).toContain('worktreePath: item.worktreePath ?? null')
     expect(modalSrc).toContain('selectedRootIdRef')
     expect(modalSrc).toMatch(/确认中止子树[\s\S]{0,400}onClick=\{\(\) => setConfirmAbortId\(null\)\}[\s\S]{0,80}取消/)
+    // P2-2: foregroundSeqRef & silentInFlightRef prevent silent polling from locking loading=true
+    expect(modalSrc).toContain('foregroundSeqRef')
+    expect(modalSrc).toContain('silentInFlightRef')
+  })
+
+  it('covers Codex review P1-1, P1-11, P2-1, P2-3, P2-5 (deep 15-node abort, WS zero-arg list, atomic tokens, pre-limit/no-diff MCP, resilient MCP dispatch)', async () => {
+    const dataRoot = makeTempDir('pb-v03-codex-topo-data-')
+    const repoDir = makeTempDir('pb-v03-codex-topo-repo-')
+    const core = new PatchbayCore({ dataRoot, inMemoryDb: true })
+    cores.push(core)
+
+    const proj = core.createProject({ name: 'DeepTopoProj', rootPath: repoDir })
+
+    // P1-1: Build a 15-step serial chain (depth 0..14) where depth 14 is running.
+    // A 10-step Runbook (depth 0..9) fits without truncation (ORCHESTRATION_MAX_DEPTH === 12),
+    // AND even at depth 14 (>12) summary.hasActiveWork stays true, focusSessionId stays visible,
+    // and abortOrchestrationSubtree aborts depth 14!
+    expect(ORCHESTRATION_MAX_DEPTH).toBe(12)
+    const chainIds: string[] = []
+    for (let i = 0; i < 15; i++) {
+      const s = core.createSession({ projectId: proj.id, title: `Step ${i + 1}`, engine: 'codex' })
+      chainIds.push(s.id)
+      if (i > 0) {
+        core.orchestration.recordDispatch(s.id, {
+          dispatchedBySessionId: chainIds[i - 1]!,
+          dispatchKind: 'runbook',
+          orchestrationRootId: chainIds[0]!,
+          runbookRunId: 'rbrun-deep',
+          runbookStepId: `step-${i + 1}`,
+          dispatchedAt: 1000 + i
+        })
+      }
+    }
+    const deepLeafId = chainIds[14]!
+    core.repo.updateSession(deepLeafId, { status: 'running' })
+
+    const rootTree = await core.getOrchestrationTree(chainIds[0]!)
+    expect(rootTree).not.toBeNull()
+    expect(rootTree!.summary.truncated).toBe(true)
+    expect(rootTree!.summary.totalNodes).toBe(15)
+    expect(rootTree!.summary.runningCount).toBe(1)
+    expect(rootTree!.summary.hasActiveWork).toBe(true)
+    const focusLeafTree = await core.getOrchestrationTree(deepLeafId)
+    expect(focusLeafTree!.nodes.some((n) => n.sessionId === deepLeafId)).toBe(true)
+
+    const abortedIds: string[] = []
+    const deepSvc = new OrchestrationTopologyService({
+      repo: core.repo,
+      messageStore: core.messageStore,
+      getSessionRuntime: (sid) => core.getSessionRuntime(sid),
+      listActiveTurnUsageSnapshots: () => [],
+      listSessionDiffs: async () => [],
+      listWorktrees: async () => [],
+      hasActiveTurn: (sid) => sid === deepLeafId,
+      abortTurn: async (sid) => {
+        abortedIds.push(sid)
+      }
+    })
+    const abortRes = await deepSvc.abortOrchestrationSubtree(chainIds[0]!)
+    expect(abortRes.visitedSessionIds).toHaveLength(15)
+    expect(abortRes.abortedSessionIds).toEqual([deepLeafId])
+    expect(abortedIds).toEqual([deepLeafId])
+
+    // P2-1: Atomic in-flight + settled token snapshot prevents double-counting when a turn
+    // settles between listActiveTurnUsageSnapshots() and async listSessionDiffs()
+    let settledTokensForLeaf = 0
+    let inFlightTokensForLeaf = 100
+    const atomicSvc = new OrchestrationTopologyService({
+      repo: {
+        listProjects: () => core.repo.listProjects(),
+        listSessions: () => core.repo.listSessions(),
+        getSession: (id) => core.repo.getSession(id),
+        getProject: (id) => core.repo.getProject(id),
+        getSessionUsageSummary: (sid) => ({
+          sessionId: sid,
+          turnCount: sid === deepLeafId && settledTokensForLeaf > 0 ? 1 : 0,
+          inputTokens: sid === deepLeafId ? settledTokensForLeaf : 0,
+          outputTokens: 0,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: sid === deepLeafId ? settledTokensForLeaf : 0,
+          cacheHitRate: 0,
+          latestContextUsed: null,
+          latestContextWindow: null
+        })
+      },
+      messageStore: core.messageStore,
+      getSessionRuntime: (sid) => core.getSessionRuntime(sid),
+      listActiveTurnUsageSnapshots: () => [
+        {
+          operationId: 'op-atomic-1',
+          sessionId: deepLeafId,
+          sessionTitle: 'Step 15',
+          projectId: proj.id,
+          projectName: proj.name,
+          engine: 'codex',
+          model: 'gpt-5',
+          startedAt: 1,
+          usage: {
+            engine: 'codex',
+            inputTokens: inFlightTokensForLeaf,
+            outputTokens: 0,
+            cachedReadTokens: 0,
+            cachedWriteTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: inFlightTokensForLeaf
+          },
+          contextUsed: null,
+          contextWindow: null
+        }
+      ],
+      listSessionDiffs: async () => {
+        // Simulate turn settling into SQLite right during async diff fetch
+        settledTokensForLeaf = 100
+        inFlightTokensForLeaf = 0
+        return []
+      },
+      listWorktrees: async () => [],
+      hasActiveTurn: () => false,
+      abortTurn: async () => {}
+    })
+    const atomicTree = await atomicSvc.getOrchestrationTree(deepLeafId)
+    expect(atomicTree!.summary.totalTokens).toBe(100)
+
+    // P2-3: listActiveOrchestrationTrees({ limit: 1 }) slices BEFORE async listSessionDiffs,
+    // AND getOrchestrationTree(..., { includeDiffs: false }) skips listSessionDiffs completely
+    const t2Root = core.createSession({ projectId: proj.id, title: 'Tree2 Root', engine: 'agy' })
+    const t2Child = core.createSession({ projectId: proj.id, title: 'Tree2 Child', engine: 'agy' })
+    core.orchestration.recordDispatch(t2Child.id, {
+      dispatchedBySessionId: t2Root.id,
+      dispatchKind: 'mcp-create',
+      dispatchedAt: 500
+    })
+    const diffFetchSessions: string[] = []
+    const costSvc = new OrchestrationTopologyService({
+      repo: core.repo,
+      messageStore: core.messageStore,
+      getSessionRuntime: (sid) => core.getSessionRuntime(sid),
+      listActiveTurnUsageSnapshots: () => [],
+      listSessionDiffs: async (sid) => {
+        diffFetchSessions.push(sid)
+        return []
+      },
+      listWorktrees: async () => [],
+      hasActiveTurn: () => false,
+      abortTurn: async () => {}
+    })
+    const top1 = await costSvc.listActiveOrchestrationTrees({ limit: 1 })
+    expect(top1).toHaveLength(1)
+    expect(top1[0]!.rootSessionId).toBe(chainIds[0])
+    expect(diffFetchSessions.includes(t2Root.id)).toBe(false)
+    expect(diffFetchSessions.includes(t2Child.id)).toBe(false)
+
+    diffFetchSessions.length = 0
+    await costSvc.getOrchestrationTree(t2Root.id, { includeDiffs: false })
+    expect(diffFetchSessions).toEqual([])
+
+    const mcpDiffCalls: Array<boolean | undefined> = []
+    const mockCtx: HostMcpHandlerContext = {
+      core: {
+        getWorkspace: () => core.getWorkspace(),
+        getSession: (id) => core.repo.getSession(id),
+        getProject: (id) => core.repo.getProject(id),
+        getSessionRuntime: (id) => ({
+          sessionId: id,
+          models: [],
+          pendingApprovals: [],
+          latestSeq: 0,
+          hasActiveTurn: false
+        }),
+        hasActiveTurn: () => false,
+        readSessionMessages: (id) => core.getSessionMessages(id),
+        getSessionMessageStats: () => ({ messageCount: 0, lastRole: null, lastPreview: null }),
+        getCachedEngineModels: () => [],
+        getTurnSecurityContext: () => ({ isRemoteTriggered: false, forceApproval: false }),
+        createSession: (inp) => core.createSession(inp),
+        updateSession: (id, patch) => core.updateSession(id, patch),
+        startPromptAsync: async () => {},
+        forkSessionFromMessage: (inp) => core.forkSessionFromMessage(inp),
+        getSessionLineage: (id) => core.getSessionLineage(id),
+        getOrchestrationTree: async (sid, opts) => {
+          mcpDiffCalls.push(opts?.includeDiffs)
+          return costSvc.getOrchestrationTree(sid, opts)
+        },
+        recordOrchestrationDispatch: () => {
+          throw new Error('disk full')
+        },
+        notifySessionWorkspaceMeta: () => {}
+      },
+      now: () => 1_766_800_000_000,
+      requireCallingSession: (sid) => core.repo.getSession(sid)!,
+      requireMutableCaller: (sid) => core.repo.getSession(sid)!,
+      assertDispatchRateLimit: () => ({ now: 1_766_800_000_000, recentSession: [], recentHost: [] }),
+      enforceDispatchRateLimit: () => {},
+      buildPromptSecurityOpts: () => undefined
+    }
+    await handleGetSessionReview(mockCtx, t2Root.id, { includeDiffs: false })
+    expect(mcpDiffCalls).toEqual([false])
+
+    // P2-5: MCP create_session & fork_session survive recordOrchestrationDispatch I/O failure
+    let workspaceNotified = 0
+    let promptDispatched = 0
+    mockCtx.core.notifySessionWorkspaceMeta = () => {
+      workspaceNotified += 1
+    }
+    mockCtx.core.startPromptAsync = async () => {
+      promptDispatched += 1
+    }
+    const createdRes = (await handleCreateSession(mockCtx, t2Root.id, {
+      title: 'Resilient Child',
+      prompt: 'Hello'
+    })) as { ok: boolean; promptSubmitted: boolean; warning?: string }
+    expect(createdRes.ok).toBe(true)
+    expect(createdRes.promptSubmitted).toBe(true)
+    expect(createdRes.warning).toContain('disk full')
+    expect(workspaceNotified).toBe(1)
+    expect(promptDispatched).toBe(1)
+
+    core.messageStore.appendMessage(t2Root.id, {
+      id: 'm-resilient-1',
+      sessionId: t2Root.id,
+      role: 'user',
+      content: 'seed',
+      createdAt: 100
+    })
+    const forkedRes = (await handleForkSession(mockCtx, t2Root.id, {
+      sourceSessionId: t2Root.id,
+      title: 'Resilient Fork',
+      prompt: 'Continue'
+    })) as { ok: boolean; promptSubmitted: boolean; warning?: string }
+    expect(forkedRes.ok).toBe(true)
+    expect(forkedRes.promptSubmitted).toBe(true)
+    expect(forkedRes.warning).toContain('disk full')
+    expect(workspaceNotified).toBe(2)
+    expect(promptDispatched).toBe(2)
+
+    // P1-11: RemotePolicyGuard accepts both [] and JSON-serialized [null], AND WebSocketTransport
+    // omits undefined optional args for listActiveOrchestrationTrees() & listRunbookRuns()
+    const guard = new RemotePolicyGuard(core.paths)
+    expect(
+      guard.evaluateRpc('listActiveOrchestrationTrees', [], { ...DEFAULT_REMOTE_GATEWAY }, 'remote-desktop')
+        .allowed
+    ).toBe(true)
+    expect(
+      guard.evaluateRpc('listActiveOrchestrationTrees', [null], { ...DEFAULT_REMOTE_GATEWAY }, 'remote-desktop')
+        .allowed
+    ).toBe(true)
+
+    const wsSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'src/renderer/transport/WebSocketTransport.ts'),
+      'utf8'
+    )
+    expect(wsSrc).toContain('...(options !== undefined ? [options] : [])')
+    expect(wsSrc).toContain('...(projectId !== undefined ? [projectId] : [])')
   })
 })

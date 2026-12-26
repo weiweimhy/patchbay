@@ -111,6 +111,10 @@ export interface HostMcpBridgeDeps {
   }
   getOrchestration?: () => {
     recordDispatch(sessionId: string, meta: SessionOrchestrationMeta): void
+    getOrchestrationTree?(
+      sessionId: string,
+      filterOpts?: { includeDiffs?: boolean }
+    ): Promise<OrchestrationTreeSnapshot | null>
   }
   assertNotClosing(): void
   emitSessionEvent(sessionId: string, event: UnifiedEvent): void
@@ -212,7 +216,15 @@ export function createHostMcpCoreBridge(deps: HostMcpBridgeDeps): PatchbayHostMc
       getOrchestration?.().recordDispatch(sessionId, meta)
     },
     ...(core.getOrchestrationTree
-      ? { getOrchestrationTree: (sessionId: string) => core.getOrchestrationTree!(sessionId) }
+      ? {
+          getOrchestrationTree: (sessionId: string, opts?: { includeDiffs?: boolean }) => {
+            const orch = getOrchestration?.()
+            if (orch?.getOrchestrationTree) {
+              return orch.getOrchestrationTree(sessionId, opts)
+            }
+            return core.getOrchestrationTree!(sessionId)
+          }
+        }
       : {}),
     notifySessionWorkspaceMeta: (session) => {
       emitSessionEvent(session.id, {

@@ -20,7 +20,7 @@ import type {
 import type { SessionMetaFile } from '../services/SessionMessageStore'
 import { normalizeWorktreePathKey } from '../vcs/GitWorktreeService'
 
-export const ORCHESTRATION_MAX_DEPTH = 8
+export const ORCHESTRATION_MAX_DEPTH = 12
 export const ORCHESTRATION_MAX_NODES = 64
 export const ORCHESTRATION_MAX_DIFFS_PER_NODE = 60
 export const ORCHESTRATION_MAX_TOTAL_DIFFS = 300
@@ -63,6 +63,8 @@ export interface OrchestrationTopologyServiceDeps {
 
 export interface OrchestrationTopologyFilterOptions {
   excludeDiffRelPath?: (relPath: string) => boolean
+  /** Set false when caller does not need per-node file diffs (e.g. MCP `includeDiffs: false`). */
+  includeDiffs?: boolean
 }
 
 interface SessionGraph {
@@ -268,18 +270,58 @@ export class OrchestrationTopologyService {
     return { rootSessionId: pathOrder[pathOrder.length - 1] ?? startSessionId, cycleDetected: true }
   }
 
-  private collectSubtreeOrder(
+  /**
+   * Complete cycle-safe control traversal without display depth/node truncation.
+   * Used for cascading subtree aborts and accurate active-work accounting even on
+   * deep (>12) or wide (>64) orchestration trees.
+   */
+  private collectFullSubtreeIds(
     graph: SessionGraph,
     rootSessionId: string
+  ): {
+    sessionIds: string[]
+    depthById: Map<string, number>
+    cycleDetected: boolean
+  } {
+    const visited = new Set<string>([rootSessionId])
+    const sessionIds: string[] = []
+    const depthById = new Map<string, number>([[rootSessionId, 0]])
+    let cycleDetected = false
+    const queue: Array<{ sessionId: string; depth: number }> = [
+      { sessionId: rootSessionId, depth: 0 }
+    ]
+    while (queue.length > 0) {
+      const current = queue.shift()!
+      sessionIds.push(current.sessionId)
+      const children = graph.childrenById.get(current.sessionId) ?? []
+      for (const childId of children) {
+        if (visited.has(childId)) {
+          cycleDetected = true
+          continue
+        }
+        visited.add(childId)
+        depthById.set(childId, current.depth + 1)
+        queue.push({ sessionId: childId, depth: current.depth + 1 })
+      }
+    }
+    return { sessionIds, depthById, cycleDetected }
+  }
+
+  private collectSubtreeOrder(
+    graph: SessionGraph,
+    rootSessionId: string,
+    focusSessionId?: string
   ): {
     ordered: Array<{ sessionId: string; depth: number }>
     truncated: boolean
     cycleDetected: boolean
+    fullSessionIds: string[]
   } {
+    const full = this.collectFullSubtreeIds(graph, rootSessionId)
     const visited = new Set<string>([rootSessionId])
     const ordered: Array<{ sessionId: string; depth: number }> = []
     let truncated = false
-    let cycleDetected = false
+    let cycleDetected = full.cycleDetected
 
     const queue: Array<{ sessionId: string; depth: number }> = [
       { sessionId: rootSessionId, depth: 0 }
@@ -308,7 +350,21 @@ export class OrchestrationTopologyService {
       }
     }
 
-    return { ordered, truncated, cycleDetected }
+    // Preserve focusSessionId in truncated display snapshots so the active session is never hidden.
+    if (
+      truncated &&
+      focusSessionId &&
+      !visited.has(focusSessionId) &&
+      full.depthById.has(focusSessionId)
+    ) {
+      const focusDepth = full.depthById.get(focusSessionId) ?? 1
+      if (ordered.length >= ORCHESTRATION_MAX_NODES && ordered.length > 1) {
+        ordered.pop()
+      }
+      ordered.push({ sessionId: focusSessionId, depth: focusDepth })
+    }
+
+    return { ordered, truncated, cycleDetected, fullSessionIds: full.sessionIds }
   }
 
   async getOrchestrationTree(
@@ -363,79 +419,84 @@ export class OrchestrationTopologyService {
 
     const now = this.nowFn()
     const cutoff = now - recentWindowMs
-    const summaries: OrchestrationTreeSummary[] = []
+    const runtimeCache = new Map<string, SessionRuntimeState>()
+    const readRuntimeCached = (sid: string): SessionRuntimeState => {
+      const cached = runtimeCache.get(sid)
+      if (cached) return cached
+      const rt = this.deps.getSessionRuntime(sid)
+      runtimeCache.set(sid, rt)
+      return rt
+    }
 
-    // Pre-fetch in-flight usage once across all trees
-    const inFlightBySession = this.indexInFlightUsage()
-    const worktreesByProject = new Map<string, Map<string, WorktreeInfo>>()
+    interface TreeCandidate {
+      rootId: string
+      cycleDetected: boolean
+      waitingApprovalCount: number
+      hasActiveWork: boolean
+      errorCount: number
+      updatedAt: number
+    }
+
+    const candidates: TreeCandidate[] = []
 
     for (const [rootId, rootCycle] of rootCandidates) {
-      const collected = this.collectSubtreeOrder(graph, rootId)
+      const full = this.collectFullSubtreeIds(graph, rootId)
       const rootMeta = graph.metaById.get(rootId) ?? null
       const hasRunbookTag =
         Boolean(rootMeta?.runbookRunId) ||
-        collected.ordered.some((item) => Boolean(graph.metaById.get(item.sessionId)?.runbookRunId))
+        full.sessionIds.some((sid) => Boolean(graph.metaById.get(sid)?.runbookRunId))
 
-      if (collected.ordered.length < 2 && !(includeSingleRunbook && hasRunbookTag)) {
+      if (full.sessionIds.length < 2 && !(includeSingleRunbook && hasRunbookTag)) {
         continue
       }
 
       if (filterProjectId) {
-        const matchesProject = collected.ordered.some(
-          (item) => graph.sessionsById.get(item.sessionId)?.projectId === filterProjectId
+        const matchesProject = full.sessionIds.some(
+          (sid) => graph.sessionsById.get(sid)?.projectId === filterProjectId
         )
         if (!matchesProject) continue
       }
 
-      // Fast in-memory pre-filter BEFORE expensive per-node listSessionDiffs / listWorktrees I/O
-      let preHasActiveWork = false
-      let preAllArchived = true
-      let preUpdatedAt = 0
-      for (const item of collected.ordered) {
-        const sess = graph.sessionsById.get(item.sessionId)
+      // Lightweight in-memory scoring BEFORE expensive per-node listSessionDiffs / listWorktrees I/O,
+      // enabling pre-sorting and enforcing `limit` prior to heavy async aggregation.
+      let waitingApprovalCount = 0
+      let runningCount = 0
+      let errorCount = 0
+      let allArchived = true
+      let updatedAt = 0
+      for (const sid of full.sessionIds) {
+        const sess = graph.sessionsById.get(sid)
         if (!sess) continue
-        if (sess.archivedAt === null) preAllArchived = false
-        if (sess.lastActiveAt > preUpdatedAt) preUpdatedAt = sess.lastActiveAt
-        const rt = this.deps.getSessionRuntime(sess.id)
-        if (
-          rt.pendingApprovals.length > 0 ||
-          sess.status === 'waiting-approval' ||
-          rt.hasActiveTurn === true ||
-          sess.status === 'running'
-        ) {
-          preHasActiveWork = true
+        if (sess.archivedAt === null) allArchived = false
+        if (sess.lastActiveAt > updatedAt) updatedAt = sess.lastActiveAt
+        const rt = readRuntimeCached(sess.id)
+        if (rt.pendingApprovals.length > 0 || sess.status === 'waiting-approval') {
+          waitingApprovalCount += 1
+        } else if (rt.hasActiveTurn === true || sess.status === 'running') {
+          runningCount += 1
+        } else if (sess.status === 'error') {
+          errorCount += 1
         }
       }
-      if (!includeArchived && preAllArchived && !preHasActiveWork) {
+      const hasActiveWork = runningCount > 0 || waitingApprovalCount > 0
+      if (!includeArchived && allArchived && !hasActiveWork) {
         continue
       }
-      if (!preHasActiveWork && preUpdatedAt < cutoff) {
+      if (!hasActiveWork && updatedAt < cutoff) {
         continue
       }
 
-      const snapshot = await this.buildTreeSnapshotFromRoot(
-        graph,
+      candidates.push({
         rootId,
-        rootId,
-        rootCycle || collected.cycleDetected,
-        inFlightBySession,
-        worktreesByProject,
-        filterOpts
-      )
-      if (!snapshot) continue
-
-      const allArchived = snapshot.nodes.every((n) => n.archived)
-      if (!includeArchived && allArchived && !snapshot.summary.hasActiveWork) {
-        continue
-      }
-      if (!snapshot.summary.hasActiveWork && snapshot.summary.updatedAt < cutoff) {
-        continue
-      }
-
-      summaries.push(snapshot.summary)
+        cycleDetected: rootCycle || full.cycleDetected,
+        waitingApprovalCount,
+        hasActiveWork,
+        errorCount,
+        updatedAt
+      })
     }
 
-    summaries.sort((a, b) => {
+    candidates.sort((a, b) => {
       const aApproval = a.waitingApprovalCount > 0 ? 1 : 0
       const bApproval = b.waitingApprovalCount > 0 ? 1 : 0
       if (aApproval !== bApproval) return bApproval - aApproval
@@ -446,10 +507,36 @@ export class OrchestrationTopologyService {
       const bError = b.errorCount > 0 ? 1 : 0
       if (aError !== bError) return bError - aError
       if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
-      return a.rootSessionId.localeCompare(b.rootSessionId)
+      return a.rootId.localeCompare(b.rootId)
     })
 
-    return summaries.slice(0, limit)
+    const topCandidates = candidates.slice(0, limit)
+    if (topCandidates.length === 0) return []
+
+    // Synchronously snapshot in-flight + settled usage together BEFORE any async worktree/diff awaits
+    // so a turn settling mid-snapshot can never be double-counted.
+    const inFlightBySession = this.indexInFlightUsage()
+    const settledUsageCache = new Map<string, SessionUsageSummary>()
+    const worktreesByProject = new Map<string, Map<string, WorktreeInfo>>()
+    const summaries: OrchestrationTreeSummary[] = []
+
+    for (const candidate of topCandidates) {
+      const snapshot = await this.buildTreeSnapshotFromRoot(
+        graph,
+        candidate.rootId,
+        candidate.rootId,
+        candidate.cycleDetected,
+        inFlightBySession,
+        worktreesByProject,
+        filterOpts,
+        runtimeCache,
+        settledUsageCache
+      )
+      if (!snapshot) continue
+      summaries.push(snapshot.summary)
+    }
+
+    return summaries
   }
 
   async abortOrchestrationSubtree(
@@ -464,8 +551,8 @@ export class OrchestrationTopologyService {
       throw new Error(`Session not found: ${trimmedRootId}`)
     }
 
-    const { ordered } = this.collectSubtreeOrder(graph, trimmedRootId)
-    const visitedSessionIds = ordered.map((item) => item.sessionId)
+    // Control traversal MUST NOT inherit display depth/node truncation caps.
+    const { sessionIds: visitedSessionIds } = this.collectFullSubtreeIds(graph, trimmedRootId)
     // Notify active Runbook orchestrator before aborting turns so aborted steps
     // never silently advance to the next Runbook step and running checks stop too.
     try {
@@ -542,14 +629,35 @@ export class OrchestrationTopologyService {
     rootCycleDetected: boolean,
     sharedInFlight?: Map<string, InFlightUsageItem>,
     sharedWorktreeCache?: Map<string, Map<string, WorktreeInfo>>,
-    filterOpts?: OrchestrationTopologyFilterOptions
+    filterOpts?: OrchestrationTopologyFilterOptions,
+    sharedRuntimeCache?: Map<string, SessionRuntimeState>,
+    sharedSettledUsageCache?: Map<string, SessionUsageSummary>
   ): Promise<OrchestrationTreeSnapshot | null> {
     const rootSession = graph.sessionsById.get(rootSessionId)
     if (!rootSession) return null
 
-    const { ordered, truncated, cycleDetected } = this.collectSubtreeOrder(graph, rootSessionId)
+    const { ordered, truncated, cycleDetected, fullSessionIds } = this.collectSubtreeOrder(
+      graph,
+      rootSessionId,
+      focusSessionId
+    )
     const includedSet = new Set(ordered.map((item) => item.sessionId))
+    const includeDiffs = filterOpts?.includeDiffs !== false
+
+    // Synchronously capture BOTH in-flight usage AND settled SQLite ledger usage together
+    // BEFORE awaiting worktrees/diffs so a turn completing mid-snapshot is never double-counted.
     const inFlightBySession = sharedInFlight ?? this.indexInFlightUsage()
+    const runtimeById = sharedRuntimeCache ?? new Map<string, SessionRuntimeState>()
+    const settledUsageById = sharedSettledUsageCache ?? new Map<string, SessionUsageSummary>()
+    for (const sid of fullSessionIds) {
+      if (!runtimeById.has(sid)) {
+        runtimeById.set(sid, this.deps.getSessionRuntime(sid))
+      }
+      if (!settledUsageById.has(sid)) {
+        settledUsageById.set(sid, this.deps.repo.getSessionUsageSummary(sid))
+      }
+    }
+
     const worktreeCache = sharedWorktreeCache ?? new Map<string, Map<string, WorktreeInfo>>()
 
     // Warm worktree cache once per unique Git project in this tree
@@ -579,8 +687,9 @@ export class OrchestrationTopologyService {
           includedSet.has(cid)
         )
 
-        const runtime = this.deps.getSessionRuntime(sessionId)
-        const usageSummary = this.deps.repo.getSessionUsageSummary(sessionId)
+        const runtime = runtimeById.get(sessionId) ?? this.deps.getSessionRuntime(sessionId)
+        const usageSummary =
+          settledUsageById.get(sessionId) ?? this.deps.repo.getSessionUsageSummary(sessionId)
         const inFlight = inFlightBySession.get(sessionId)
         const settledTokens = usageSummary.totalTokens
         const inFlightTokens = inFlight?.usage?.totalTokens ?? 0
@@ -604,10 +713,12 @@ export class OrchestrationTopologyService {
         }
 
         let diffs: FileDiffSummary[] = []
-        try {
-          diffs = await this.deps.listSessionDiffs(sessionId)
-        } catch {
-          diffs = []
+        if (includeDiffs) {
+          try {
+            diffs = await this.deps.listSessionDiffs(sessionId)
+          } catch {
+            diffs = []
+          }
         }
 
         const pendingDiffs = diffs.filter(
@@ -749,6 +860,34 @@ export class OrchestrationTopologyService {
       if (!runbookRunId && node.runbookRunId) runbookRunId = node.runbookRunId
     }
 
+    // Fold any display-truncated descendants into summary active/error/token counts so
+    // deep (>12) or wide (>64) trees never hide active work or disable one-click stop.
+    if (truncated) {
+      for (const sid of fullSessionIds) {
+        if (includedSet.has(sid)) continue
+        const hiddenSession = graph.sessionsById.get(sid)
+        if (!hiddenSession) continue
+        const hiddenRt = runtimeById.get(sid)
+        const hiddenApprovals = hiddenRt?.pendingApprovals.length ?? 0
+        if (hiddenApprovals > 0 || hiddenSession.status === 'waiting-approval') {
+          waitingApprovalCount += 1
+        } else if (hiddenRt?.hasActiveTurn === true || hiddenSession.status === 'running') {
+          runningCount += 1
+        } else if (hiddenSession.status === 'error') {
+          errorCount += 1
+        } else {
+          idleCount += 1
+        }
+        totalPendingApprovals += hiddenApprovals
+        const hiddenSettled = settledUsageById.get(sid)?.totalTokens ?? 0
+        const hiddenInFlight = inFlightBySession.get(sid)?.usage?.totalTokens ?? 0
+        totalTokens += hiddenSettled + hiddenInFlight
+        if (hiddenSession.lastActiveAt > updatedAt) updatedAt = hiddenSession.lastActiveAt
+        const hiddenMeta = graph.metaById.get(sid)
+        if (!runbookRunId && hiddenMeta?.runbookRunId) runbookRunId = hiddenMeta.runbookRunId
+      }
+    }
+
     const rootProject = graph.projectsById.get(rootSession.projectId)
     const summary: OrchestrationTreeSummary = {
       rootSessionId: rootSession.id,
@@ -757,7 +896,7 @@ export class OrchestrationTopologyService {
       rootProjectName: rootProject?.name ?? rootSession.projectId,
       rootEngine: rootSession.engine,
       runbookRunId,
-      totalNodes: nodes.length,
+      totalNodes: fullSessionIds.length,
       runningCount,
       waitingApprovalCount,
       errorCount,

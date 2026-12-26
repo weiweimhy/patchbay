@@ -204,6 +204,9 @@ export interface PatchbayHostMcpCore {
     | Promise<HandoffFileContent & { bytesTruncated?: boolean }>
   getSessionLineage?(sessionId: string): SessionLineage
   recordOrchestrationDispatch?(sessionId: string, meta: SessionOrchestrationMeta): void
-  getOrchestrationTree?(sessionId: string): Promise<OrchestrationTreeSnapshot | null>
+  getOrchestrationTree?(
+    sessionId: string,
+    opts?: { includeDiffs?: boolean }
+  ): Promise<OrchestrationTreeSnapshot | null>
   notifySessionWorkspaceMeta(session: Session): void
 }
