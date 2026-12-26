@@ -99,6 +99,11 @@ const OrchestrationTopologyModal = lazy(() =>
     default: m.OrchestrationTopologyModal
   }))
 )
+const RunbookCenterModal = lazy(() =>
+  import('./components/orchestration/RunbookCenterModal').then((m) => ({
+    default: m.RunbookCenterModal
+  }))
+)
 const WorktreeManagerModal = lazy(() =>
   import('./components/WorktreeManagerModal').then((m) => ({
     default: m.WorktreeManagerModal
@@ -170,6 +175,7 @@ function hasBlockingModalOpen(): boolean {
       ws.usageReportOpen ||
       ws.cliHistoryImportOpen ||
       ws.orchestrationModalOpen ||
+      ws.runbookModalOpen ||
       Boolean(ws.worktreeManagerProjectId) ||
       Boolean(ws.worktreeDialogRequest) ||
       useRemoteHostStore.getState().connectViewOpen
@@ -237,6 +243,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   const usageReportOpen = useWorkspaceStore((s) => s.usageReportOpen)
   const cliHistoryImportOpen = useWorkspaceStore((s) => s.cliHistoryImportOpen)
   const orchestrationModalOpen = useWorkspaceStore((s) => s.orchestrationModalOpen)
+  const runbookModalOpen = useWorkspaceStore((s) => s.runbookModalOpen)
   const worktreeManagerProjectId = useWorkspaceStore((s) => s.worktreeManagerProjectId)
   const closeWorktreeManager = useWorkspaceStore((s) => s.closeWorktreeManager)
   const worktreeDialogRequest = useWorkspaceStore((s) => s.worktreeDialogRequest)
@@ -1401,6 +1408,11 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       {orchestrationModalOpen && (
         <Suspense fallback={<LazyViewFallback variant="modal" label="正在加载编排拓扑…" />}>
           <OrchestrationTopologyModal />
+        </Suspense>
+      )}
+      {runbookModalOpen && (
+        <Suspense fallback={<LazyViewFallback variant="modal" label="正在加载 Runbook 工作台…" />}>
+          <RunbookCenterModal />
         </Suspense>
       )}
       {worktreeManagerProject && (

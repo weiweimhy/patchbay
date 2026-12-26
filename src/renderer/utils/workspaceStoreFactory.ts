@@ -83,6 +83,7 @@ export interface WorkspaceState {
   cliHistoryImportOpen: boolean
   orchestrationModalOpen: boolean
   orchestrationFocusSessionId: string | null
+  runbookModalOpen: boolean
   loading: boolean
   error: string | null
 
@@ -112,6 +113,7 @@ export interface WorkspaceState {
   setCliHistoryImportOpen(open: boolean): void
   openOrchestrationModal(focusSessionId?: string | null): void
   closeOrchestrationModal(): void
+  setRunbookModalOpen(open: boolean): void
   openWorktreeManager(projectId: string): void
   closeWorktreeManager(): void
   openWorktreeDialog(request: WorktreeDialogRequest): void
@@ -317,6 +319,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
     cliHistoryImportOpen: false,
     orchestrationModalOpen: false,
     orchestrationFocusSessionId: null,
+    runbookModalOpen: false,
     loading: false,
     error: null,
 
@@ -360,6 +363,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
         cliHistoryImportOpen: false,
         orchestrationModalOpen: false,
         orchestrationFocusSessionId: null,
+        runbookModalOpen: false,
         loading: false,
         error: null
       })
@@ -672,6 +676,10 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
 
     closeOrchestrationModal() {
       set({ orchestrationModalOpen: false })
+    },
+
+    setRunbookModalOpen(open) {
+      set({ runbookModalOpen: open })
     },
 
     openWorktreeManager(projectId) {

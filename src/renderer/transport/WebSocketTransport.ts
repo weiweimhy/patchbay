@@ -1841,6 +1841,31 @@ export class WebSocketTransport implements IPatchbayTransport {
       'abortOrchestrationSubtree',
       rootSessionId
     )
+  listRunbooks = () =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listRunbooks']>>>('listRunbooks')
+  saveRunbook = (input: Parameters<IPatchbayTransport['saveRunbook']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['saveRunbook']>>>('saveRunbook', input)
+  deleteRunbook = (id: string) => this.invokeRpc<void>('deleteRunbook', id)
+  listRunbookRuns = (projectId?: string | null) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listRunbookRuns']>>>(
+      'listRunbookRuns',
+      projectId
+    )
+  getRunbookRun = (runId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getRunbookRun']>>>(
+      'getRunbookRun',
+      runId
+    )
+  startRunbookRun = (input: Parameters<IPatchbayTransport['startRunbookRun']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['startRunbookRun']>>>(
+      'startRunbookRun',
+      input
+    )
+  cancelRunbookRun = (runId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['cancelRunbookRun']>>>(
+      'cancelRunbookRun',
+      runId
+    )
 
   listGlobalPlugins = () =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['listGlobalPlugins']>>>('listGlobalPlugins')

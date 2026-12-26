@@ -92,6 +92,9 @@ import type {
   RemoveWorktreeResult,
   RestoreBackupResult,
   RestoreBackupSource,
+  RunbookRunRecord,
+  RunbookTemplate,
+  SaveRunbookInput,
   Session,
   SessionBatchAction,
   SessionGroup,
@@ -105,6 +108,7 @@ import type {
   SessionUsageSummary,
   SessionWorktreeBindingInput,
   StagedAttachment,
+  StartRunbookRunInput,
   SteerTurnInput,
   SteerTurnResult,
   SwitchSessionEngineInput,
@@ -498,6 +502,15 @@ export interface IPatchbayTransport {
     options?: ListOrchestrationTreesOptions
   ): Promise<OrchestrationTreeSummary[]>
   abortOrchestrationSubtree(rootSessionId: string): Promise<AbortOrchestrationSubtreeResult>
+
+  // Local Structured Runbook Engine (v0.3.0)
+  listRunbooks(): Promise<RunbookTemplate[]>
+  saveRunbook(input: SaveRunbookInput): Promise<RunbookTemplate>
+  deleteRunbook(id: string): Promise<void>
+  listRunbookRuns(projectId?: string | null): Promise<RunbookRunRecord[]>
+  getRunbookRun(runId: string): Promise<RunbookRunRecord | null>
+  startRunbookRun(input: StartRunbookRunInput): Promise<RunbookRunRecord>
+  cancelRunbookRun(runId: string): Promise<RunbookRunRecord>
 
   // Global Plugin Dock (P2.3a / P2.3b)
   listGlobalPlugins(): Promise<GlobalPlugin[]>

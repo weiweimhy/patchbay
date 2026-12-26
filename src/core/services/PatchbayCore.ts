@@ -28,6 +28,7 @@ import { LocalGatewayServer } from '../gateway/LocalGatewayServer'
 import { PatchbayHostMcpServer } from '../mcp/PatchbayHostMcpServer'
 import { createHostMcpCoreBridge } from '../mcp/hostMcpBridge'
 import { OrchestrationTopologyService } from '../orchestration/OrchestrationTopologyService'
+import { RunbookService, type RunbookCheckRunner } from '../orchestration/RunbookService'
 import { SessionReferenceService } from './SessionReferenceService'
 import type {
   AbortOrchestrationSubtreeResult, AddApprovalRuleInput, AppUpdateCheckOptions, AppUpdateCheckResult, ApprovalAuditEntry, ApprovalRule,
@@ -41,10 +42,11 @@ import type {
   InterruptedSessionRecoveryItem, ListOrchestrationTreesOptions, MarkdownExportOptions, MarkdownExportResult, OpenInExternalIdeInput,
   OpenInExternalIdeResult, OrchestrationTreeSnapshot, OrchestrationTreeSummary, PatchbaySettings, PinnedSkillBinding, Project, ProjectGroup, PruneWorktreesResult,
   RebuildSearchIndexResult, RelocateProjectOptions, RelocateProjectResult, RemoveApprovalRuleInput,
-  RemoveWorktreeInput, RemoveWorktreeResult, RestoreBackupResult, RestoreBackupSource, Session, SessionBatchAction,
+  RemoveWorktreeInput, RemoveWorktreeResult, RestoreBackupResult, RestoreBackupSource, RunbookRunRecord,
+  RunbookTemplate, SaveRunbookInput, Session, SessionBatchAction,
   SessionGroup, SessionLineage, SessionMessageSearchQuery, SessionMessageSearchResult, SessionSearchIndexStatus,
   SessionRuntimeInfo, SessionRuntimeState, SessionSubagentsSnapshot, SessionUsageSummary, StagedAttachment,
-  SteerTurnInput, SteerTurnResult, SwitchSessionEngineInput, SwitchSessionEngineResult,
+  StartRunbookRunInput, SteerTurnInput, SteerTurnResult, SwitchSessionEngineInput, SwitchSessionEngineResult,
   TerminalTabInfo, TtlCleanupResult, LocalGlobalUsageQuery, LocalGlobalUsageResult, UpdateGlobalPluginPatch,
   UsageAnalyticsQuery, UsageExportFormat, UsageExportResult, UsageRecord, UsageReportResult,
   VcsBlameLine, VcsCommit, VcsDiscardResult, VcsFileDiff, VcsFileStatus, VcsKind, WorktreeInfo,
@@ -152,6 +154,7 @@ export interface PatchbayCoreOptions {
   externalIdeDeps?: ExternalIdeServiceDeps
   cliHistoryImportOptions?: CliHistoryImportServiceOptions
   subagentInspectorService?: SubagentInspectorService
+  runbookCheckRunner?: RunbookCheckRunner
   diagnosticLogger?: DiagnosticLogger; lanTlsSecretStorage?: LanTlsSecretStorage
 }
 
@@ -200,6 +203,7 @@ export class PatchbayCore {
   public readonly cliHistoryImport: CliHistoryImportService
   public readonly hostMcp: PatchbayHostMcpServer
   public readonly orchestration: OrchestrationTopologyService
+  public readonly runbooks: RunbookService
   public readonly subagentInspector: SubagentInspectorService
   public readonly lanTlsCert: LanTlsCertService
   public readonly diagnostics: DiagnosticLogger; public readonly diagnosticBundle: DiagnosticBundleService
@@ -584,6 +588,22 @@ export class PatchbayCore {
       listWorktrees: (pid, opts) => this.sessionLifecycle.listWorktrees(pid, opts),
       hasActiveTurn: (sid) => this.turnExecution.hasActiveTurn(sid),
       abortTurn: (sid) => this.turnExecution.abortTurn(sid),
+      now: this.nowFn
+    })
+
+    this.runbooks = new RunbookService({
+      paths: this.paths,
+      repo: this.repo,
+      createSession: (input) => this.createSession(input),
+      sendPrompt: (input) => this.sendPrompt(input),
+      readSessionMessages: (sid) => this.messageStore.readMessages(sid),
+      handoffs: this.handoffs,
+      recordOrchestrationDispatch: (sid, meta) => this.orchestration.recordDispatch(sid, meta),
+      listWorktrees: (pid, opts) => this.sessionLifecycle.listWorktrees(pid, opts),
+      createWorktree: (pid, input) => this.sessionLifecycle.createWorktree(pid, input),
+      abortOrchestrationSubtree: (rootId) => this.orchestration.abortOrchestrationSubtree(rootId),
+      abortTurn: (sid) => this.turnExecution.abortTurn(sid),
+      ...(options?.runbookCheckRunner ? { runCheckCommand: options.runbookCheckRunner } : {}),
       now: this.nowFn
     })
   }
@@ -1370,6 +1390,14 @@ export class PatchbayCore {
     return this.orchestration.abortOrchestrationSubtree(rootSessionId)
   }
 
+  listRunbooks(): RunbookTemplate[] { this.assertNotClosing(); return this.runbooks.listRunbooks() }
+  saveRunbook(input: SaveRunbookInput): RunbookTemplate { this.assertNotClosing(); return this.runbooks.saveRunbook(input) }
+  deleteRunbook(id: string): void { this.assertNotClosing(); this.runbooks.deleteRunbook(id) }
+  listRunbookRuns(projectId?: string | null): RunbookRunRecord[] { this.assertNotClosing(); return this.runbooks.listRunbookRuns(projectId) }
+  getRunbookRun(runId: string): RunbookRunRecord | null { this.assertNotClosing(); return this.runbooks.getRunbookRun(runId) }
+  startRunbookRun(input: StartRunbookRunInput): Promise<RunbookRunRecord> { this.assertNotClosing(); return this.runbooks.startRunbookRun(input) }
+  cancelRunbookRun(runId: string): Promise<RunbookRunRecord> { this.assertNotClosing(); return this.runbooks.cancelRunbookRun(runId) }
+
   // ---------------- Global Plugins (P2.3a) ----------------
 
   listGlobalPlugins(): GlobalPlugin[] {
@@ -1594,6 +1622,7 @@ export class PatchbayCore {
       this.disposePromise = Promise.resolve().then(async () => {
         if (this.backupPatrolTimer) clearInterval(this.backupPatrolTimer)
         this.backupPatrolTimer = null
+        this.runbooks.dispose()
         this.sessionLifecycle.dispose()
         this.turnWatchdog.dispose()
         this.probe?.disposeSync?.()
@@ -1622,6 +1651,7 @@ export class PatchbayCore {
       clearInterval(this.backupPatrolTimer)
       this.backupPatrolTimer = null
     }
+    this.runbooks.dispose()
     this.sessionLifecycle.dispose()
     this.turnWatchdog.dispose()
     this.probe?.disposeSync?.()

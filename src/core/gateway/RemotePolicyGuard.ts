@@ -19,14 +19,14 @@ const readOnly = new Set([
   'searchProjectFiles', 'resolveWorkspaceLink', 'listSessionDiffs', 'getFileDiff', 'getVcsKind',
   'getVcsBranch', 'getVcsStatus', 'getVcsLog', 'getVcsCommitDiff', 'getVcsBlame', 'listWorktrees', 'getCacheStats',
   'listSessionHandoffs', 'readSessionHandoff', 'getSessionLineage', 'getSessionSubagents',
-  'getOrchestrationTree', 'listActiveOrchestrationTrees',
+  'getOrchestrationTree', 'listActiveOrchestrationTrees', 'listRunbooks', 'listRunbookRuns', 'getRunbookRun',
   'listGlobalPlugins', 'getPluginRuntimeStates', 'getUsageReport', 'getEngineQuotas', 'listExternalIdePresets',
   'exportSessionMarkdown', 'exportUsageReport', 'readSessionAttachment', 'getAppUpdateStatus',
   'createFileTransferTicket'
 ])
 const controlled = new Set([
   'createSession', 'updateSession', 'switchEmptySessionEngine', 'setMessageFeedback', 'forkSessionFromMessage', 'sendPrompt', 'steerSession', 'setSessionMode', 'respondApproval', 'respondUserInput', 'abortTurn', 'forceStopSession',
-  'abortOrchestrationSubtree',
+  'abortOrchestrationSubtree', 'cancelRunbookRun',
   'resetTurnWatchdog', 'resumeSession', 'triggerCompact', 'stageImageAttachment',
   'prepareEngineSwitchHandoff', 'switchSessionEngine', 'captureBaseline', 'acceptDiffHunk',
   'acceptAllDiff', 'createProjectGroup', 'updateProjectGroup', 'reorderProjectGroups',
@@ -54,7 +54,7 @@ const hostOnly = new Set([
   'revokePairedDevice', 'probeTunnels', 'configureTailscaleServe', 'removeTailscaleServe', 'listLanInterfaces', 'rotateLanTlsCert', 'listRemoteAuditLogs', 'listSessionApprovalRules',
   'getBackupStatus', 'listBackups', 'createBackupNow', 'exportBackupArchive', 'restoreBackupArchive',
   'scanCliHistory', 'importCliHistory', 'scanLocalGlobalUsage', 'openDetachedWindow', 'focusPrimaryWindow',
-  'dispatchDiffReviewAction'
+  'dispatchDiffReviewAction', 'saveRunbook', 'deleteRunbook', 'startRunbookRun'
 ])
 const quickEditMethods = new Set(['writeProjectFile'])
 const worktreeCreateMethods = new Set(['createWorktree'])
@@ -527,6 +527,31 @@ export class RemotePolicyGuard {
         }
         return allow('L0', [input])
       }
+      if (method === 'listRunbooks') {
+        return allow('L0', [])
+      }
+      if (method === 'listRunbookRuns') {
+        const pid = args[0]
+        if (
+          pid !== undefined &&
+          pid !== null &&
+          (typeof pid !== 'string' || pid.length > 128 || REMOTE_CONTROL_OR_NEWLINE_RE.test(pid))
+        ) {
+          return deny('L0')
+        }
+        return allow('L0', pid != null ? [pid] : [])
+      }
+      if (method === 'getRunbookRun') {
+        if (
+          typeof args[0] !== 'string' ||
+          !args[0].trim() ||
+          args[0].length > 128 ||
+          REMOTE_CONTROL_OR_NEWLINE_RE.test(args[0])
+        ) {
+          return deny('L0')
+        }
+        return allow('L0', [args[0].trim()])
+      }
       if (method === 'createFileTransferTicket') {
         if (!record(input)) return deny('L0')
         const allowedKeys = new Set(['projectId', 'relPath', 'worktreePath', 'purpose'])
@@ -658,7 +683,8 @@ export class RemotePolicyGuard {
     const allowedModes = turboAllowed ? allModes : standardModes
 
     switch (method) {
-      case 'abortOrchestrationSubtree': {
+      case 'abortOrchestrationSubtree':
+      case 'cancelRunbookRun': {
         if (
           typeof args[0] !== 'string' ||
           !args[0].trim() ||

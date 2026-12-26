@@ -553,6 +553,18 @@ export class ElectronIpcTransport implements IPatchbayTransport {
       'abortOrchestrationSubtree',
       rootSessionId
     )
+  listRunbooks = () => invoke<ReturnType<IPatchbayTransport['listRunbooks']>>('listRunbooks')
+  saveRunbook = (input: Parameters<IPatchbayTransport['saveRunbook']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['saveRunbook']>>('saveRunbook', input)
+  deleteRunbook = (id: string) => invoke<void>('deleteRunbook', id)
+  listRunbookRuns = (projectId?: string | null) =>
+    invoke<ReturnType<IPatchbayTransport['listRunbookRuns']>>('listRunbookRuns', projectId)
+  getRunbookRun = (runId: string) =>
+    invoke<ReturnType<IPatchbayTransport['getRunbookRun']>>('getRunbookRun', runId)
+  startRunbookRun = (input: Parameters<IPatchbayTransport['startRunbookRun']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['startRunbookRun']>>('startRunbookRun', input)
+  cancelRunbookRun = (runId: string) =>
+    invoke<ReturnType<IPatchbayTransport['cancelRunbookRun']>>('cancelRunbookRun', runId)
 
   listGlobalPlugins = () =>
     invoke<ReturnType<IPatchbayTransport['listGlobalPlugins']>>('listGlobalPlugins')

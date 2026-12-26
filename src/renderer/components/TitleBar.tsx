@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { ArrowUpLeft, Moon, Network, PanelLeft, PanelRight, Plug, Search, ShieldAlert, Sun } from 'lucide-react'
+import { ArrowUpLeft, BookOpenCheck, Moon, Network, PanelLeft, PanelRight, Plug, Search, ShieldAlert, Sun } from 'lucide-react'
 import {
   DEFAULT_SHORTCUT_SETTINGS,
   formatShortcutDisplay,
@@ -40,7 +40,8 @@ export const TitleBar: React.FC = () => {
     selectSession,
     settings,
     updateSettings,
-    openOrchestrationModal
+    openOrchestrationModal,
+    setRunbookModalOpen
   } = useWorkspaceStore(
     useShallow((s) => ({
       projects: s.projects,
@@ -50,7 +51,8 @@ export const TitleBar: React.FC = () => {
       selectSession: s.selectSession,
       settings: s.settings,
       updateSettings: s.updateSettings,
-      openOrchestrationModal: s.openOrchestrationModal
+      openOrchestrationModal: s.openOrchestrationModal,
+      setRunbookModalOpen: s.setRunbookModalOpen
     }))
   )
   const shortcuts = useMemo(
@@ -352,6 +354,17 @@ export const TitleBar: React.FC = () => {
           onClick={() => openOrchestrationModal(activeSessionId)}
         >
           <Network size={14} strokeWidth={1.85} />
+        </button>
+
+        <button
+          type="button"
+          className="icon-btn titlebar-btn"
+          title="本地 Runbook 编排工作台"
+          aria-label="本地 Runbook 编排工作台"
+          data-testid="titlebar-runbooks-btn"
+          onClick={() => setRunbookModalOpen(true)}
+        >
+          <BookOpenCheck size={14} strokeWidth={1.85} />
         </button>
 
         <button

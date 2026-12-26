@@ -1,0 +1,817 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import type { EngineId, UnifiedMode } from '@shared/events'
+import type {
+  ChatMessage,
+  CreateWorktreeInput,
+  Project,
+  RunbookCheckPresetId,
+  RunbookCheckResult,
+  RunbookRunRecord,
+  RunbookStepRunRecord,
+  RunbookTemplate,
+  SaveRunbookInput,
+  Session,
+  SessionOrchestrationMeta,
+  SessionUsageSummary,
+  SessionWorktreeBindingInput,
+  StartRunbookRunInput,
+  WorktreeInfo
+} from '@shared/types'
+import type { HandoffStore } from '../handoff/HandoffStore'
+import type { PatchbayPaths } from '../paths'
+import { runBoundedCommand } from '../utils/runBoundedCommand'
+import { normalizeWorktreePathKey } from '../vcs/GitWorktreeService'
+import {
+  BUILTIN_RUNBOOK_TEMPLATES,
+  clampRunbookStepMode,
+  isBuiltinRunbookId,
+  MAX_RUNBOOK_HISTORY,
+  normalizeRunbookGuardrails,
+  renderRunbookStepPrompt,
+  RUNBOOK_CHECK_PRESETS,
+  sanitizeCustomRunbookId,
+  validateAndNormalizeRunbookInput
+} from './builtinRunbooks'
+
+export interface RunbookCheckRunner {
+  (params: {
+    preset: RunbookCheckPresetId
+    cwd: string
+    signal: AbortSignal
+  }): Promise<RunbookCheckResult>
+}
+
+export interface RunbookServiceDeps {
+  paths: PatchbayPaths
+  repo: {
+    getProject(id: string): Project | null
+    getSession(id: string): Session | null
+    getSessionUsageSummary(sessionId: string): SessionUsageSummary
+  }
+  createSession(input: {
+    projectId: string
+    title?: string
+    engine?: EngineId
+    model?: string | null
+    mode?: UnifiedMode
+    worktree?: SessionWorktreeBindingInput | null
+  }): Session | Promise<Session>
+  sendPrompt(input: {
+    sessionId: string
+    text: string
+    mode?: UnifiedMode
+    model?: string | null
+  }): Promise<void>
+  readSessionMessages(sessionId: string): ChatMessage[]
+  handoffs: Pick<HandoffStore, 'write'>
+  recordOrchestrationDispatch(sessionId: string, meta: SessionOrchestrationMeta): void
+  listWorktrees(
+    projectId: string,
+    options?: { includeStatus?: boolean }
+  ): Promise<WorktreeInfo[]>
+  createWorktree(projectId: string, input?: CreateWorktreeInput): Promise<WorktreeInfo>
+  abortOrchestrationSubtree(rootSessionId: string): Promise<unknown>
+  abortTurn(sessionId: string): Promise<void>
+  runCheckCommand?: RunbookCheckRunner
+  now?: () => number
+}
+
+interface ActiveRunControl {
+  cancelled: boolean
+  abortController: AbortController
+  currentSessionId: string | null
+  promise: Promise<void>
+}
+
+const MAX_CHECK_OUTPUT_TAIL_CHARS = 4_000
+const MAX_SUMMARY_PREVIEW_CHARS = 1_600
+const SYNC_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4))
+const WIN_RENAME_RETRY_MS = [10, 25, 50] as const
+
+function atomicWriteJsonSync(filePath: string, payload: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`
+  fs.writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8')
+  try {
+    let lastErr: unknown = null
+    for (let attempt = 0; attempt <= WIN_RENAME_RETRY_MS.length; attempt++) {
+      try {
+        fs.renameSync(tmpPath, filePath)
+        return
+      } catch (err) {
+        lastErr = err
+        const code = (err as NodeJS.ErrnoException)?.code
+        const retryable = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY'
+        if (!retryable || attempt >= WIN_RENAME_RETRY_MS.length) {
+          throw err
+        }
+        try {
+          Atomics.wait(SYNC_SLEEP_BUF, 0, 0, WIN_RENAME_RETRY_MS[attempt]!)
+        } catch {
+          // ignore if Atomics.wait is disallowed
+        }
+      }
+    }
+    throw lastErr
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmpPath)
+    } catch {
+      // ignore temp cleanup failure
+    }
+    throw err
+  }
+}
+
+function defaultRunCheckCommand(params: {
+  preset: RunbookCheckPresetId
+  cwd: string
+  signal: AbortSignal
+}): Promise<RunbookCheckResult> {
+  const spec = RUNBOOK_CHECK_PRESETS[params.preset]
+  if (!spec || !spec.command) {
+    return Promise.resolve({
+      preset: params.preset,
+      ok: true,
+      exitCode: 0,
+      durationMs: 0,
+      outputTail: ''
+    })
+  }
+  const startedAt = Date.now()
+  return runBoundedCommand(spec.command, [...spec.args], {
+    cwd: params.cwd,
+    timeoutMs: spec.timeoutMs,
+    maxStdoutBytes: 512 * 1024,
+    maxStderrBytes: 256 * 1024,
+    signal: params.signal
+  }).then((res) => {
+    const combined = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n')
+    const outputTail =
+      combined.length > MAX_CHECK_OUTPUT_TAIL_CHARS
+        ? combined.slice(-MAX_CHECK_OUTPUT_TAIL_CHARS)
+        : combined
+    return {
+      preset: params.preset,
+      ok: res.exitCode === 0 && !res.timedOut && !res.aborted,
+      exitCode: res.exitCode,
+      durationMs: Math.max(0, Date.now() - startedAt),
+      outputTail: res.timedOut ? `${outputTail}\n[Timed out]` : outputTail
+    }
+  })
+}
+
+function extractAssistantSummary(messages: readonly ChatMessage[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]!
+    if (msg.role === 'assistant' && msg.content.trim()) {
+      const text = msg.content.trim()
+      return text.length > MAX_SUMMARY_PREVIEW_CHARS
+        ? `${text.slice(0, MAX_SUMMARY_PREVIEW_CHARS)}\n…（已截断）`
+        : text
+    }
+  }
+  return '（该步骤未产生文本回复）'
+}
+
+/**
+ * Local structured Runbook template & execution engine (zero SQLite schema migrations,
+ * zero Electron imports, 100% isolated inside `%APPDATA%\patchbay\`).
+ */
+export class RunbookService {
+  private readonly nowFn: () => number
+  private readonly checkRunner: RunbookCheckRunner
+  private readonly runs = new Map<string, RunbookRunRecord>()
+  private readonly activeRuns = new Map<string, ActiveRunControl>()
+  private disposed = false
+
+  constructor(private readonly deps: RunbookServiceDeps) {
+    this.nowFn = deps.now ?? (() => Date.now())
+    this.checkRunner = deps.runCheckCommand ?? defaultRunCheckCommand
+    this.loadAndReconcileRuns()
+  }
+
+  // ---------------- Template CRUD (Isolated in %APPDATA%\patchbay\workflows\) ----------------
+
+  listRunbooks(): RunbookTemplate[] {
+    const builtins = BUILTIN_RUNBOOK_TEMPLATES.map((t) => structuredClone(t))
+    const custom: RunbookTemplate[] = []
+    try {
+      if (fs.existsSync(this.deps.paths.workflowsDir)) {
+        const entries = fs.readdirSync(this.deps.paths.workflowsDir, { withFileTypes: true })
+        for (const entry of entries) {
+          if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.json')) continue
+          const full = path.join(this.deps.paths.workflowsDir, entry.name)
+          try {
+            const parsed = JSON.parse(fs.readFileSync(full, 'utf8')) as Partial<SaveRunbookInput> & {
+              createdAt?: number
+              updatedAt?: number
+            }
+            const normalized = validateAndNormalizeRunbookInput(
+              {
+                id: parsed.id ?? entry.name.replace(/\.json$/i, ''),
+                name: parsed.name ?? '',
+                description: parsed.description ?? '',
+                worktreeStrategy: parsed.worktreeStrategy ?? 'create-isolated',
+                steps: parsed.steps ?? [],
+                guardrails: parsed.guardrails
+              },
+              typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
+                ? parsed.updatedAt
+                : this.nowFn(),
+              typeof parsed.createdAt === 'number' && Number.isFinite(parsed.createdAt)
+                ? parsed.createdAt
+                : undefined
+            )
+            custom.push(normalized)
+          } catch {
+            // Skip malformed template files without breaking listing
+          }
+        }
+      }
+    } catch {
+      // Ignore missing/unreadable workflowsDir
+    }
+    custom.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+    return [...builtins, ...custom]
+  }
+
+  getRunbook(id: string): RunbookTemplate | null {
+    const trimmed = id.trim()
+    if (!trimmed) return null
+    return this.listRunbooks().find((t) => t.id === trimmed) ?? null
+  }
+
+  saveRunbook(input: SaveRunbookInput): RunbookTemplate {
+    const now = this.nowFn()
+    let existingCreatedAt: number | undefined
+    if (input.id?.trim()) {
+      const candidateId = sanitizeCustomRunbookId(input.id)
+      const existing = this.getRunbook(candidateId)
+      if (existing && !existing.builtin) {
+        existingCreatedAt = existing.createdAt
+      }
+    }
+    const normalized = validateAndNormalizeRunbookInput(input, now, existingCreatedAt)
+    const destPath = path.join(this.deps.paths.workflowsDir, `${normalized.id}.json`)
+    atomicWriteJsonSync(destPath, normalized)
+    return structuredClone(normalized)
+  }
+
+  deleteRunbook(id: string): void {
+    const trimmed = id.trim()
+    if (!trimmed) throw new Error('Missing required parameter: id')
+    if (isBuiltinRunbookId(trimmed) || trimmed.toLowerCase().startsWith('builtin-')) {
+      throw new Error('内置 Runbook 模板不可删除。')
+    }
+    const safeId = sanitizeCustomRunbookId(trimmed)
+    const filePath = path.join(this.deps.paths.workflowsDir, `${safeId}.json`)
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath)
+    }
+  }
+
+  // ---------------- Run History & Execution ----------------
+
+  listRunbookRuns(projectId?: string | null): RunbookRunRecord[] {
+    const filterProjectId =
+      typeof projectId === 'string' && projectId.trim() ? projectId.trim() : null
+    return [...this.runs.values()]
+      .filter((r) => (filterProjectId ? r.projectId === filterProjectId : true))
+      .sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id))
+      .map((r) => structuredClone(r))
+  }
+
+  getRunbookRun(runId: string): RunbookRunRecord | null {
+    if (typeof runId !== 'string' || !runId.trim()) return null
+    const found = this.runs.get(runId.trim())
+    return found ? structuredClone(found) : null
+  }
+
+  async waitForRunCompletion(runId: string): Promise<RunbookRunRecord | null> {
+    const active = this.activeRuns.get(runId)
+    if (active) {
+      await active.promise.catch(() => {})
+    }
+    return this.getRunbookRun(runId)
+  }
+
+  async startRunbookRun(input: StartRunbookRunInput): Promise<RunbookRunRecord> {
+    if (this.disposed) {
+      throw new Error('Runbook 引擎已关闭，无法启动新任务。')
+    }
+    if (!input || typeof input !== 'object') {
+      throw new Error('Runbook 启动参数无效。')
+    }
+    const templateId = typeof input.templateId === 'string' ? input.templateId.trim() : ''
+    const projectId = typeof input.projectId === 'string' ? input.projectId.trim() : ''
+    if (!templateId) throw new Error('Missing required parameter: templateId')
+    if (!projectId) throw new Error('Missing required parameter: projectId')
+
+    const template = this.getRunbook(templateId)
+    if (!template) throw new Error(`Runbook 模板不存在：${templateId}`)
+    const project = this.deps.repo.getProject(projectId)
+    if (!project) throw new Error(`项目不存在：${projectId}`)
+
+    const strategy = input.worktreeStrategy ?? template.worktreeStrategy
+    if (
+      strategy !== 'create-isolated' &&
+      strategy !== 'main-read-only' &&
+      strategy !== 'existing-worktree'
+    ) {
+      throw new Error(`不支持的 Worktree 策略：${String(strategy)}`)
+    }
+
+    const guardrails = normalizeRunbookGuardrails({
+      maxDurationMs: input.maxDurationMs ?? template.guardrails.maxDurationMs,
+      maxTotalTokens:
+        input.maxTotalTokens !== undefined ? input.maxTotalTokens : template.guardrails.maxTotalTokens
+    })
+
+    // Resolve / provision isolated worktree BEFORE launching step 1
+    let resolvedWorktreePath: string | null = null
+    let resolvedWorktreeBranch: string | null = null
+
+    if (strategy === 'create-isolated') {
+      if (project.vcsType !== 'git') {
+        throw new Error(
+          `项目「${project.name}」不是 Git 仓库（VCS=${project.vcsType}），无法按 create-isolated 策略创建隔离 Worktree；请改选 main-read-only 策略。`
+        )
+      }
+      const slug = `runbook-${template.id.replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 24)}-${this.nowFn().toString(36)}`
+      const createdWt = await this.deps.createWorktree(project.id, {
+        ...(input.worktreeBranch?.trim()
+          ? { branch: input.worktreeBranch.trim() }
+          : { slug })
+      })
+      resolvedWorktreePath = createdWt.path
+      resolvedWorktreeBranch = createdWt.branch ?? null
+    } else if (strategy === 'existing-worktree') {
+      if (project.vcsType !== 'git') {
+        throw new Error(`项目「${project.name}」不是 Git 仓库，不支持 existing-worktree 策略。`)
+      }
+      const requestedPath = input.worktreePath?.trim()
+      if (!requestedPath) {
+        throw new Error('existing-worktree 策略必须指定 worktreePath。')
+      }
+      const worktrees = await this.deps.listWorktrees(project.id, { includeStatus: false })
+      const requestedKey = normalizeWorktreePathKey(requestedPath)
+      const matched = worktrees.find((w) => normalizeWorktreePathKey(w.path) === requestedKey)
+      if (!matched || matched.missing) {
+        throw new Error(`目标 Worktree 不存在或未注册：${requestedPath}`)
+      }
+      resolvedWorktreePath = matched.path
+      resolvedWorktreeBranch = matched.branch ?? null
+    }
+
+    if (this.disposed) {
+      throw new Error('Runbook 引擎已关闭，取消启动。')
+    }
+
+    const now = this.nowFn()
+    const runId = `rbrun-${crypto.randomUUID()}`
+    const userGoal =
+      typeof input.userGoal === 'string' && input.userGoal.trim()
+        ? input.userGoal.trim().slice(0, 4_000)
+        : null
+
+    const stepRecords: RunbookStepRunRecord[] = template.steps.map((step) => ({
+      stepId: step.id,
+      title: step.title,
+      engine: step.engine,
+      effectiveMode: clampRunbookStepMode(step.mode, strategy),
+      status: 'pending',
+      sessionId: null,
+      handoffFileName: null,
+      startedAt: null,
+      completedAt: null,
+      tokensUsed: 0,
+      summaryPreview: null,
+      checkResult: null,
+      error: null
+    }))
+
+    const record: RunbookRunRecord = {
+      id: runId,
+      templateId: template.id,
+      templateName: template.name,
+      projectId: project.id,
+      projectName: project.name,
+      worktreeStrategy: strategy,
+      worktreePath: resolvedWorktreePath,
+      worktreeBranch: resolvedWorktreeBranch,
+      userGoal,
+      orchestrationRootId: null,
+      status: 'running',
+      startedAt: now,
+      updatedAt: now,
+      completedAt: null,
+      totalTokensUsed: 0,
+      maxDurationMs: guardrails.maxDurationMs,
+      maxTotalTokens: guardrails.maxTotalTokens,
+      stopReason: null,
+      steps: stepRecords
+    }
+
+    this.runs.set(runId, record)
+    this.persistRuns()
+
+    const control: ActiveRunControl = {
+      cancelled: false,
+      abortController: new AbortController(),
+      currentSessionId: null,
+      promise: Promise.resolve()
+    }
+    this.activeRuns.set(runId, control)
+
+    control.promise = this.executeRunLoop(record, template, project, control).finally(() => {
+      this.activeRuns.delete(runId)
+    })
+
+    return structuredClone(record)
+  }
+
+  async cancelRunbookRun(runId: string): Promise<RunbookRunRecord> {
+    const trimmed = runId.trim()
+    const record = this.runs.get(trimmed)
+    if (!record) throw new Error(`Runbook 运行记录不存在：${trimmed}`)
+
+    const active = this.activeRuns.get(trimmed)
+    if (active) {
+      active.cancelled = true
+      active.abortController.abort()
+      const rootId = record.orchestrationRootId
+      const currentSid = active.currentSessionId
+      try {
+        if (rootId) {
+          await this.deps.abortOrchestrationSubtree(rootId)
+        } else if (currentSid) {
+          await this.deps.abortTurn(currentSid)
+        }
+      } catch {
+        // Best-effort abort during cancellation
+      }
+      await active.promise.catch(() => {})
+    } else if (record.status === 'running') {
+      const now = this.nowFn()
+      record.status = 'cancelled'
+      record.completedAt = now
+      record.updatedAt = now
+      record.stopReason = '用户手动中止'
+      for (const step of record.steps) {
+        if (step.status === 'running' || step.status === 'pending') {
+          step.status = 'cancelled'
+          step.completedAt = now
+        }
+      }
+      this.persistRuns()
+    }
+
+    return structuredClone(record)
+  }
+
+  dispose(): void {
+    this.disposed = true
+    for (const [, active] of this.activeRuns) {
+      active.cancelled = true
+      active.abortController.abort()
+    }
+    this.activeRuns.clear()
+  }
+
+  // ---------------- Internal Step Execution Pipeline ----------------
+
+  private async executeRunLoop(
+    record: RunbookRunRecord,
+    template: RunbookTemplate,
+    project: Project,
+    control: ActiveRunControl
+  ): Promise<void> {
+    let previousSessionId: string | null = null
+    let previousSummary: string | null = null
+    let previousHandoffPath: string | null = null
+
+    const markRemainingSteps = (
+      fromIndex: number,
+      status: 'skipped' | 'cancelled'
+    ): void => {
+      for (let j = fromIndex; j < record.steps.length; j++) {
+        const s = record.steps[j]!
+        if (s.status === 'pending') {
+          s.status = status
+        }
+      }
+    }
+
+    const checkBudgetExceeded = (): string | null => {
+      const elapsed = this.nowFn() - record.startedAt
+      if (elapsed >= record.maxDurationMs) {
+        return `运行时长超过预算上限（${Math.round(record.maxDurationMs / 1000)}s）`
+      }
+      if (record.maxTotalTokens !== null && record.totalTokensUsed >= record.maxTotalTokens) {
+        return `累计 Token 消耗超过预算上限（${record.totalTokensUsed} / ${record.maxTotalTokens}）`
+      }
+      return null
+    }
+
+    try {
+      for (let i = 0; i < template.steps.length; i++) {
+        const stepDef = template.steps[i]!
+        const stepRec = record.steps[i]!
+
+        if (control.cancelled || this.disposed) {
+          markRemainingSteps(i, 'cancelled')
+          record.status = 'cancelled'
+          record.stopReason = record.stopReason ?? '用户手动中止'
+          record.completedAt = this.nowFn()
+          record.updatedAt = record.completedAt
+          this.persistRuns()
+          return
+        }
+
+        const preBudgetReason = checkBudgetExceeded()
+        if (preBudgetReason) {
+          markRemainingSteps(i, 'skipped')
+          record.status = 'budget-exceeded'
+          record.stopReason = preBudgetReason
+          record.completedAt = this.nowFn()
+          record.updatedAt = record.completedAt
+          this.persistRuns()
+          return
+        }
+
+        stepRec.status = 'running'
+        stepRec.startedAt = this.nowFn()
+        record.updatedAt = stepRec.startedAt
+        this.persistRuns()
+
+        const worktreeBinding: SessionWorktreeBindingInput | null =
+          record.worktreePath
+            ? { mode: 'existing', worktreePath: record.worktreePath }
+            : null
+
+        const stepSession = await this.deps.createSession({
+          projectId: project.id,
+          title: `[Runbook ${i + 1}/${template.steps.length}] ${stepDef.title}`,
+          engine: stepDef.engine,
+          model: stepDef.model ?? null,
+          mode: stepRec.effectiveMode,
+          ...(worktreeBinding ? { worktree: worktreeBinding } : {})
+        })
+
+        stepRec.sessionId = stepSession.id
+        control.currentSessionId = stepSession.id
+        if (!record.orchestrationRootId) {
+          record.orchestrationRootId = stepSession.id
+        }
+
+        this.deps.recordOrchestrationDispatch(stepSession.id, {
+          dispatchedBySessionId: previousSessionId,
+          dispatchKind: 'runbook',
+          orchestrationRootId: record.orchestrationRootId,
+          runbookRunId: record.id,
+          runbookStepId: stepDef.id,
+          dispatchedAt: this.nowFn()
+        })
+        this.persistRuns()
+
+        if (control.cancelled || this.disposed) {
+          stepRec.status = 'cancelled'
+          stepRec.completedAt = this.nowFn()
+          markRemainingSteps(i + 1, 'cancelled')
+          record.status = 'cancelled'
+          record.stopReason = '用户手动中止'
+          record.completedAt = this.nowFn()
+          record.updatedAt = record.completedAt
+          this.persistRuns()
+          return
+        }
+
+        const renderedPrompt = renderRunbookStepPrompt({
+          template: stepDef.promptTemplate,
+          projectName: project.name,
+          branch: record.worktreeBranch,
+          userGoal: record.userGoal,
+          previousSummary,
+          handoffPath: previousHandoffPath,
+          effectiveMode: stepRec.effectiveMode,
+          worktreeStrategy: record.worktreeStrategy
+        })
+
+        try {
+          await this.deps.sendPrompt({
+            sessionId: stepSession.id,
+            text: renderedPrompt,
+            mode: stepRec.effectiveMode,
+            model: stepDef.model ?? stepSession.model
+          })
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          stepRec.completedAt = this.nowFn()
+          stepRec.error = msg
+          if (control.cancelled || this.disposed) {
+            stepRec.status = 'cancelled'
+            markRemainingSteps(i + 1, 'cancelled')
+            record.status = 'cancelled'
+            record.stopReason = '用户手动中止'
+          } else {
+            stepRec.status = 'failed'
+            markRemainingSteps(i + 1, 'skipped')
+            record.status = 'failed'
+            record.stopReason = `步骤「${stepDef.title}」执行失败：${msg}`
+          }
+          record.completedAt = this.nowFn()
+          record.updatedAt = record.completedAt
+          this.persistRuns()
+          return
+        } finally {
+          control.currentSessionId = null
+        }
+
+        const usage = this.deps.repo.getSessionUsageSummary(stepSession.id)
+        stepRec.tokensUsed = usage.totalTokens
+        record.totalTokensUsed = record.steps.reduce((acc, s) => acc + s.tokensUsed, 0)
+
+        const messages = this.deps.readSessionMessages(stepSession.id)
+        const summaryPreview = extractAssistantSummary(messages)
+        stepRec.summaryPreview = summaryPreview
+
+        if (control.cancelled || this.disposed) {
+          stepRec.status = 'cancelled'
+          stepRec.completedAt = this.nowFn()
+          markRemainingSteps(i + 1, 'cancelled')
+          record.status = 'cancelled'
+          record.stopReason = '用户手动中止'
+          record.completedAt = this.nowFn()
+          record.updatedAt = record.completedAt
+          this.persistRuns()
+          return
+        }
+
+        const refreshedSession = this.deps.repo.getSession(stepSession.id)
+        if (refreshedSession?.status === 'error') {
+          stepRec.status = 'failed'
+          stepRec.error = `步骤「${stepDef.title}」会话执行异常终止`
+          stepRec.completedAt = this.nowFn()
+          markRemainingSteps(i + 1, 'skipped')
+          record.status = 'failed'
+          record.stopReason = stepRec.error
+          record.completedAt = this.nowFn()
+          record.updatedAt = record.completedAt
+          this.persistRuns()
+          return
+        }
+
+        // Optional allowlisted deterministic post-step check
+        const checkPreset = stepDef.postCheckPreset ?? 'none'
+        if (checkPreset !== 'none') {
+          const checkCwd = record.worktreePath ?? project.rootPath
+          const checkRes = await this.checkRunner({
+            preset: checkPreset,
+            cwd: checkCwd,
+            signal: control.abortController.signal
+          })
+          stepRec.checkResult = checkRes
+          if (control.cancelled || this.disposed) {
+            stepRec.status = 'cancelled'
+            stepRec.completedAt = this.nowFn()
+            markRemainingSteps(i + 1, 'cancelled')
+            record.status = 'cancelled'
+            record.stopReason = '用户手动中止'
+            record.completedAt = this.nowFn()
+            record.updatedAt = record.completedAt
+            this.persistRuns()
+            return
+          }
+          if (!checkRes.ok && stepDef.stopOnCheckFailure !== false) {
+            stepRec.status = 'failed'
+            stepRec.error = `确定性门禁 ${checkPreset} 失败（exit=${String(checkRes.exitCode)}）`
+            stepRec.completedAt = this.nowFn()
+            markRemainingSteps(i + 1, 'skipped')
+            record.status = 'gate-failed'
+            record.stopReason = stepRec.error
+            record.completedAt = this.nowFn()
+            record.updatedAt = record.completedAt
+            this.persistRuns()
+            return
+          }
+        }
+
+        // Persist private handoff document for the next step (zero business repo pollution!)
+        const handoffFileName = `runbook-step-${String(i + 1).padStart(2, '0')}-${stepDef.id}.md`
+        const handoffBody = [
+          `# Runbook Step ${i + 1}: ${stepDef.title}`,
+          '',
+          `- Run ID: \`${record.id}\``,
+          `- Engine: \`${stepDef.engine}\` · Mode: \`${stepRec.effectiveMode}\``,
+          `- Tokens Used: ${stepRec.tokensUsed}`,
+          ...(stepRec.checkResult
+            ? [
+                `- Check (\`${stepRec.checkResult.preset}\`): ${stepRec.checkResult.ok ? 'PASS' : 'FAIL'} (exit=${String(stepRec.checkResult.exitCode)})`
+              ]
+            : []),
+          '',
+          '## Output Summary',
+          '',
+          summaryPreview,
+          ''
+        ].join('\n')
+        const writtenHandoff = this.deps.handoffs.write(
+          stepSession.id,
+          handoffFileName,
+          handoffBody
+        )
+        stepRec.handoffFileName = writtenHandoff.fileName
+        stepRec.status = 'completed'
+        stepRec.completedAt = this.nowFn()
+        record.updatedAt = stepRec.completedAt
+
+        previousSessionId = stepSession.id
+        previousSummary = summaryPreview
+        previousHandoffPath = writtenHandoff.filePath
+        this.persistRuns()
+
+        // Check post-step budget before continuing to next step
+        if (i + 1 < template.steps.length) {
+          const postBudgetReason = checkBudgetExceeded()
+          if (postBudgetReason) {
+            markRemainingSteps(i + 1, 'skipped')
+            record.status = 'budget-exceeded'
+            record.stopReason = postBudgetReason
+            record.completedAt = this.nowFn()
+            record.updatedAt = record.completedAt
+            this.persistRuns()
+            return
+          }
+        }
+      }
+
+      record.status = 'completed'
+      record.completedAt = this.nowFn()
+      record.updatedAt = record.completedAt
+      this.persistRuns()
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      record.status = control.cancelled ? 'cancelled' : 'failed'
+      record.stopReason = control.cancelled ? '用户手动中止' : msg
+      record.completedAt = this.nowFn()
+      record.updatedAt = record.completedAt
+      this.persistRuns()
+    }
+  }
+
+  private loadAndReconcileRuns(): void {
+    const runsFile = this.deps.paths.runbookRunsPath
+    if (!fs.existsSync(runsFile)) return
+    try {
+      const raw = JSON.parse(fs.readFileSync(runsFile, 'utf8')) as unknown
+      if (!Array.isArray(raw)) return
+      let mutated = false
+      const now = this.nowFn()
+      for (const item of raw) {
+        if (!item || typeof item !== 'object') continue
+        const rec = item as RunbookRunRecord
+        if (typeof rec.id !== 'string' || !rec.id.trim()) continue
+        if (rec.status === 'running') {
+          rec.status = 'interrupted'
+          rec.completedAt = rec.completedAt ?? now
+          rec.updatedAt = now
+          rec.stopReason = rec.stopReason ?? '应用冷启动恢复：上一次 Runbook 执行已中断'
+          for (const step of rec.steps ?? []) {
+            if (step.status === 'running') {
+              step.status = 'failed'
+              step.error = step.error ?? '应用退出导致步骤中断'
+              step.completedAt = step.completedAt ?? now
+            } else if (step.status === 'pending') {
+              step.status = 'skipped'
+            }
+          }
+          mutated = true
+        }
+        this.runs.set(rec.id, rec)
+      }
+      if (mutated) {
+        this.persistRuns()
+      }
+    } catch {
+      // Ignore corrupt run history file safely
+    }
+  }
+
+  private persistRuns(): void {
+    try {
+      const ordered = [...this.runs.values()]
+        .sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id))
+        .slice(0, MAX_RUNBOOK_HISTORY)
+      if (ordered.length < this.runs.size) {
+        this.runs.clear()
+        for (const item of ordered) this.runs.set(item.id, item)
+      }
+      atomicWriteJsonSync(this.deps.paths.runbookRunsPath, ordered)
+    } catch {
+      // Best-effort history persistence
+    }
+  }
+}
