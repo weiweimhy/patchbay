@@ -43,7 +43,7 @@ import type {
   RemoveWorktreeInput, RemoveWorktreeResult, RestoreBackupResult, RestoreBackupSource, Session, SessionBatchAction,
   SessionGroup, SessionLineage, SessionMessageSearchQuery, SessionMessageSearchResult, SessionSearchIndexStatus,
   SessionRuntimeInfo, SessionRuntimeState, SessionSubagentsSnapshot, SessionUsageSummary, StagedAttachment,
-  SteerTurnInput, SteerTurnResult, SubagentWorkItem, SwitchSessionEngineInput, SwitchSessionEngineResult,
+  SteerTurnInput, SteerTurnResult, SwitchSessionEngineInput, SwitchSessionEngineResult,
   TerminalTabInfo, TtlCleanupResult, LocalGlobalUsageQuery, LocalGlobalUsageResult, UpdateGlobalPluginPatch,
   UsageAnalyticsQuery, UsageExportFormat, UsageExportResult, UsageRecord, UsageReportResult,
   VcsBlameLine, VcsCommit, VcsDiscardResult, VcsFileDiff, VcsFileStatus, VcsKind, WorktreeInfo,
@@ -88,7 +88,12 @@ import { TerminalManager } from '../terminal/TerminalManager'
 import { TtlCleanupService } from '../ttl/TtlCleanupService'
 import { createWorktreeRootResolver, GitWorktreeService, type WorktreeRootResolver } from '../vcs/GitWorktreeService'
 import { VcsService } from '../vcs/VcsService'
-import { AgyQuotaService, cloneRateLimitInfo } from './AgyQuotaService'
+import { AgyQuotaService } from './AgyQuotaService'
+import {
+  fetchEngineQuotasFromCore,
+  inspectSessionSubagentsFromCore,
+  mergeModelOptionsWithThoughtLevels
+} from './patchbayCoreHelpers'
 import { mergeEngineQuotaRateLimit } from './engineQuotaMerge'
 import { ApprovalPolicyService } from './ApprovalPolicyService'
 import { CodexQuotaService } from './CodexQuotaService'
@@ -147,50 +152,6 @@ export interface PatchbayCoreOptions {
   cliHistoryImportOptions?: CliHistoryImportServiceOptions
   subagentInspectorService?: SubagentInspectorService
   diagnosticLogger?: DiagnosticLogger; lanTlsSecretStorage?: LanTlsSecretStorage
-}
-
-function mergeModelOptionsWithThoughtLevels(
-  existing: readonly ModelOption[] | undefined,
-  incoming: readonly ModelOption[]
-): ModelOption[] {
-  if (!existing || existing.length === 0) {
-    return incoming.map((m) => ({
-      ...m,
-      ...(m.thoughtLevels ? { thoughtLevels: [...m.thoughtLevels] } : {}),
-      ...(m.serviceTiers ? { serviceTiers: m.serviceTiers.map((t) => ({ ...t })) } : {})
-    }))
-  }
-  const existingById = new Map(existing.map((m) => [m.id, m]))
-  const incomingHasExplicitDefault = incoming.some((m) => m.isDefault === true)
-  return incoming.map((m) => {
-    const prev = existingById.get(m.id)
-    const thoughtLevels =
-      m.thoughtLevels && m.thoughtLevels.length > 0
-        ? [...m.thoughtLevels]
-        : prev?.thoughtLevels && prev.thoughtLevels.length > 0
-          ? [...prev.thoughtLevels]
-          : undefined
-    const defaultThoughtLevel = m.defaultThoughtLevel ?? prev?.defaultThoughtLevel
-    const serviceTiers =
-      m.serviceTiers && m.serviceTiers.length > 0
-        ? m.serviceTiers.map((t) => ({ ...t }))
-        : prev?.serviceTiers && prev.serviceTiers.length > 0
-          ? prev.serviceTiers.map((t) => ({ ...t }))
-          : undefined
-    const defaultServiceTier = m.defaultServiceTier ?? prev?.defaultServiceTier
-    const isDefault = incomingHasExplicitDefault
-      ? m.isDefault === true
-      : prev?.isDefault === true
-    const { isDefault: _ignoredDefault, ...restIncoming } = m
-    return {
-      ...restIncoming,
-      ...(isDefault ? { isDefault: true } : {}),
-      ...(thoughtLevels ? { thoughtLevels } : {}),
-      ...(defaultThoughtLevel ? { defaultThoughtLevel } : {}),
-      ...(serviceTiers ? { serviceTiers } : {}),
-      ...(defaultServiceTier ? { defaultServiceTier } : {})
-    }
-  })
 }
 
 /**
@@ -1367,59 +1328,13 @@ export class PatchbayCore {
   }
 
   async getSessionSubagents(sessionId: string): Promise<SessionSubagentsSnapshot> {
-    const session = this.repo.getSession(sessionId)
-    if (!session) {
-      return {
-        sessionId,
-        engine: 'agy',
-        subagents: [],
-        updatedAt: Date.now()
-      }
-    }
-
-    const sessionToolCalls: Array<import('@shared/types').ChatToolCallItem & { createdAt?: number }> = []
-    const seenCallIds = new Set<string>()
-
-    try {
-      const persisted = this.messageStore.readMessages(sessionId)
-      for (const msg of persisted) {
-        if (!msg.toolCalls || msg.toolCalls.length === 0) continue
-        for (const tc of msg.toolCalls) {
-          if (seenCallIds.has(tc.callId)) continue
-          seenCallIds.add(tc.callId)
-          sessionToolCalls.push({ ...tc, createdAt: msg.createdAt })
-        }
-      }
-    } catch {
-      // Fall back to active turn tool calls if persisted messages are unreadable
-    }
-
-    const activeTurn = this.turnExecution.getActiveTurnSnapshot(sessionId)
-    if (activeTurn && activeTurn.toolCalls.length > 0) {
-      for (const tc of activeTurn.toolCalls) {
-        const existingIdx = sessionToolCalls.findIndex((item) => item.callId === tc.callId)
-        if (existingIdx >= 0) {
-          sessionToolCalls[existingIdx] = { ...tc, createdAt: activeTurn.startedAt }
-        } else {
-          seenCallIds.add(tc.callId)
-          sessionToolCalls.push({ ...tc, createdAt: activeTurn.startedAt })
-        }
-      }
-    }
-
-    const codexAdapter = this.adapters.codex as {
-      getTrackedSubagents?: (id: string) => SubagentWorkItem[]
-    }
-    const liveCodexSubagents =
-      session.engine === 'codex' ? codexAdapter.getTrackedSubagents?.(sessionId) : undefined
-
-    return this.subagentInspector.inspectSessionSubagents({
+    return inspectSessionSubagentsFromCore({
       sessionId,
-      engine: session.engine,
-      externalSessionId: session.externalSessionId,
-      isSessionRunning: Boolean(activeTurn) || session.status === 'running',
-      sessionToolCalls,
-      liveCodexSubagents
+      repo: this.repo,
+      messageStore: this.messageStore,
+      turnExecution: this.turnExecution,
+      adapters: this.adapters,
+      subagentInspector: this.subagentInspector
     })
   }
 
@@ -1470,65 +1385,13 @@ export class PatchbayCore {
   }
 
   async getEngineQuotas(options?: EngineQuotaQueryOptions): Promise<EngineQuotaSnapshot[]> {
-    const forceRefresh = options?.forceRefresh === true
-    const requestedEngines =
-      Array.isArray(options?.engines) && options.engines.length > 0
-        ? new Set<EngineId>(
-            options.engines.filter((e): e is EngineId => e === 'agy' || e === 'codex')
-          )
-        : null
-    const shouldQueryAgy = !requestedEngines || requestedEngines.has('agy')
-    const shouldQueryCodex = !requestedEngines || requestedEngines.has('codex')
-
-    const [agyRes, codexRes] = await Promise.allSettled([
-      shouldQueryAgy ? this.agyQuota.fetchQuotaWithMeta({ forceRefresh }) : Promise.resolve(null),
-      shouldQueryCodex
-        ? this.codexQuota.fetchQuotaWithMeta({ forceRefresh })
-        : Promise.resolve(null)
-    ])
-
-    const applyFetched = (
-      engine: EngineId,
-      settled: PromiseSettledResult<{ rateLimit: RateLimitInfo; fetchedAt: number } | null>
-    ): void => {
-      if (settled.status !== 'fulfilled' || !settled.value) return
-      const fetched = settled.value
-      const existing = this.engineQuotas.get(engine)
-      const existingRl = existing?.rateLimit ?? null
-      const existingHasWindows = Boolean(existingRl?.primary || existingRl?.secondary)
-      const shouldApply =
-        forceRefresh ||
-        !existingRl ||
-        !existingHasWindows ||
-        existing?.updatedAt === null ||
-        existing?.updatedAt === undefined ||
-        fetched.fetchedAt > existing.updatedAt
-      if (shouldApply) {
-        this.recordEngineQuota(
-          engine,
-          fetched.rateLimit,
-          existing?.sourceSessionId ?? null,
-          fetched.fetchedAt,
-          'replace'
-        )
-      }
-    }
-
-    if (shouldQueryAgy) applyFetched('agy', agyRes)
-    if (shouldQueryCodex) applyFetched('codex', codexRes)
-
-    const engines: EngineId[] = ['agy', 'codex']
-    return engines.map((engine) => {
-      const snap = this.engineQuotas.get(engine)
-      if (!snap) {
-        return { engine, rateLimit: null, updatedAt: null, sourceSessionId: null }
-      }
-      return {
-        engine: snap.engine,
-        updatedAt: snap.updatedAt,
-        sourceSessionId: snap.sourceSessionId,
-        rateLimit: snap.rateLimit ? cloneRateLimitInfo(snap.rateLimit) : null
-      }
+    return fetchEngineQuotasFromCore({
+      options,
+      agyQuota: this.agyQuota,
+      codexQuota: this.codexQuota,
+      engineQuotas: this.engineQuotas,
+      recordEngineQuota: (engine, rateLimit, sourceSessionId, updatedAt, mode) =>
+        this.recordEngineQuota(engine, rateLimit, sourceSessionId, updatedAt, mode)
     })
   }
 

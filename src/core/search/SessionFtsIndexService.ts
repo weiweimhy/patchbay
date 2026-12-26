@@ -681,6 +681,8 @@ export class SessionFtsIndexService {
   private lastReconcileAt: number | null = null
   private rebuilding = false
   private disposed = false
+  private walCheckpointCount = 0
+  private writesSinceLastCheckpoint = 0
 
   private readonly dirtyVersionBySession = new Map<string, number>()
   private dirtyVersionSeq = 0
@@ -1206,6 +1208,12 @@ export class SessionFtsIndexService {
         if (deferredVersionBySession.size > 0 && !this.disposed && !this.dirtyTimer) {
           this.scheduleDirtyFlushTimer(Math.max(100, this.dirtyDebounceMs))
         }
+        if (processed > 0) {
+          this.writesSinceLastCheckpoint += processed
+          if (this.writesSinceLastCheckpoint >= 32 && !this.disposed) {
+            this.checkpointWal('PASSIVE')
+          }
+        }
         return processed
       } finally {
         finished = true
@@ -1554,6 +1562,9 @@ export class SessionFtsIndexService {
           this.rebuilding = false
           this.state = 'ready'
           this.degradedReason = null
+          if (indexedSessions > 0 || removedOrphanSessions > 0 || opts.forceFull) {
+            this.checkpointWal('PASSIVE')
+          }
         }
 
         return {
@@ -1601,6 +1612,45 @@ export class SessionFtsIndexService {
       this.activeReconcilePromise = task
     }
     return task
+  }
+
+  getWalCheckpointCount(): number {
+    return this.walCheckpointCount
+  }
+
+  checkpointWal(mode: 'PASSIVE' | 'TRUNCATE' = 'PASSIVE'): {
+    ok: boolean
+    busy: number
+    log: number
+    checkpointed: number
+  } {
+    if (this.disposed || this.inMemory || !this.db) {
+      return { ok: false, busy: 0, log: 0, checkpointed: 0 }
+    }
+    const safeMode = mode === 'TRUNCATE' ? 'TRUNCATE' : 'PASSIVE'
+    try {
+      const rows = this.db.pragma(`wal_checkpoint(${safeMode})`) as Array<{
+        busy?: number
+        log?: number
+        checkpointed?: number
+      }>
+      const first = Array.isArray(rows) ? rows[0] : undefined
+      this.walCheckpointCount += 1
+      this.writesSinceLastCheckpoint = 0
+      return {
+        ok: true,
+        busy: typeof first?.busy === 'number' ? first.busy : 0,
+        log: typeof first?.log === 'number' ? first.log : 0,
+        checkpointed: typeof first?.checkpointed === 'number' ? first.checkpointed : 0
+      }
+    } catch (err) {
+      this.diagnostics?.debugThrottled(
+        'fts.wal-checkpoint.error',
+        { mode: safeMode, ...formatDiagnosticError(err) },
+        'fts.wal-checkpoint.error'
+      )
+      return { ok: false, busy: 0, log: 0, checkpointed: 0 }
+    }
   }
 
   private upsertSessionRowsInDb(
