@@ -275,7 +275,7 @@ export const OrchestrationTopologyModal: React.FC = () => {
                   <div className="orch-tree-item-meta">
                     <span>{tree.rootProjectName}</span>
                     {tree.waitingApprovalCount > 0 && (
-                      <span style={{ color: '#f59e0b' }}>
+                      <span style={{ color: 'var(--tone-warn-text)' }}>
                         {tree.waitingApprovalCount} 待审批
                       </span>
                     )}

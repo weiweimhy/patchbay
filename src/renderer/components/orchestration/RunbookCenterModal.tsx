@@ -645,7 +645,7 @@ export const RunbookCenterModal: React.FC = () => {
                       <div
                         style={{
                           fontSize: 12,
-                          color: 'var(--text-muted)',
+                          color: 'var(--text-2)',
                           whiteSpace: 'pre-wrap'
                         }}
                       >
@@ -845,7 +845,7 @@ export const RunbookCenterModal: React.FC = () => {
                         </div>
                       )}
                       {step.error && (
-                        <div style={{ fontSize: 12, color: '#ef4444' }}>{step.error}</div>
+                        <div style={{ fontSize: 12, color: 'var(--tone-danger-text)' }}>{step.error}</div>
                       )}
                       {step.summaryPreview && (
                         <div

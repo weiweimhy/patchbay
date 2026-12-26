@@ -16,7 +16,7 @@
   gap: 12px;
   padding: 14px 18px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-panel);
+  background: var(--bg-1);
 }
 
 .orch-modal-title-group {
@@ -30,12 +30,12 @@
   margin: 0;
   font-size: 15px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--text-0);
 }
 
 .orch-modal-subtitle {
   font-size: 12px;
-  color: var(--text-muted);
+  color: var(--text-2);
 }
 
 .orch-modal-header-actions {
@@ -54,7 +54,7 @@
 
 .orch-sidebar {
   border-right: 1px solid var(--border);
-  background: var(--bg-sidebar, var(--bg-panel));
+  background: var(--bg-1);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -68,7 +68,7 @@
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   font-size: 12px;
-  color: var(--text-muted);
+  color: var(--text-2);
 }
 
 .orch-sidebar-list {
@@ -84,10 +84,10 @@
   width: 100%;
   text-align: left;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   padding: 9px 10px;
-  background: var(--bg-card, var(--bg-panel));
-  color: var(--text-primary);
+  background: var(--bg-2);
+  color: var(--text-0);
   cursor: pointer;
   display: flex;
   flex-direction: column;
@@ -101,7 +101,7 @@
 
 .orch-tree-item.is-selected {
   border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--bg-card, var(--bg-panel)));
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-2));
 }
 
 .orch-tree-item-top {
@@ -124,7 +124,7 @@
   flex-wrap: wrap;
   gap: 5px;
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-2);
 }
 
 .orch-main {
@@ -133,7 +133,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg-main, var(--bg-app));
+  background: var(--bg-0);
 }
 
 .orch-kpi-bar {
@@ -144,7 +144,7 @@
   gap: 10px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-panel);
+  background: var(--bg-1);
 }
 
 .orch-kpi-pills {
@@ -161,23 +161,23 @@
   border-radius: 999px;
   font-size: 11.5px;
   border: 1px solid var(--border);
-  background: var(--bg-card, var(--bg-panel));
-  color: var(--text-primary);
+  background: var(--bg-2);
+  color: var(--text-0);
 }
 
 .orch-kpi-pill.is-warn {
-  border-color: rgba(245, 158, 11, 0.55);
-  color: #f59e0b;
+  border-color: var(--tone-warn-border);
+  color: var(--tone-warn-text);
 }
 
 .orch-kpi-pill.is-danger {
-  border-color: rgba(239, 68, 68, 0.55);
-  color: #ef4444;
+  border-color: var(--tone-danger-border);
+  color: var(--tone-danger-text);
 }
 
 .orch-kpi-pill.is-running {
-  border-color: rgba(59, 130, 246, 0.55);
-  color: var(--accent);
+  border-color: var(--tone-info-border);
+  color: var(--tone-info-text);
 }
 
 .orch-tab-bar {
@@ -186,13 +186,14 @@
   gap: 6px;
   padding: 8px 16px;
   border-bottom: 1px solid var(--border);
+  background: var(--bg-1);
 }
 
 .orch-tab-btn {
   border: 1px solid transparent;
   background: transparent;
-  color: var(--text-muted);
-  border-radius: 6px;
+  color: var(--text-1);
+  border-radius: var(--radius-sm);
   padding: 5px 10px;
   font-size: 12px;
   font-weight: 500;
@@ -203,14 +204,14 @@
 }
 
 .orch-tab-btn:hover {
-  color: var(--text-primary);
-  background: var(--bg-hover);
+  color: var(--text-0);
+  background: var(--bg-3);
 }
 
 .orch-tab-btn.is-active {
-  color: var(--text-primary);
+  color: var(--text-0);
   border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  background: var(--accent-soft);
 }
 
 .orch-content-scroll {
@@ -224,9 +225,9 @@
 
 .orch-node-card {
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: var(--radius-md);
   padding: 10px 12px;
-  background: var(--bg-card, var(--bg-panel));
+  background: var(--bg-2);
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -255,29 +256,29 @@
   height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: var(--text-muted);
+  background: var(--text-2);
 }
 
 .orch-status-dot.tone-running {
-  background: #3b82f6;
+  background: var(--accent);
 }
 
 .orch-status-dot.tone-approval {
-  background: #f59e0b;
+  background: var(--amber);
 }
 
 .orch-status-dot.tone-stalled {
-  background: #f97316;
+  background: var(--tone-orange-text);
 }
 
 .orch-status-dot.tone-error {
-  background: #ef4444;
+  background: var(--red);
 }
 
 .orch-node-title {
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--text-0);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -289,7 +290,7 @@
   align-items: center;
   gap: 6px;
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-2);
 }
 
 .orch-chip {
@@ -297,21 +298,21 @@
   align-items: center;
   gap: 4px;
   padding: 2px 7px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   border: 1px solid var(--border);
-  background: var(--bg-panel);
+  background: var(--bg-1);
   font-size: 11px;
-  color: var(--text-secondary, var(--text-muted));
+  color: var(--text-1);
 }
 
 .orch-chip.is-conflict {
-  border-color: rgba(239, 68, 68, 0.6);
-  color: #ef4444;
+  border-color: var(--tone-danger-border);
+  color: var(--tone-danger-text);
 }
 
 .orch-chip.is-approval {
-  border-color: rgba(245, 158, 11, 0.6);
-  color: #f59e0b;
+  border-color: var(--tone-warn-border);
+  color: var(--tone-warn-text);
 }
 
 .orch-node-actions {
@@ -323,9 +324,9 @@
 
 .orch-action-btn {
   border: 1px solid var(--border);
-  background: var(--bg-panel);
-  color: var(--text-primary);
-  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--text-0);
+  border-radius: var(--radius-sm);
   padding: 4px 9px;
   font-size: 11.5px;
   cursor: pointer;
@@ -336,6 +337,7 @@
 
 .orch-action-btn:hover:not(:disabled) {
   border-color: var(--accent);
+  background: var(--bg-3);
 }
 
 .orch-action-btn.is-primary {
@@ -344,9 +346,14 @@
   color: #ffffff;
 }
 
+.orch-action-btn.is-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
 .orch-action-btn.is-danger {
-  border-color: rgba(239, 68, 68, 0.65);
-  color: #ef4444;
+  border-color: var(--tone-danger-border);
+  color: var(--tone-danger-text);
 }
 
 .orch-action-btn:disabled {
@@ -362,8 +369,8 @@
   gap: 12px;
   padding: 10px 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-card, var(--bg-panel));
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
 }
 
 .orch-diff-info,
@@ -375,10 +382,10 @@
 }
 
 .orch-diff-path {
-  font-family: var(--font-mono, monospace);
+  font-family: var(--mono);
   font-size: 12px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--text-0);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -393,22 +400,23 @@
   gap: 8px;
   padding: 36px 20px;
   text-align: center;
-  color: var(--text-muted);
+  color: var(--text-2);
   font-size: 13px;
 }
 
 .orch-banner {
   padding: 8px 12px;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   border: 1px solid var(--border);
-  background: var(--bg-panel);
-  color: var(--text-secondary, var(--text-muted));
+  background: var(--bg-2);
+  color: var(--text-1);
 }
 
 .orch-banner.is-warn {
-  border-color: rgba(245, 158, 11, 0.55);
-  color: #f59e0b;
+  border-color: var(--tone-warn-border);
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-text);
 }
 
 .orch-form-grid {
@@ -422,32 +430,39 @@
   flex-direction: column;
   gap: 4px;
   font-size: 12px;
-  color: var(--text-secondary, var(--text-muted));
+  color: var(--text-1);
 }
 
 .orch-input,
-.orch-select,
-.orch-textarea {
+.orch-select {
   width: 100%;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 7px 9px;
-  background: var(--bg-input, var(--bg-panel));
-  color: var(--text-primary);
+  background: var(--bg-1);
+  color: var(--text-0);
   font-size: 12.5px;
   font-family: inherit;
 }
 
 .orch-textarea {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 7px 9px;
+  background: var(--bg-1);
+  color: var(--text-0);
+  font-size: 12.5px;
+  font-family: inherit;
   min-height: 68px;
   resize: vertical;
 }
 
 .orch-step-card {
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   padding: 9px 11px;
-  background: var(--bg-panel);
+  background: var(--bg-2);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -460,7 +475,7 @@
   gap: 8px;
   font-size: 12px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--text-0);
 }
 
 @media (max-width: 820px) {
