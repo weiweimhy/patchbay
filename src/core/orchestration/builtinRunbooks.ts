@@ -229,13 +229,15 @@ export function isBuiltinRunbookId(id: string): boolean {
 
 export function sanitizeCustomRunbookId(raw: string): string {
   const cleaned = raw.trim()
+  const baseBeforeFirstDot = cleaned.split('.')[0]?.toLowerCase() ?? ''
   if (
     !cleaned ||
     cleaned.length > 80 ||
     !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(cleaned) ||
     cleaned.includes('..') ||
     cleaned.endsWith('.') ||
-    WINDOWS_RESERVED_BASENAMES.has(cleaned.toLowerCase())
+    WINDOWS_RESERVED_BASENAMES.has(cleaned.toLowerCase()) ||
+    WINDOWS_RESERVED_BASENAMES.has(baseBeforeFirstDot)
   ) {
     throw new Error(`非法的 Runbook ID：「${raw}」（仅允许字母、数字、点、短横线与下划线）。`)
   }
@@ -322,7 +324,12 @@ export function validateAndNormalizeRunbookInput(
     }
     const rawStepId =
       typeof step.id === 'string' && step.id.trim() ? step.id.trim() : `step-${index + 1}`
-    const safeStepId = rawStepId.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 48) || `step-${index + 1}`
+    const safeStepId =
+      rawStepId
+        .replace(/[^a-zA-Z0-9._-]/g, '-')
+        .replace(/\.{2,}/g, '-')
+        .replace(/^\.+|\.+$/g, '')
+        .slice(0, 48) || `step-${index + 1}`
     if (seenStepIds.has(safeStepId)) {
       throw new Error(`存在重复的步骤 ID：${safeStepId}`)
     }

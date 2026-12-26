@@ -12,13 +12,18 @@ import {
 } from '@core/orchestration/builtinRunbooks'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import {
+  allocateNextRunbookStepId,
   buildCloneRunbookDraft,
+  buildEditRunbookDraft,
   countActiveRunbookRuns,
   createBlankRunbookDraft,
   formatRunbookCheckPresetLabel,
   formatRunbookStatusMeta,
   formatRunbookStrategyLabel
 } from '@renderer/utils/runbookViewHelpers'
+import { createPatchbayPaths } from '@core/paths'
+import { RunbookService } from '@core/orchestration/RunbookService'
+import { resolveTrustedExecutable } from '@core/utils/resolveExecutable'
 import type { RemoteDeviceKind } from '@shared/gateway'
 
 const REPO_ROOT = path.resolve(__dirname, '..')
@@ -137,8 +142,19 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
       'builtin-repo-health-patrol'
     ])
 
-    // Path traversal, Windows reserved names & builtin prefix must be rejected
-    for (const badId of ['../escape', 'foo/bar', 'CON', 'nul', 'COM1', 'builtin-hack', 'bad.']) {
+    // Path traversal, Windows reserved names (bare & dotted) & builtin prefix must be rejected
+    for (const badId of [
+      '../escape',
+      'foo/bar',
+      'CON',
+      'con.v1',
+      'nul',
+      'nul.audit',
+      'COM1',
+      'COM1.test',
+      'builtin-hack',
+      'bad.'
+    ]) {
       expect(() => sanitizeCustomRunbookId(badId), badId).toThrow()
     }
     expect(() => core.deleteRunbook('builtin-worktree-audit')).toThrow(/内置/)
@@ -587,6 +603,9 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
     expect(formatRunbookStatusMeta('budget-exceeded')).toEqual({ label: '预算熔断', tone: 'warn' })
     expect(createBlankRunbookDraft().steps).toHaveLength(1)
     expect(buildCloneRunbookDraft(core.listRunbooks()[0]!).name).toContain('副本')
+    expect(buildEditRunbookDraft(core.listRunbooks()[0]!).id).toBe(core.listRunbooks()[0]!.id)
+    expect(allocateNextRunbookStepId([{ id: 'step-2' }])).toBe('step-3')
+    expect(allocateNextRunbookStepId([{ id: 'step-1' }, { id: 'step-3' }])).toBe('step-4')
     expect(countActiveRunbookRuns([])).toBe(0)
 
     // Hygiene check on modal & core orchestration files
@@ -601,6 +620,7 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
       expect(content, rel).not.toMatch(/:\s*any\b|\bas\s+any\b/)
       expect(content, rel).not.toContain('dangerouslySetInnerHTML')
       expect(content, rel).not.toMatch(/\bconsole\.log\s*\(/)
+      expect(content, rel).not.toContain('--text-muted')
       if (rel.startsWith('src/core/')) {
         expect(content, rel).not.toMatch(/from\s+['"]electron['"]|require\(['"]electron['"]\)/)
       }
@@ -609,4 +629,529 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
       }
     }
   })
+
+  it('halts active Runbook when aborted externally via abortOrchestrationSubtree or abortTurn, cleans up unhandled step throws & deleted sessions, and sanitizes dotted step IDs', async () => {
+    const dataRoot = makeTempDir('pb-v03-rb-extstop-data-')
+    const repoDir = makeTempDir('pb-v03-rb-extstop-repo-')
+    let agyStep2Calls = 0
+    let deleteSessionDuringStep1 = false
+    let throwInCheckRunner = false
+    let hangCheckSignal: AbortSignal | null = null
+    let hangCheckWasAborted = false
+    let checkStartedResolve: (() => void) | null = null
+    let coreRef: PatchbayCore | null = null
+
+    let hangCodex = true
+    const codexMock = createScriptedAdapter('codex', async (p) => {
+      if (deleteSessionDuringStep1 && coreRef) {
+        coreRef.repo.deleteSession(p.sessionId)
+        return { reply: 'done before delete', tokens: 100 }
+      }
+      if (hangCodex) {
+        return { reply: '', waitUntilAborted: true }
+      }
+      return { reply: 'Step 1 completed', tokens: 200 }
+    })
+    const agyMock = createScriptedAdapter('agy', async () => {
+      agyStep2Calls += 1
+      return { reply: 'Step 2 should never run after external abort', tokens: 200 }
+    })
+
+    const core = new PatchbayCore({
+      dataRoot,
+      inMemoryDb: true,
+      adapters: { codex: codexMock.adapter, agy: agyMock.adapter },
+      runbookCheckRunner: async ({ preset, signal }) => {
+        if (throwInCheckRunner) {
+          throw new Error('Unexpected check runner crash')
+        }
+        if (checkStartedResolve) {
+          hangCheckSignal = signal
+          checkStartedResolve()
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) {
+              hangCheckWasAborted = true
+              return resolve()
+            }
+            signal.addEventListener(
+              'abort',
+              () => {
+                hangCheckWasAborted = true
+                resolve()
+              },
+              { once: true }
+            )
+          })
+          return { preset, ok: false, exitCode: 1, durationMs: 5, outputTail: 'aborted' }
+        }
+        return { preset, ok: true, exitCode: 0, durationMs: 5, outputTail: 'ok' }
+      }
+    })
+    coreRef = core
+    cores.push(core)
+
+    const proj = core.createProject({ name: 'ExtStopProj', rootPath: repoDir })
+    const tpl = core.saveRunbook({
+      id: 'ext-stop-two-step',
+      name: '外部止损验证',
+      worktreeStrategy: 'main-read-only',
+      steps: [
+        {
+          id: 'v1..2', // must be sanitized to v1-2 so HandoffStore.write never rejects '..'
+          title: 'Step 1',
+          engine: 'codex',
+          mode: 'read-only',
+          promptTemplate: 'Run step 1',
+          postCheckPreset: 'typecheck'
+        },
+        {
+          id: 'step-2',
+          title: 'Step 2',
+          engine: 'agy',
+          mode: 'read-only',
+          promptTemplate: 'Run step 2'
+        }
+      ],
+      guardrails: { maxDurationMs: 600_000, maxTotalTokens: null }
+    })
+    expect(tpl.steps[0]!.id).toBe('v1-2')
+
+    // 1. External abort via abortOrchestrationSubtree while Step 1 is running
+    const runSubtree = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+    await vi.waitFor(() => {
+      const sid = core.getRunbookRun(runSubtree.id)?.steps[0]?.sessionId
+      expect(sid && codexMock.isRunningInAdapter(sid)).toBe(true)
+    })
+    const rootId = core.getRunbookRun(runSubtree.id)!.orchestrationRootId!
+    await core.abortOrchestrationSubtree(rootId)
+    const afterSubtreeAbort = await core.runbooks.waitForRunCompletion(runSubtree.id)
+    expect(afterSubtreeAbort?.status).toBe('cancelled')
+    expect(afterSubtreeAbort?.steps[0]?.status).toBe('cancelled')
+    expect(afterSubtreeAbort?.steps[1]?.status).toBe('cancelled')
+    expect(agyStep2Calls).toBe(0)
+
+    // 2. External abort via ChatPane abortTurn while Step 1 is running
+    const runTurnAbort = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+    await vi.waitFor(() => {
+      const sid = core.getRunbookRun(runTurnAbort.id)?.steps[0]?.sessionId
+      expect(sid && codexMock.isRunningInAdapter(sid)).toBe(true)
+    })
+    const step1Sid = core.getRunbookRun(runTurnAbort.id)!.steps[0]!.sessionId!
+    await core.abortTurn(step1Sid)
+    const afterTurnAbort = await core.runbooks.waitForRunCompletion(runTurnAbort.id)
+    expect(afterTurnAbort?.status).toBe('cancelled')
+    expect(afterTurnAbort?.steps[0]?.status).toBe('cancelled')
+    expect(afterTurnAbort?.steps[1]?.status).toBe('cancelled')
+    expect(agyStep2Calls).toBe(0)
+
+    // 3. External abortOrchestrationSubtree while Step 1 is inside post-check
+    hangCodex = false
+    const checkStarted = new Promise<void>((resolve) => {
+      checkStartedResolve = resolve
+    })
+    const runCheckAbort = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+    await checkStarted
+    await core.abortOrchestrationSubtree(core.getRunbookRun(runCheckAbort.id)!.orchestrationRootId!)
+    const afterCheckAbort = await core.runbooks.waitForRunCompletion(runCheckAbort.id)
+    expect(hangCheckSignal).not.toBeNull()
+    expect(hangCheckWasAborted).toBe(true)
+    expect(afterCheckAbort?.status).toBe('cancelled')
+    expect(afterCheckAbort?.steps[0]?.status).toBe('cancelled')
+    expect(afterCheckAbort?.steps[1]?.status).toBe('cancelled')
+    expect(agyStep2Calls).toBe(0)
+    checkStartedResolve = null
+
+    // 4. Unhandled exception inside checkRunner marks Step 1 failed (NOT stuck 'running') and skips Step 2
+    throwInCheckRunner = true
+    const runCrash = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+    const afterCrash = await core.runbooks.waitForRunCompletion(runCrash.id)
+    expect(afterCrash?.status).toBe('failed')
+    expect(afterCrash?.steps[0]?.status).toBe('failed')
+    expect(afterCrash?.steps[0]?.error).toContain('Unexpected check runner crash')
+    expect(afterCrash?.steps[0]?.completedAt).toBeTruthy()
+    expect(afterCrash?.steps[1]?.status).toBe('skipped')
+    throwInCheckRunner = false
+
+    // 5. Session deleted mid-step halts Runbook cleanly instead of writing orphan handoff
+    deleteSessionDuringStep1 = true
+    const runDel = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+    const afterDel = await core.runbooks.waitForRunCompletion(runDel.id)
+    expect(afterDel?.status).toBe('failed')
+    expect(afterDel?.steps[0]?.status).toBe('failed')
+    expect(afterDel?.steps[0]?.error).toContain('已被删除')
+    expect(afterDel?.steps[1]?.status).toBe('skipped')
+    deleteSessionDuringStep1 = false
+
+    // 6. Sanitized step ID writes valid handoff and completes both steps
+    const runOk = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+    const afterOk = await core.runbooks.waitForRunCompletion(runOk.id)
+    expect(afterOk?.status).toBe('completed')
+    expect(afterOk?.steps[0]?.handoffFileName).toBe('runbook-step-01-v1-2.md')
+    expect(agyStep2Calls).toBe(1)
+  })
+
+  it('aborts a hanging Runbook step mid-flight via live maxDurationMs deadline watchdog with status budget-exceeded', async () => {
+    vi.useFakeTimers()
+    try {
+      const dataRoot = makeTempDir('pb-v03-rb-watchdog-data-')
+      const repoDir = makeTempDir('pb-v03-rb-watchdog-repo-')
+      const paths = createPatchbayPaths(dataRoot)
+      paths.ensureBaseDirs()
+
+      let abortedByWatchdog = false
+      let releaseTurn: (() => void) | null = null
+      const sessions = new Map<string, { id: string; projectId: string; status: 'idle' | 'running' | 'error' }>()
+      const service = new RunbookService({
+        paths,
+        repo: {
+          getProject: (id) =>
+            id === 'p1'
+              ? {
+                  id: 'p1',
+                  groupId: null,
+                  name: 'WatchdogProj',
+                  rootPath: repoDir,
+                  vcsType: 'none',
+                  sortOrder: 0,
+                  defaultEngine: 'codex',
+                  defaultModel: null,
+                  defaultMode: null,
+                  createdAt: 1
+                }
+              : null,
+          getSession: (id) => {
+            const s = sessions.get(id)
+            if (!s) return null
+            return {
+              id: s.id,
+              projectId: s.projectId,
+              groupId: null,
+              title: 'Step',
+              engine: 'codex',
+              externalSessionId: null,
+              model: null,
+              mode: 'read-only',
+              status: s.status,
+              unread: false,
+              pinned: false,
+              neverExpire: false,
+              sortOrder: 0,
+              tags: [],
+              parentSessionId: null,
+              handoffPath: null,
+              lastActiveAt: 1,
+              archivedAt: null,
+              createdAt: 1
+            }
+          },
+          getSessionUsageSummary: () => ({
+            sessionId: 's1',
+            turnCount: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedReadTokens: 0,
+            cachedWriteTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 0,
+            cacheHitRate: 0,
+            latestContextUsed: null,
+            latestContextWindow: null
+          })
+        },
+        createSession: (inp) => {
+          const id = `sess-${sessions.size + 1}`
+          sessions.set(id, { id, projectId: inp.projectId, status: 'running' })
+          return {
+            id,
+            projectId: inp.projectId,
+            groupId: null,
+            title: inp.title ?? 'Step',
+            engine: inp.engine ?? 'codex',
+            externalSessionId: null,
+            model: null,
+            mode: inp.mode ?? 'read-only',
+            status: 'running',
+            unread: false,
+            pinned: false,
+            neverExpire: false,
+            sortOrder: 0,
+            tags: [],
+            parentSessionId: null,
+            handoffPath: null,
+            lastActiveAt: 1,
+            archivedAt: null,
+            createdAt: 1
+          }
+        },
+        sendPrompt: () =>
+          new Promise<void>((resolve) => {
+            releaseTurn = resolve
+          }),
+        readSessionMessages: () => [],
+        handoffs: {
+          write: (sid, fileName) => ({
+            sessionId: sid,
+            fileName,
+            filePath: path.join(dataRoot, fileName),
+            size: 1,
+            updatedAt: 1
+          })
+        },
+        recordOrchestrationDispatch: () => {},
+        listWorktrees: async () => [],
+        createWorktree: async () => {
+          throw new Error('unused')
+        },
+        abortOrchestrationSubtree: async (rootId) => {
+          abortedByWatchdog = true
+          service.notifyExternalSubtreeAbort([rootId])
+          releaseTurn?.()
+        },
+        abortTurn: async () => {
+          abortedByWatchdog = true
+          releaseTurn?.()
+        }
+      })
+
+      const started = await service.startRunbookRun({
+        templateId: 'builtin-dual-engine-review',
+        projectId: 'p1',
+        maxDurationMs: 30_000
+      })
+
+      // Flush microtasks so Step 1 enters hanging sendPrompt
+      await vi.advanceTimersByTimeAsync(100)
+      expect(abortedByWatchdog).toBe(false)
+
+      // Advance past 30s budget -> deadline watchdog fires mid-step
+      await vi.advanceTimersByTimeAsync(31_000)
+      const finalRec = await service.waitForRunCompletion(started.id)
+      expect(abortedByWatchdog).toBe(true)
+      expect(finalRec?.status).toBe('budget-exceeded')
+      expect(finalRec?.steps[0]?.status).toBe('failed')
+      expect(finalRec?.steps[1]?.status).toBe('skipped')
+      service.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('executes real defaultRunCheckCommand via npm on Windows paths with spaces and Chinese characters, including mid-check cancellation', async () => {
+    const dataRoot = makeTempDir('pb-v03-rb-realcheck-data-')
+    const repoDir = makeTempDir('pb-v03-rb-中文 目录-')
+    fs.writeFileSync(
+      path.join(repoDir, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'realcheck-demo',
+          private: true,
+          scripts: {
+            typecheck: 'node -e "console.log(\'REAL_TYPECHECK_PASS\')"',
+            lint: 'node -e "console.error(\'REAL_LINT_FAIL\'); process.exit(2)"',
+            'test:run': 'node -e "setTimeout(() => console.log(\'LATE\'), 30000)"'
+          }
+        },
+        null,
+        2
+      ),
+      'utf8'
+    )
+
+    const agyMock = createScriptedAdapter('agy', async () => ({
+      reply: 'Step finished before real npm check',
+      tokens: 100
+    }))
+
+    // Intentionally omit runbookCheckRunner so the real defaultRunCheckCommand -> npm path runs!
+    const core = new PatchbayCore({
+      dataRoot,
+      inMemoryDb: true,
+      adapters: { agy: agyMock.adapter }
+    })
+    cores.push(core)
+
+    const proj = core.createProject({ name: 'RealCheckProj', rootPath: repoDir })
+
+    // 1. Passing real npm run typecheck on path with spaces + Chinese chars
+    const passTpl = core.saveRunbook({
+      id: 'real-check-pass',
+      name: '真实 npm typecheck 通过',
+      worktreeStrategy: 'main-read-only',
+      steps: [
+        {
+          id: 's1',
+          title: 'Pass Check',
+          engine: 'agy',
+          mode: 'read-only',
+          promptTemplate: 'Check',
+          postCheckPreset: 'typecheck',
+          stopOnCheckFailure: true
+        }
+      ]
+    })
+    const passStart = await core.startRunbookRun({ templateId: passTpl.id, projectId: proj.id })
+    const passDone = await core.runbooks.waitForRunCompletion(passStart.id)
+    expect(passDone?.status).toBe('completed')
+    expect(passDone?.steps[0]?.checkResult?.ok).toBe(true)
+    expect(passDone?.steps[0]?.checkResult?.exitCode).toBe(0)
+    expect(passDone?.steps[0]?.checkResult?.outputTail).toContain('REAL_TYPECHECK_PASS')
+
+    // 2. Failing real npm run lint trips gate-failed with exitCode 2
+    const failTpl = core.saveRunbook({
+      id: 'real-check-fail',
+      name: '真实 npm lint 门禁失败',
+      worktreeStrategy: 'main-read-only',
+      steps: [
+        {
+          id: 's1',
+          title: 'Fail Check',
+          engine: 'agy',
+          mode: 'read-only',
+          promptTemplate: 'Check',
+          postCheckPreset: 'lint',
+          stopOnCheckFailure: true
+        },
+        {
+          id: 's2',
+          title: 'Skipped Step',
+          engine: 'agy',
+          mode: 'read-only',
+          promptTemplate: 'Never runs'
+        }
+      ]
+    })
+    const failStart = await core.startRunbookRun({ templateId: failTpl.id, projectId: proj.id })
+    const failDone = await core.runbooks.waitForRunCompletion(failStart.id)
+    expect(failDone?.status).toBe('gate-failed')
+    expect(failDone?.steps[0]?.checkResult?.ok).toBe(false)
+    expect(failDone?.steps[0]?.checkResult?.exitCode).toBe(2)
+    expect(failDone?.steps[0]?.checkResult?.outputTail).toContain('REAL_LINT_FAIL')
+    expect(failDone?.steps[1]?.status).toBe('skipped')
+
+    // 3. Mid-check cancellation kills long-running npm test:run child tree cleanly
+    const slowTpl = core.saveRunbook({
+      id: 'real-check-cancel',
+      name: '真实 npm test:run 中途取消',
+      worktreeStrategy: 'main-read-only',
+      steps: [
+        {
+          id: 's1',
+          title: 'Slow Check',
+          engine: 'agy',
+          mode: 'read-only',
+          promptTemplate: 'Check',
+          postCheckPreset: 'test-run',
+          stopOnCheckFailure: true
+        }
+      ]
+    })
+    const slowStart = await core.startRunbookRun({ templateId: slowTpl.id, projectId: proj.id })
+    await vi.waitFor(() => {
+      const snap = core.getRunbookRun(slowStart.id)
+      expect(snap?.steps[0]?.summaryPreview).toContain('Step finished before real npm check')
+    })
+    const cancelRes = await core.cancelRunbookRun(slowStart.id)
+    expect(cancelRes.status).toBe('cancelled')
+    expect(cancelRes.steps[0]?.status).toBe('cancelled')
+
+    // 4. Verify Windows indirect npm.cmd shim resolution still blocks traversal & arbitrary .cmd scripts
+    if (process.platform === 'win32') {
+      const shimDir = makeTempDir('pb-v03-npm-shim-')
+      fs.mkdirSync(path.join(shimDir, 'node_modules', 'npm', 'bin'), { recursive: true })
+      fs.writeFileSync(path.join(shimDir, 'node.exe'), '', 'utf8')
+      const cliJs = path.join(shimDir, 'node_modules', 'npm', 'bin', 'npm-cli.js')
+      fs.writeFileSync(cliJs, '// mock npm cli\n', 'utf8')
+      const npmCmd = path.join(shimDir, 'npm.cmd')
+      fs.writeFileSync(
+        npmCmd,
+        [
+          '@ECHO OFF',
+          'SET "NODE_EXE=%~dp0\\node.exe"',
+          'SET "NPM_CLI_JS=%~dp0\\node_modules\\npm\\bin\\npm-cli.js"',
+          '"%NODE_EXE%" "%NPM_CLI_JS%" %*'
+        ].join('\r\n'),
+        'utf8'
+      )
+      expect(resolveTrustedExecutable(npmCmd)).toEqual({
+        command: path.join(shimDir, 'node.exe'),
+        argsPrefix: [cliJs],
+        resolvedPath: npmCmd
+      })
+
+      // Traversal out of shim dir must still be rejected
+      const badTraverse = path.join(shimDir, 'bad-traverse.cmd')
+      fs.writeFileSync(
+        badTraverse,
+        'SET "NPM_CLI_JS=%~dp0\\..\\evil.js"\r\n"%NODE_EXE%" "%NPM_CLI_JS%" %*\r\n',
+        'utf8'
+      )
+      expect(() => resolveTrustedExecutable(badTraverse)).toThrow(/不在启动器目录内/)
+
+      // Arbitrary batch file must still be rejected
+      const arbitraryCmd = path.join(shimDir, 'arbitrary.cmd')
+      fs.writeFileSync(arbitraryCmd, '@ECHO OFF\r\ncalc.exe\r\n', 'utf8')
+      expect(() => resolveTrustedExecutable(arbitraryCmd)).toThrow(/批处理/)
+    }
+
+    // 5. Reject startRunbookRun cleanly while project is deleting or target worktree is removing
+    const guardPaths = createPatchbayPaths(makeTempDir('pb-v03-rb-lock-'))
+    guardPaths.ensureBaseDirs()
+    const lockedSvc = new RunbookService({
+      paths: guardPaths,
+      repo: {
+        getProject: () => ({
+          id: 'p-lock',
+          groupId: null,
+          name: 'LockedGit',
+          rootPath: repoDir,
+          vcsType: 'git',
+          sortOrder: 0,
+          defaultEngine: 'codex',
+          defaultModel: null,
+          defaultMode: null,
+          createdAt: 1
+        }),
+        getSession: () => null,
+        getSessionUsageSummary: () => ({
+          sessionId: 'x',
+          turnCount: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 0,
+          cacheHitRate: 0,
+          latestContextUsed: null,
+          latestContextWindow: null
+        })
+      },
+      createSession: () => {
+        throw new Error('should not be called')
+      },
+      sendPrompt: async () => {},
+      readSessionMessages: () => [],
+      handoffs: {
+        write: () => {
+          throw new Error('unused')
+        }
+      },
+      recordOrchestrationDispatch: () => {},
+      listWorktrees: async () => [],
+      createWorktree: async () => {
+        throw new Error('unused')
+      },
+      abortOrchestrationSubtree: async () => {},
+      abortTurn: async () => {},
+      isDeletingProject: (pid) => pid === 'p-lock',
+      isWorktreeRemoving: () => true
+    })
+    await expect(
+      lockedSvc.startRunbookRun({
+        templateId: 'builtin-dual-engine-review',
+        projectId: 'p-lock'
+      })
+    ).rejects.toThrow(/正在删除中/)
+    lockedSvc.dispose()
+  }, 30_000)
 })

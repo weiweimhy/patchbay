@@ -588,6 +588,7 @@ export class PatchbayCore {
       listWorktrees: (pid, opts) => this.sessionLifecycle.listWorktrees(pid, opts),
       hasActiveTurn: (sid) => this.turnExecution.hasActiveTurn(sid),
       abortTurn: (sid) => this.turnExecution.abortTurn(sid),
+      onSubtreeAborted: (sids) => this.runbooks?.notifyExternalSubtreeAbort(sids),
       now: this.nowFn
     })
 
@@ -603,6 +604,8 @@ export class PatchbayCore {
       createWorktree: (pid, input) => this.sessionLifecycle.createWorktree(pid, input),
       abortOrchestrationSubtree: (rootId) => this.orchestration.abortOrchestrationSubtree(rootId),
       abortTurn: (sid) => this.turnExecution.abortTurn(sid),
+      isDeletingProject: (pid) => this.sessionLifecycle.isDeletingProject(pid),
+      isWorktreeRemoving: (wt) => this.sessionLifecycle.isWorktreeRemoving(wt),
       ...(options?.runbookCheckRunner ? { runCheckCommand: options.runbookCheckRunner } : {}),
       now: this.nowFn
     })
@@ -744,6 +747,9 @@ export class PatchbayCore {
   }
 
   private emitSessionEvent(sessionId: string, event: UnifiedEvent): EventEnvelope {
+    if (event.type === 'turn.completed') {
+      this.runbooks?.notifyExternalTurnCompleted(sessionId, event.stopReason)
+    }
     const envelope = this.events.push(sessionId, event)
     for (const listener of [...this.sessionListeners]) {
       try {
@@ -1074,10 +1080,12 @@ export class PatchbayCore {
   }
 
   async abortTurn(sessionId: string): Promise<void> {
+    this.runbooks?.notifyExternalSubtreeAbort([sessionId], '步骤会话回合已被外部中止')
     return this.turnExecution.abortTurn(sessionId)
   }
 
   async forceStopSession(sessionId: string): Promise<void> {
+    this.runbooks?.notifyExternalSubtreeAbort([sessionId], '步骤会话已被强制停止')
     return this.turnExecution.forceStopSession(sessionId)
   }
 
@@ -1304,6 +1312,7 @@ export class PatchbayCore {
     this.sessionLifecycle.collectActiveSessionIds(activeSessionIds)
     this.turnExecution.collectActiveSessionIds(activeSessionIds)
     this.approvalPolicy.collectActiveSessionIds(activeSessionIds)
+    this.runbooks.collectActiveSessionIds(activeSessionIds)
     return this.ttl.runCleanup(this.settings.get().ttl, {
       ...options,
       activeSessionIds

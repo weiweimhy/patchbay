@@ -30,6 +30,26 @@ export const DEFAULT_EXECUTABLE_RESOLVE_TIMEOUT_MS = 4_000
 const SHIM_ENTRY_REGEX =
   /(?:^|&)\s*@?(?:"(?:%_prog%|(?:%dp0%|%~dp0)[\\/]?node(?:\.exe)?|node(?:\.exe)?)"|node(?:\.exe)?)\s+"(?:%dp0%|%~dp0)[\\/]?([^"%<>|&\r\n]+?\.(?:cjs|mjs|js))"\s+%\*\s*$/im
 
+const INDIRECT_NODE_SHIM_INVOKE_REGEX =
+  /^\s*"%NODE_EXE%"\s+"%([A-Za-z_][A-Za-z0-9_]*)%"\s+%\*\s*$/im
+
+function extractNodeShimEntry(shim: string): string | null {
+  const direct = shim.match(SHIM_ENTRY_REGEX)
+  if (direct?.[1]) return direct[1]
+
+  // Recognize official Windows Node.js npm.cmd / npx.cmd shims that bind a local
+  // `%~dp0\...\*.js` script to an uppercase variable and invoke `"%NODE_EXE%" "%VAR%" %*`.
+  const indirectInvoke = shim.match(INDIRECT_NODE_SHIM_INVOKE_REGEX)
+  if (!indirectInvoke?.[1]) return null
+  const varName = indirectInvoke[1]
+  const assignRe = new RegExp(
+    `^\\s*SET\\s+"${varName}=%~dp0[\\\\/]?([^"%<>|&\\r\\n]+?\\.(?:cjs|mjs|js))"\\s*$`,
+    'im'
+  )
+  const assigned = shim.match(assignRe)
+  return assigned?.[1] ?? null
+}
+
 export function clearResolvedExecutableCache(): void {
   resolvedCache.clear()
   missingCache.clear()
@@ -151,10 +171,10 @@ function buildSpawnSpecSync(resolvedPath: string): ResolvedExecutable {
       throw new Error(`找不到批处理启动器：${resolvedPath}`)
     }
     const shim = fs.readFileSync(resolvedPath, 'utf8')
-    const entry = shim.match(SHIM_ENTRY_REGEX)
+    const entry = extractNodeShimEntry(shim)
     if (entry) {
       const dir = path.dirname(resolvedPath)
-      const script = resolveShimEntry(dir, entry[1])
+      const script = resolveShimEntry(dir, entry)
       const localNode = path.join(dir, 'node.exe')
       const nodeExe = fs.existsSync(localNode)
         ? localNode
@@ -188,10 +208,10 @@ async function buildSpawnSpecAsync(
       throw new Error(`找不到批处理启动器：${resolvedPath}`)
     }
     const shim = await fs.promises.readFile(resolvedPath, 'utf8')
-    const entry = shim.match(SHIM_ENTRY_REGEX)
+    const entry = extractNodeShimEntry(shim)
     if (entry) {
       const dir = path.dirname(resolvedPath)
-      const script = resolveShimEntry(dir, entry[1])
+      const script = resolveShimEntry(dir, entry)
       const localNode = path.join(dir, 'node.exe')
       const nodeExe = (await pathExists(localNode))
         ? localNode

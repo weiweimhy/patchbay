@@ -179,15 +179,12 @@ export async function runBoundedCommand(
     })
 
     child.on('error', (err) => {
+      if (overflowed || timedOut || aborted) return
       finish(1, err.message || 'Command failed')
     })
 
     child.on('close', (code) => {
-      if (overflowed) return
-      if (timedOut) {
-        finish(1, `Command timed out after ${timeoutMs}ms`)
-        return
-      }
+      if (overflowed || timedOut || aborted) return
       const exitCode = typeof code === 'number' ? code : 1
       finish(exitCode, exitCode !== 0 ? 'Command failed' : undefined)
     })

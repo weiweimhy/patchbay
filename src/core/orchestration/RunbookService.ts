@@ -40,6 +40,7 @@ export interface RunbookCheckRunner {
     preset: RunbookCheckPresetId
     cwd: string
     signal: AbortSignal
+    timeoutMs?: number
   }): Promise<RunbookCheckResult>
 }
 
@@ -74,14 +75,20 @@ export interface RunbookServiceDeps {
   createWorktree(projectId: string, input?: CreateWorktreeInput): Promise<WorktreeInfo>
   abortOrchestrationSubtree(rootSessionId: string): Promise<unknown>
   abortTurn(sessionId: string): Promise<void>
+  isDeletingProject?: (projectId: string) => boolean
+  isWorktreeRemoving?: (worktreePath: string | null | undefined) => boolean
   runCheckCommand?: RunbookCheckRunner
   now?: () => number
 }
 
 interface ActiveRunControl {
   cancelled: boolean
+  cancelReason: string | null
+  budgetExceededReason: string | null
   abortController: AbortController
   currentSessionId: string | null
+  sessionIds: Set<string>
+  deadlineTimer: NodeJS.Timeout | null
   promise: Promise<void>
 }
 
@@ -129,6 +136,7 @@ function defaultRunCheckCommand(params: {
   preset: RunbookCheckPresetId
   cwd: string
   signal: AbortSignal
+  timeoutMs?: number
 }): Promise<RunbookCheckResult> {
   const spec = RUNBOOK_CHECK_PRESETS[params.preset]
   if (!spec || !spec.command) {
@@ -141,9 +149,13 @@ function defaultRunCheckCommand(params: {
     })
   }
   const startedAt = Date.now()
+  const effectiveTimeoutMs =
+    typeof params.timeoutMs === 'number' && Number.isFinite(params.timeoutMs) && params.timeoutMs > 0
+      ? Math.max(1_000, Math.min(spec.timeoutMs, Math.floor(params.timeoutMs)))
+      : spec.timeoutMs
   return runBoundedCommand(spec.command, [...spec.args], {
     cwd: params.cwd,
-    timeoutMs: spec.timeoutMs,
+    timeoutMs: effectiveTimeoutMs,
     maxStdoutBytes: 512 * 1024,
     maxStderrBytes: 256 * 1024,
     signal: params.signal
@@ -241,7 +253,14 @@ export class RunbookService {
   getRunbook(id: string): RunbookTemplate | null {
     const trimmed = id.trim()
     if (!trimmed) return null
-    return this.listRunbooks().find((t) => t.id === trimmed) ?? null
+    const all = this.listRunbooks()
+    const exact = all.find((t) => t.id === trimmed)
+    if (exact) return exact
+    if (process.platform === 'win32') {
+      const lower = trimmed.toLowerCase()
+      return all.find((t) => t.id.toLowerCase() === lower) ?? null
+    }
+    return null
   }
 
   saveRunbook(input: SaveRunbookInput): RunbookTemplate {
@@ -314,6 +333,9 @@ export class RunbookService {
     if (!template) throw new Error(`Runbook 模板不存在：${templateId}`)
     const project = this.deps.repo.getProject(projectId)
     if (!project) throw new Error(`项目不存在：${projectId}`)
+    if (this.deps.isDeletingProject?.(project.id)) {
+      throw new Error(`项目「${project.name}」正在删除中，无法启动 Runbook。`)
+    }
 
     const strategy = input.worktreeStrategy ?? template.worktreeStrategy
     if (
@@ -340,7 +362,8 @@ export class RunbookService {
           `项目「${project.name}」不是 Git 仓库（VCS=${project.vcsType}），无法按 create-isolated 策略创建隔离 Worktree；请改选 main-read-only 策略。`
         )
       }
-      const slug = `runbook-${template.id.replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 24)}-${this.nowFn().toString(36)}`
+      const suffix = crypto.randomBytes(2).toString('hex')
+      const slug = `runbook-${template.id.replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 22)}-${this.nowFn().toString(36)}-${suffix}`
       const createdWt = await this.deps.createWorktree(project.id, {
         ...(input.worktreeBranch?.trim()
           ? { branch: input.worktreeBranch.trim() }
@@ -356,18 +379,24 @@ export class RunbookService {
       if (!requestedPath) {
         throw new Error('existing-worktree 策略必须指定 worktreePath。')
       }
+      if (this.deps.isWorktreeRemoving?.(requestedPath)) {
+        throw new Error(`目标 Worktree 正在移除中，无法启动 Runbook：${requestedPath}`)
+      }
       const worktrees = await this.deps.listWorktrees(project.id, { includeStatus: false })
       const requestedKey = normalizeWorktreePathKey(requestedPath)
       const matched = worktrees.find((w) => normalizeWorktreePathKey(w.path) === requestedKey)
       if (!matched || matched.missing) {
         throw new Error(`目标 Worktree 不存在或未注册：${requestedPath}`)
       }
+      if (this.deps.isWorktreeRemoving?.(matched.path)) {
+        throw new Error(`目标 Worktree 正在移除中，无法启动 Runbook：${matched.path}`)
+      }
       resolvedWorktreePath = matched.path
       resolvedWorktreeBranch = matched.branch ?? null
     }
 
-    if (this.disposed) {
-      throw new Error('Runbook 引擎已关闭，取消启动。')
+    if (this.disposed || this.deps.isDeletingProject?.(project.id)) {
+      throw new Error('Runbook 引擎已关闭或项目正在删除，取消启动。')
     }
 
     const now = this.nowFn()
@@ -420,13 +449,21 @@ export class RunbookService {
 
     const control: ActiveRunControl = {
       cancelled: false,
+      cancelReason: null,
+      budgetExceededReason: null,
       abortController: new AbortController(),
       currentSessionId: null,
+      sessionIds: new Set<string>(),
+      deadlineTimer: null,
       promise: Promise.resolve()
     }
     this.activeRuns.set(runId, control)
 
     control.promise = this.executeRunLoop(record, template, project, control).finally(() => {
+      if (control.deadlineTimer) {
+        clearTimeout(control.deadlineTimer)
+        control.deadlineTimer = null
+      }
       this.activeRuns.delete(runId)
     })
 
@@ -441,6 +478,7 @@ export class RunbookService {
     const active = this.activeRuns.get(trimmed)
     if (active) {
       active.cancelled = true
+      active.cancelReason = active.cancelReason ?? '用户手动中止'
       active.abortController.abort()
       const rootId = record.orchestrationRootId
       const currentSid = active.currentSessionId
@@ -472,10 +510,67 @@ export class RunbookService {
     return structuredClone(record)
   }
 
+  /**
+   * Called by OrchestrationTopologyService when a user stops a subtree externally,
+   * ensuring any owning Runbook stops cleanly (including running post-checks) instead
+   * of silently advancing to the next step.
+   */
+  notifyExternalSubtreeAbort(sessionIds: readonly string[], reason?: string): void {
+    if (sessionIds.length === 0 || this.activeRuns.size === 0) return
+    const targetSet = new Set(sessionIds)
+    for (const [runId, control] of this.activeRuns) {
+      if (control.budgetExceededReason) continue
+      const rec = this.runs.get(runId)
+      const matched =
+        (control.currentSessionId !== null && targetSet.has(control.currentSessionId)) ||
+        (rec?.orchestrationRootId !== null &&
+          rec?.orchestrationRootId !== undefined &&
+          targetSet.has(rec.orchestrationRootId)) ||
+        [...control.sessionIds].some((sid) => targetSet.has(sid))
+      if (!matched) continue
+      control.cancelled = true
+      control.cancelReason = control.cancelReason ?? reason ?? '编排子树已被外部止损'
+      control.abortController.abort()
+    }
+  }
+
+  /**
+   * Called when an active step's session turn finishes with a cancel/force-stop reason
+   * (e.g. user clicked Stop in ChatPane), so Runbook never treats an aborted turn as success.
+   */
+  notifyExternalTurnCompleted(sessionId: string, stopReason: string): void {
+    if (!sessionId || this.activeRuns.size === 0) return
+    const lower = stopReason.toLowerCase()
+    const isExternalStop =
+      lower === 'cancelled' ||
+      lower === 'canceled' ||
+      lower === 'interrupted' ||
+      lower === 'force-stopped'
+    if (!isExternalStop) return
+    for (const [, control] of this.activeRuns) {
+      if (control.currentSessionId !== sessionId || control.budgetExceededReason) continue
+      control.cancelled = true
+      control.cancelReason = control.cancelReason ?? '步骤会话回合已被外部中止'
+      control.abortController.abort()
+    }
+  }
+
+  collectActiveSessionIds(out: Set<string>): void {
+    for (const [, control] of this.activeRuns) {
+      if (control.currentSessionId) out.add(control.currentSessionId)
+      for (const sid of control.sessionIds) out.add(sid)
+    }
+  }
+
   dispose(): void {
     this.disposed = true
     for (const [, active] of this.activeRuns) {
+      if (active.deadlineTimer) {
+        clearTimeout(active.deadlineTimer)
+        active.deadlineTimer = null
+      }
       active.cancelled = true
+      active.cancelReason = active.cancelReason ?? '应用关闭导致 Runbook 中止'
       active.abortController.abort()
     }
     this.activeRuns.clear()
@@ -492,6 +587,7 @@ export class RunbookService {
     let previousSessionId: string | null = null
     let previousSummary: string | null = null
     let previousHandoffPath: string | null = null
+    let activeStepIndex = -1
 
     const markRemainingSteps = (
       fromIndex: number,
@@ -506,6 +602,7 @@ export class RunbookService {
     }
 
     const checkBudgetExceeded = (): string | null => {
+      if (control.budgetExceededReason) return control.budgetExceededReason
       const elapsed = this.nowFn() - record.startedAt
       if (elapsed >= record.maxDurationMs) {
         return `运行时长超过预算上限（${Math.round(record.maxDurationMs / 1000)}s）`
@@ -516,20 +613,26 @@ export class RunbookService {
       return null
     }
 
+    // Arm real wall-clock deadline watchdog so a stalled turn or slow check is aborted
+    // mid-flight when `maxDurationMs` elapses (instead of waiting until step completion).
+    control.deadlineTimer = setTimeout(() => {
+      if (control.cancelled || control.budgetExceededReason || this.disposed) return
+      control.budgetExceededReason = `运行时长超过预算上限（${Math.round(record.maxDurationMs / 1000)}s）`
+      control.abortController.abort()
+      const rootId = record.orchestrationRootId
+      const currentSid = control.currentSessionId
+      if (rootId) {
+        void this.deps.abortOrchestrationSubtree(rootId).catch(() => {})
+      } else if (currentSid) {
+        void this.deps.abortTurn(currentSid).catch(() => {})
+      }
+    }, Math.max(0, record.maxDurationMs))
+    control.deadlineTimer.unref?.()
+
     try {
       for (let i = 0; i < template.steps.length; i++) {
         const stepDef = template.steps[i]!
         const stepRec = record.steps[i]!
-
-        if (control.cancelled || this.disposed) {
-          markRemainingSteps(i, 'cancelled')
-          record.status = 'cancelled'
-          record.stopReason = record.stopReason ?? '用户手动中止'
-          record.completedAt = this.nowFn()
-          record.updatedAt = record.completedAt
-          this.persistRuns()
-          return
-        }
 
         const preBudgetReason = checkBudgetExceeded()
         if (preBudgetReason) {
@@ -542,6 +645,17 @@ export class RunbookService {
           return
         }
 
+        if (control.cancelled || this.disposed) {
+          markRemainingSteps(i, 'cancelled')
+          record.status = 'cancelled'
+          record.stopReason = control.cancelReason ?? record.stopReason ?? '用户手动中止'
+          record.completedAt = this.nowFn()
+          record.updatedAt = record.completedAt
+          this.persistRuns()
+          return
+        }
+
+        activeStepIndex = i
         stepRec.status = 'running'
         stepRec.startedAt = this.nowFn()
         record.updatedAt = stepRec.startedAt
@@ -563,6 +677,7 @@ export class RunbookService {
 
         stepRec.sessionId = stepSession.id
         control.currentSessionId = stepSession.id
+        control.sessionIds.add(stepSession.id)
         if (!record.orchestrationRootId) {
           record.orchestrationRootId = stepSession.id
         }
@@ -577,14 +692,27 @@ export class RunbookService {
         })
         this.persistRuns()
 
+        if (control.budgetExceededReason) {
+          stepRec.status = 'failed'
+          stepRec.error = control.budgetExceededReason
+          stepRec.completedAt = this.nowFn()
+          markRemainingSteps(i + 1, 'skipped')
+          record.status = 'budget-exceeded'
+          record.stopReason = control.budgetExceededReason
+          record.completedAt = stepRec.completedAt
+          record.updatedAt = stepRec.completedAt
+          this.persistRuns()
+          return
+        }
+
         if (control.cancelled || this.disposed) {
           stepRec.status = 'cancelled'
           stepRec.completedAt = this.nowFn()
           markRemainingSteps(i + 1, 'cancelled')
           record.status = 'cancelled'
-          record.stopReason = '用户手动中止'
-          record.completedAt = this.nowFn()
-          record.updatedAt = record.completedAt
+          record.stopReason = control.cancelReason ?? '用户手动中止'
+          record.completedAt = stepRec.completedAt
+          record.updatedAt = stepRec.completedAt
           this.persistRuns()
           return
         }
@@ -610,20 +738,27 @@ export class RunbookService {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err)
           stepRec.completedAt = this.nowFn()
-          stepRec.error = msg
-          if (control.cancelled || this.disposed) {
+          if (control.budgetExceededReason) {
+            stepRec.status = 'failed'
+            stepRec.error = control.budgetExceededReason
+            markRemainingSteps(i + 1, 'skipped')
+            record.status = 'budget-exceeded'
+            record.stopReason = control.budgetExceededReason
+          } else if (control.cancelled || this.disposed) {
             stepRec.status = 'cancelled'
+            stepRec.error = msg
             markRemainingSteps(i + 1, 'cancelled')
             record.status = 'cancelled'
-            record.stopReason = '用户手动中止'
+            record.stopReason = control.cancelReason ?? '用户手动中止'
           } else {
             stepRec.status = 'failed'
+            stepRec.error = msg
             markRemainingSteps(i + 1, 'skipped')
             record.status = 'failed'
             record.stopReason = `步骤「${stepDef.title}」执行失败：${msg}`
           }
-          record.completedAt = this.nowFn()
-          record.updatedAt = record.completedAt
+          record.completedAt = stepRec.completedAt
+          record.updatedAt = stepRec.completedAt
           this.persistRuns()
           return
         } finally {
@@ -638,28 +773,53 @@ export class RunbookService {
         const summaryPreview = extractAssistantSummary(messages)
         stepRec.summaryPreview = summaryPreview
 
+        if (control.budgetExceededReason) {
+          stepRec.status = 'failed'
+          stepRec.error = control.budgetExceededReason
+          stepRec.completedAt = this.nowFn()
+          markRemainingSteps(i + 1, 'skipped')
+          record.status = 'budget-exceeded'
+          record.stopReason = control.budgetExceededReason
+          record.completedAt = stepRec.completedAt
+          record.updatedAt = stepRec.completedAt
+          this.persistRuns()
+          return
+        }
+
         if (control.cancelled || this.disposed) {
           stepRec.status = 'cancelled'
           stepRec.completedAt = this.nowFn()
           markRemainingSteps(i + 1, 'cancelled')
           record.status = 'cancelled'
-          record.stopReason = '用户手动中止'
-          record.completedAt = this.nowFn()
-          record.updatedAt = record.completedAt
+          record.stopReason = control.cancelReason ?? '用户手动中止'
+          record.completedAt = stepRec.completedAt
+          record.updatedAt = stepRec.completedAt
           this.persistRuns()
           return
         }
 
         const refreshedSession = this.deps.repo.getSession(stepSession.id)
-        if (refreshedSession?.status === 'error') {
+        if (!refreshedSession) {
+          stepRec.status = 'failed'
+          stepRec.error = `步骤「${stepDef.title}」关联会话已被删除`
+          stepRec.completedAt = this.nowFn()
+          markRemainingSteps(i + 1, 'skipped')
+          record.status = 'failed'
+          record.stopReason = stepRec.error
+          record.completedAt = stepRec.completedAt
+          record.updatedAt = stepRec.completedAt
+          this.persistRuns()
+          return
+        }
+        if (refreshedSession.status === 'error') {
           stepRec.status = 'failed'
           stepRec.error = `步骤「${stepDef.title}」会话执行异常终止`
           stepRec.completedAt = this.nowFn()
           markRemainingSteps(i + 1, 'skipped')
           record.status = 'failed'
           record.stopReason = stepRec.error
-          record.completedAt = this.nowFn()
-          record.updatedAt = record.completedAt
+          record.completedAt = stepRec.completedAt
+          record.updatedAt = stepRec.completedAt
           this.persistRuns()
           return
         }
@@ -667,21 +827,35 @@ export class RunbookService {
         // Optional allowlisted deterministic post-step check
         const checkPreset = stepDef.postCheckPreset ?? 'none'
         if (checkPreset !== 'none') {
+          const remainingMs = Math.max(1_000, record.maxDurationMs - (this.nowFn() - record.startedAt))
           const checkCwd = record.worktreePath ?? project.rootPath
           const checkRes = await this.checkRunner({
             preset: checkPreset,
             cwd: checkCwd,
-            signal: control.abortController.signal
+            signal: control.abortController.signal,
+            timeoutMs: remainingMs
           })
           stepRec.checkResult = checkRes
+          if (control.budgetExceededReason) {
+            stepRec.status = 'failed'
+            stepRec.error = control.budgetExceededReason
+            stepRec.completedAt = this.nowFn()
+            markRemainingSteps(i + 1, 'skipped')
+            record.status = 'budget-exceeded'
+            record.stopReason = control.budgetExceededReason
+            record.completedAt = stepRec.completedAt
+            record.updatedAt = stepRec.completedAt
+            this.persistRuns()
+            return
+          }
           if (control.cancelled || this.disposed) {
             stepRec.status = 'cancelled'
             stepRec.completedAt = this.nowFn()
             markRemainingSteps(i + 1, 'cancelled')
             record.status = 'cancelled'
-            record.stopReason = '用户手动中止'
-            record.completedAt = this.nowFn()
-            record.updatedAt = record.completedAt
+            record.stopReason = control.cancelReason ?? '用户手动中止'
+            record.completedAt = stepRec.completedAt
+            record.updatedAt = stepRec.completedAt
             this.persistRuns()
             return
           }
@@ -692,8 +866,8 @@ export class RunbookService {
             markRemainingSteps(i + 1, 'skipped')
             record.status = 'gate-failed'
             record.stopReason = stepRec.error
-            record.completedAt = this.nowFn()
-            record.updatedAt = record.completedAt
+            record.completedAt = stepRec.completedAt
+            record.updatedAt = stepRec.completedAt
             this.persistRuns()
             return
           }
@@ -727,6 +901,7 @@ export class RunbookService {
         stepRec.status = 'completed'
         stepRec.completedAt = this.nowFn()
         record.updatedAt = stepRec.completedAt
+        activeStepIndex = -1
 
         previousSessionId = stepSession.id
         previousSummary = summaryPreview
@@ -754,11 +929,33 @@ export class RunbookService {
       this.persistRuns()
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      record.status = control.cancelled ? 'cancelled' : 'failed'
-      record.stopReason = control.cancelled ? '用户手动中止' : msg
-      record.completedAt = this.nowFn()
-      record.updatedAt = record.completedAt
+      const now = this.nowFn()
+      const isBudget = Boolean(control.budgetExceededReason)
+      const isCancelled = !isBudget && (control.cancelled || this.disposed)
+      if (activeStepIndex >= 0 && activeStepIndex < record.steps.length) {
+        const failedStep = record.steps[activeStepIndex]!
+        if (failedStep.status === 'running') {
+          failedStep.status = isCancelled ? 'cancelled' : 'failed'
+          failedStep.error = isBudget ? control.budgetExceededReason : msg
+          failedStep.completedAt = now
+        }
+        markRemainingSteps(activeStepIndex + 1, isCancelled ? 'cancelled' : 'skipped')
+      }
+      record.status = isBudget ? 'budget-exceeded' : isCancelled ? 'cancelled' : 'failed'
+      record.stopReason = isBudget
+        ? control.budgetExceededReason
+        : isCancelled
+          ? (control.cancelReason ?? '用户手动中止')
+          : msg
+      record.completedAt = now
+      record.updatedAt = now
       this.persistRuns()
+    } finally {
+      control.currentSessionId = null
+      if (control.deadlineTimer) {
+        clearTimeout(control.deadlineTimer)
+        control.deadlineTimer = null
+      }
     }
   }
 
@@ -803,7 +1000,12 @@ export class RunbookService {
   private persistRuns(): void {
     try {
       const ordered = [...this.runs.values()]
-        .sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id))
+        .sort((a, b) => {
+          const aActive = this.activeRuns.has(a.id) ? 1 : 0
+          const bActive = this.activeRuns.has(b.id) ? 1 : 0
+          if (aActive !== bActive) return bActive - aActive
+          return b.startedAt - a.startedAt || a.id.localeCompare(b.id)
+        })
         .slice(0, MAX_RUNBOOK_HISTORY)
       if (ordered.length < this.runs.size) {
         this.runs.clear()
