@@ -1536,6 +1536,13 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
     ].join('\n')
     expect(parseTaskkillKilledPids(reversedOut, 4000, 9999, 8888)).toEqual([4000, 4001])
 
+    const delimitedOut = [
+      'OK: PID: 4002 (parent PID=4001)',
+      'OK: PID=4001 (parent PID: 4000)',
+      'OK: PID: 4000 (parent PID: 9999)'
+    ].join('\n')
+    expect(parseTaskkillKilledPids(delimitedOut, 4000, 9999, 8888)).toEqual([4000, 4001, 4002])
+
     expect(parseTaskkillKilledPids('', 4000, 9999, 8888)).toEqual([4000])
     expect(parseTaskkillKilledPids('', 9999, 9999, 8888)).toEqual([])
 
@@ -1565,6 +1572,297 @@ describe('v0.3.0 Phase 2: Local Structured Runbook Engine, Guardrails & Topology
         fs.rmSync(earlyDir, { recursive: true, force: true })
         expect(fs.existsSync(earlyDir)).toBe(false)
       }
+    }
+  }, 30_000)
+
+  it('cleans dead-bridge orphan grandchildren on stdout overflow, awaits active npm checks during PatchbayCore.dispose(), coalesces concurrent abort sweeps, and blocks restoreBackupArchive during active Runbooks', async () => {
+    // 1. Concurrent deadlineTimer + cancelRunbookRun coalesces abortActiveRunSessions to a single pass
+    vi.useFakeTimers()
+    try {
+      const coalData = makeTempDir('pb-v03-rb-coal-data-')
+      const coalRepo = makeTempDir('pb-v03-rb-coal-repo-')
+      const paths = createPatchbayPaths(coalData)
+      paths.ensureBaseDirs()
+
+      const subtreeCalls: string[] = []
+      let releaseAbortSubtree: (() => void) | null = null
+      let releaseTurn: (() => void) | null = null
+      const sessions = new Map<string, { id: string; projectId: string; status: 'idle' | 'running' }>()
+
+      const svc = new RunbookService({
+        paths,
+        repo: {
+          getProject: (id) =>
+            id === 'p-coal'
+              ? {
+                  id: 'p-coal',
+                  groupId: null,
+                  name: 'CoalProj',
+                  rootPath: coalRepo,
+                  vcsType: 'none',
+                  sortOrder: 0,
+                  defaultEngine: 'codex',
+                  defaultModel: null,
+                  defaultMode: null,
+                  createdAt: 1
+                }
+              : null,
+          getSession: (id) => {
+            const s = sessions.get(id)
+            if (!s) return null
+            return {
+              id: s.id,
+              projectId: s.projectId,
+              groupId: null,
+              title: 'Step',
+              engine: 'codex',
+              externalSessionId: null,
+              model: null,
+              mode: 'read-only',
+              status: s.status,
+              unread: false,
+              pinned: false,
+              neverExpire: false,
+              sortOrder: 0,
+              tags: [],
+              parentSessionId: null,
+              handoffPath: null,
+              lastActiveAt: 1,
+              archivedAt: null,
+              createdAt: 1
+            }
+          },
+          getSessionUsageSummary: () => ({
+            sessionId: 'x',
+            turnCount: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedReadTokens: 0,
+            cachedWriteTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 0,
+            cacheHitRate: 0,
+            latestContextUsed: null,
+            latestContextWindow: null
+          })
+        },
+        createSession: (inp) => {
+          const id = `coal-sess-${sessions.size + 1}`
+          sessions.set(id, { id, projectId: inp.projectId, status: 'running' })
+          return {
+            id,
+            projectId: inp.projectId,
+            groupId: null,
+            title: inp.title ?? 'Step',
+            engine: inp.engine ?? 'codex',
+            externalSessionId: null,
+            model: null,
+            mode: inp.mode ?? 'read-only',
+            status: 'running',
+            unread: false,
+            pinned: false,
+            neverExpire: false,
+            sortOrder: 0,
+            tags: [],
+            parentSessionId: null,
+            handoffPath: null,
+            lastActiveAt: 1,
+            archivedAt: null,
+            createdAt: 1
+          }
+        },
+        sendPrompt: () =>
+          new Promise<void>((resolve) => {
+            releaseTurn = resolve
+          }),
+        readSessionMessages: () => [],
+        handoffs: {
+          write: (sid, fileName) => ({
+            sessionId: sid,
+            fileName,
+            filePath: path.join(coalData, fileName),
+            size: 1,
+            updatedAt: 1
+          })
+        },
+        recordOrchestrationDispatch: () => {},
+        listWorktrees: async () => [],
+        createWorktree: async () => {
+          throw new Error('unused')
+        },
+        abortOrchestrationSubtree: async (targetId) => {
+          subtreeCalls.push(targetId)
+          await new Promise<void>((resolve) => {
+            releaseAbortSubtree = resolve
+          })
+          releaseTurn?.()
+          return { visitedSessionIds: [targetId] }
+        },
+        abortTurn: async () => {
+          releaseTurn?.()
+        }
+      })
+
+      const started = await svc.startRunbookRun({
+        templateId: 'builtin-dual-engine-review',
+        projectId: 'p-coal',
+        maxDurationMs: 30_000
+      })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(releaseTurn).not.toBeNull()
+
+      // Fire deadline watchdog so abortActiveRunSessions enters in-flight state
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(subtreeCalls).toEqual(['coal-sess-1'])
+      expect(releaseAbortSubtree).not.toBeNull()
+
+      // Concurrent manual cancel must coalesce onto the same in-flight abort pass (no duplicate call)
+      const cancelPromise = svc.cancelRunbookRun(started.id)
+      await Promise.resolve()
+      expect(subtreeCalls).toEqual(['coal-sess-1'])
+
+      releaseAbortSubtree!()
+      const finalRec = await cancelPromise
+      expect(subtreeCalls).toEqual(['coal-sess-1'])
+      expect(finalRec.status).toBe('budget-exceeded')
+      svc.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+
+    // 2. PatchbayCore.restoreBackupArchive rejects cleanly while a Runbook is inside post-check,
+    //    AND PatchbayCore.dispose() awaits real npm post-check process-tree teardown before returning!
+    {
+      const dataRoot = makeTempDir('pb-v03-rb-dispose-data-')
+      const repoDir = makeTempDir('pb-v03-rb-dispose-中文 目录-')
+      fs.writeFileSync(
+        path.join(repoDir, 'package.json'),
+        JSON.stringify(
+          {
+            name: 'dispose-check',
+            private: true,
+            scripts: {
+              'test:run': "node -e \"setTimeout(() => console.log('LATE'), 30000)\""
+            }
+          },
+          null,
+          2
+        ),
+        'utf8'
+      )
+
+      const agyMock = createScriptedAdapter('agy', async () => ({
+        reply: 'Step done before slow real npm check',
+        tokens: 80
+      }))
+      const core = new PatchbayCore({
+        dataRoot,
+        inMemoryDb: true,
+        adapters: { agy: agyMock.adapter }
+      })
+      cores.push(core)
+
+      const proj = core.createProject({ name: 'DisposeCheckProj', rootPath: repoDir })
+      const tpl = core.saveRunbook({
+        id: 'dispose-real-check',
+        name: 'Dispose Real Check',
+        worktreeStrategy: 'main-read-only',
+        steps: [
+          {
+            id: 's1',
+            title: 'Slow Check',
+            engine: 'agy',
+            mode: 'read-only',
+            promptTemplate: 'Run check',
+            postCheckPreset: 'test-run',
+            stopOnCheckFailure: true
+          }
+        ]
+      })
+
+      const started = await core.startRunbookRun({ templateId: tpl.id, projectId: proj.id })
+      await vi.waitFor(() => {
+        const snap = core.getRunbookRun(started.id)
+        expect(snap?.steps[0]?.summaryPreview).toContain('Step done before slow real npm check')
+      })
+      // Let real npm spawn its child tree
+      await new Promise((r) => setTimeout(r, 200))
+
+      // Active turn count is 0 during post-check, yet restoreBackupArchive MUST refuse while Runbook is active
+      expect(core.getActiveTaskSummary().totalActiveCount).toBe(0)
+      expect(core.runbooks.hasActiveRuns()).toBe(true)
+      await expect(core.restoreBackupArchive({ fileName: 'dummy.json.gz' })).rejects.toThrow(
+        /活跃任务/
+      )
+
+      // Dispose directly WITHOUT manually calling cancelRunbookRun -> must tear down npm tree cleanly
+      await core.dispose()
+      cores.pop()
+      fs.rmSync(repoDir, { recursive: true, force: true })
+      expect(fs.existsSync(repoDir)).toBe(false)
+    }
+
+    // 3. Windows stdout overflow abort with a dead-bridge detached grandchild holding pipe + cwd
+    if (process.platform === 'win32') {
+      const ovfDir = makeTempDir('pb-v03-rb-ovf-orphan-中文 目录-')
+      const pidFile = path.join(ovfDir, 'gc.pid')
+      const logFile = path.join(ovfDir, 'gc.log')
+      const gcCode = `const fs=require('node:fs'); fs.writeFileSync(${JSON.stringify(logFile)}, 'started:' + process.pid); setTimeout(() => {}, 30000);`
+      const midScript = `
+        const fs = require('node:fs');
+        const { spawn } = require('node:child_process');
+        const gc = spawn(process.execPath, ['-e', ${JSON.stringify(gcCode)}], {
+          stdio: ['ignore', 'inherit', 'inherit'],
+          detached: true,
+          windowsHide: true
+        });
+        gc.unref();
+        gc.on('spawn', () => {
+          fs.writeFileSync(${JSON.stringify(pidFile)}, String(gc.pid));
+          const iv = setInterval(() => {
+            if (fs.existsSync(${JSON.stringify(logFile)})) {
+              clearInterval(iv);
+              process.exit(0);
+            }
+          }, 20);
+        });
+      `
+      const parentScript = `
+        const { spawn } = require('node:child_process');
+        const mid = spawn(process.execPath, ['-e', ${JSON.stringify(midScript)}], {
+          stdio: ['ignore', 'inherit', 'inherit'],
+          windowsHide: true
+        });
+        mid.on('exit', () => {
+          setTimeout(() => {
+            process.stdout.write('X'.repeat(4096));
+            setTimeout(() => {}, 30000);
+          }, 80);
+        });
+      `
+
+      const res = await runBoundedCommand(process.execPath, ['-e', parentScript], {
+        cwd: ovfDir,
+        maxStdoutBytes: 128,
+        timeoutMs: 10_000
+      })
+      expect(res.overflowed).toBe('stdout')
+      expect(res.exitCode).toBe(1)
+
+      const gcPid = Number(fs.readFileSync(pidFile, 'utf8').trim())
+      expect(Number.isSafeInteger(gcPid) && gcPid > 0).toBe(true)
+      let gcAlive = false
+      try {
+        process.kill(gcPid, 0)
+        gcAlive = true
+      } catch {
+        gcAlive = false
+      }
+      expect(gcAlive).toBe(false)
+
+      // Immediately removing cwd must succeed without EPERM
+      fs.rmSync(ovfDir, { recursive: true, force: true })
+      expect(fs.existsSync(ovfDir)).toBe(false)
     }
   }, 30_000)
 })

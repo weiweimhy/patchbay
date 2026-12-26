@@ -114,6 +114,8 @@ export async function runBoundedCommand(
       return new Promise<void>((res) => {
         const done = (): void => {
           clearTimeout(waitTimer)
+          const idx = closeWaiters.indexOf(done)
+          if (idx >= 0) closeWaiters.splice(idx, 1)
           res()
         }
         const waitTimer = setTimeout(done, maxWaitMs)
@@ -124,9 +126,17 @@ export async function runBoundedCommand(
 
     let child: BoundedCommandChild
     try {
-      const childEnv = winTreeToken
-        ? { ...(options.env ?? process.env), PATCHBAY_CMD_TREE_ID: winTreeToken }
-        : options.env
+      let childEnv: NodeJS.ProcessEnv | undefined = options.env
+      if (winTreeToken) {
+        const baseEnv: NodeJS.ProcessEnv = {}
+        for (const [k, v] of Object.entries(options.env ?? process.env)) {
+          if (k.toUpperCase() !== 'PATCHBAY_CMD_TREE_ID') {
+            baseEnv[k] = v
+          }
+        }
+        baseEnv.PATCHBAY_CMD_TREE_ID = winTreeToken
+        childEnv = baseEnv
+      }
       const spawnOptions: SpawnOptionsWithStdioTuple<'ignore', 'pipe', 'pipe'> = {
         ...(options.cwd ? { cwd: options.cwd } : {}),
         ...(childEnv ? { env: childEnv } : {}),
@@ -160,6 +170,14 @@ export async function runBoundedCommand(
       if (onAbort && options.signal) {
         options.signal.removeEventListener('abort', onAbort)
         onAbort = undefined
+      }
+      if (overflowed || timedOut || aborted) {
+        try {
+          child.stdout?.destroy()
+          child.stderr?.destroy()
+        } catch {
+          // Ignore stream destroy errors during teardown
+        }
       }
       const stdout = Buffer.concat(stdoutChunks).toString('utf8')
       const rawStderr = Buffer.concat(stderrChunks).toString('utf8')
@@ -242,12 +260,10 @@ export async function runBoundedCommand(
     const abortForOverflow = (stream: 'stdout' | 'stderr', limit: number): void => {
       if (settled || terminating || overflowed) return
       overflowed = stream
-      try {
-        child.stdout?.destroy()
-        child.stderr?.destroy()
-      } catch {
-        // Ignore stream destroy errors during overflow abort
-      }
+      // Keep stdout/stderr pipe handles open until process-tree teardown completes so
+      // `child.on('close')` still accurately reflects pipe-inheriting escaped grandchildren;
+      // data listeners already discard all further chunks while `overflowed` is set, and
+      // `finish()` destroys the streams once cleanup finishes.
       const msg = `${command} ${stream} exceeded ${limit} bytes limit`
       terminateAndFinish(msg)
     }

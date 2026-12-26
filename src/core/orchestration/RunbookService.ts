@@ -89,6 +89,7 @@ interface ActiveRunControl {
   currentSessionId: string | null
   sessionIds: Set<string>
   deadlineTimer: NodeJS.Timeout | null
+  abortInFlight: Promise<void> | null
   promise: Promise<void>
 }
 
@@ -197,6 +198,7 @@ export class RunbookService {
   private readonly checkRunner: RunbookCheckRunner
   private readonly runs = new Map<string, RunbookRunRecord>()
   private readonly activeRuns = new Map<string, ActiveRunControl>()
+  private readonly pendingDisposePromises = new Set<Promise<void>>()
   private disposed = false
 
   constructor(private readonly deps: RunbookServiceDeps) {
@@ -452,6 +454,7 @@ export class RunbookService {
       currentSessionId: null,
       sessionIds: new Set<string>(),
       deadlineTimer: null,
+      abortInFlight: null,
       promise: Promise.resolve()
     }
     this.runs.set(runId, record)
@@ -551,9 +554,39 @@ export class RunbookService {
     }
   }
 
+  hasActiveRuns(): boolean {
+    return this.activeRuns.size > 0
+  }
+
+  async waitForIdle(timeoutMs = 8_000): Promise<void> {
+    const pending: Promise<void>[] = []
+    for (const [, active] of this.activeRuns) {
+      pending.push(active.promise)
+    }
+    for (const p of this.pendingDisposePromises) {
+      pending.push(p)
+    }
+    if (pending.length === 0) return
+    const allSettled = Promise.allSettled(pending).then(() => {})
+    if (timeoutMs <= 0) {
+      await allSettled
+      return
+    }
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([
+      allSettled,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs)
+        timer.unref?.()
+      })
+    ]).finally(() => {
+      if (timer) clearTimeout(timer)
+    })
+  }
+
   dispose(): void {
     this.disposed = true
-    for (const [, active] of this.activeRuns) {
+    for (const [runId, active] of this.activeRuns) {
       if (active.deadlineTimer) {
         clearTimeout(active.deadlineTimer)
         active.deadlineTimer = null
@@ -561,6 +594,15 @@ export class RunbookService {
       active.cancelled = true
       active.cancelReason = active.cancelReason ?? '应用关闭导致 Runbook 中止'
       active.abortController.abort()
+      const rec = this.runs.get(runId)
+      if (rec) {
+        void this.abortActiveRunSessions(rec, active).catch(() => {})
+      }
+      const tracked = active.promise.catch(() => {})
+      this.pendingDisposePromises.add(tracked)
+      void tracked.finally(() => {
+        this.pendingDisposePromises.delete(tracked)
+      })
     }
     this.activeRuns.clear()
   }
@@ -568,6 +610,27 @@ export class RunbookService {
   // ---------------- Internal Step Execution Pipeline ----------------
 
   private async abortActiveRunSessions(
+    record: RunbookRunRecord,
+    control: ActiveRunControl
+  ): Promise<void> {
+    if (control.abortInFlight) {
+      const priorSid = control.currentSessionId
+      await control.abortInFlight
+      if (!control.currentSessionId || control.currentSessionId === priorSid) {
+        return
+      }
+    }
+
+    const pass = this.runAbortActiveSessionsPass(record, control).finally(() => {
+      if (control.abortInFlight === pass) {
+        control.abortInFlight = null
+      }
+    })
+    control.abortInFlight = pass
+    await pass
+  }
+
+  private async runAbortActiveSessionsPass(
     record: RunbookRunRecord,
     control: ActiveRunControl
   ): Promise<void> {
@@ -807,13 +870,18 @@ export class RunbookService {
           control.currentSessionId = null
         }
 
-        const usage = this.deps.repo.getSessionUsageSummary(stepSession.id)
-        stepRec.tokensUsed = usage.totalTokens
-        record.totalTokensUsed = record.steps.reduce((acc, s) => acc + s.tokensUsed, 0)
-
-        const messages = this.deps.readSessionMessages(stepSession.id)
-        const summaryPreview = extractAssistantSummary(messages)
-        stepRec.summaryPreview = summaryPreview
+        if (!this.disposed) {
+          try {
+            const usage = this.deps.repo.getSessionUsageSummary(stepSession.id)
+            stepRec.tokensUsed = usage.totalTokens
+            record.totalTokensUsed = record.steps.reduce((acc, s) => acc + s.tokensUsed, 0)
+            const messages = this.deps.readSessionMessages(stepSession.id)
+            stepRec.summaryPreview = extractAssistantSummary(messages)
+          } catch {
+            // Best-effort telemetry capture if repo/store is already closing
+          }
+        }
+        const summaryPreview = stepRec.summaryPreview ?? '（该步骤未产生文本回复）'
 
         if (control.budgetExceededReason) {
           stepRec.status = 'failed'

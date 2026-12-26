@@ -1519,7 +1519,8 @@ export class PatchbayCore {
     if (
       this.getActiveTaskSummary().totalActiveCount > 0 ||
       this.sessionLifecycle.hasSwitchingEngineSessions() ||
-      this.turnExecution.hasAnyInFlightLifecycleWork()
+      this.turnExecution.hasAnyInFlightLifecycleWork() ||
+      this.runbooks.hasActiveRuns()
     ) {
       throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
     }
@@ -1644,7 +1645,7 @@ export class PatchbayCore {
             () => this.modelDiscovery?.dispose?.(), () => this.codexQuota?.dispose?.(),
             () => this.terminals.disposeAllAsync(), () => this.adapters.agy.disposeAll(),
             () => this.adapters.codex.disposeAll(), () => this.backup.waitForIdle(),
-            () => this.messageStore.waitForIdle(), () => this.ttl.waitForIdle()
+            () => this.messageStore.waitForIdle(), () => this.ttl.waitForIdle(), () => this.runbooks.waitForIdle()
           ].map((fn) => Promise.resolve().then(fn))
         )
         await this.sessionDiffCoordinator.drainAndClearOnDispose(2000)

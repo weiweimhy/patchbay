@@ -55,7 +55,7 @@ export function parseTaskkillKilledPids(
 
   for (const line of lines) {
     if (!line.trim()) continue
-    const matches = [...line.matchAll(/\bPID\s+(\d+)\b/gi)]
+    const matches = [...line.matchAll(/\bPID\s*[:=]?\s*(\d+)\b/gi)]
     if (matches.length >= 2) {
       const a = Number(matches[0]![1])
       const b = Number(matches[1]![1])
@@ -217,9 +217,10 @@ export async function sweepWindowsOrphanDescendants(
 
   // Pure integer literals + strict regex-validated ASCII hex envMarker — zero injection surface.
   const lines: string[] = [
-    `$seen = New-Object 'System.Collections.Generic.HashSet[int]'`,
+    `$walkedSeeds = New-Object 'System.Collections.Generic.HashSet[int]'`,
+    `$liveTargets = New-Object 'System.Collections.Generic.HashSet[int]'`,
     ...(validSeeds.length > 0
-      ? [`foreach ($s in @(${validSeeds.join(',')})) { [void]$seen.Add($s) }`]
+      ? [`foreach ($s in @(${validSeeds.join(',')})) { [void]$walkedSeeds.Add($s) }`]
       : []),
     `$selfPid = ${process.pid}`,
     `$selfPpid = ${process.ppid}`,
@@ -284,8 +285,9 @@ export async function sweepWindowsOrphanDescendants(
     `      if (avail <= 0) return false;`,
     `      int toRead = (int)Math.Min(avail, 512 * 1024);`,
     `      byte[] envBuf = new byte[toRead];`,
-    `      if (!ReadProcessMemory(h, new IntPtr(envAddr), envBuf, toRead, out read) || read.ToInt64() <= 0) return false;`,
-    `      string s = Encoding.Unicode.GetString(envBuf, 0, (int)read.ToInt64());`,
+    `      if (!ReadProcessMemory(h, new IntPtr(envAddr), envBuf, toRead, out read) || read.ToInt64() <= 1) return false;`,
+    `      int byteLen = (int)(read.ToInt64() & ~1L);`,
+    `      string s = Encoding.Unicode.GetString(envBuf, 0, byteLen);`,
     `      int end = s.IndexOf("\\0\\0", StringComparison.Ordinal);`,
     `      if (end >= 0) s = s.Substring(0, end);`,
     `      foreach (string part in s.Split('\\0')) {`,
@@ -299,26 +301,28 @@ export async function sweepWindowsOrphanDescendants(
     `    $pebReady = $true`,
     `  } catch { $pebReady = $false }`,
     `}`,
-    `for ($round = 0; $round -lt 4; $round++) {`,
+    `for ($round = 0; $round -lt 5; $round++) {`,
     `  $procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)`,
     `  $toKill = New-Object 'System.Collections.Generic.List[int]'`,
-    `  if ($round -eq 0) {`,
-    `    foreach ($pr in $procs) {`,
-    `      $id = [int]$pr.ProcessId`,
-    `      if ($id -le 4 -or $id -eq $selfPid -or $id -eq $selfPpid -or $id -eq $PID) { continue }`,
-    `      if ($seen.Contains($id) -and ($null -eq $pr.CreationDate -or $pr.CreationDate -ge $minTime)) {`,
-    `        $toKill.Add($id)`,
-    `      }`,
+    `  $roundQueued = New-Object 'System.Collections.Generic.HashSet[int]'`,
+    `  foreach ($pr in $procs) {`,
+    `    $id = [int]$pr.ProcessId`,
+    `    if ($id -le 4 -or $id -eq $selfPid -or $id -eq $selfPpid -or $id -eq $PID) { continue }`,
+    `    if ($null -ne $pr.CreationDate -and $pr.CreationDate -lt $minTime) { continue }`,
+    `    if ($liveTargets.Contains($id) -or ($round -eq 0 -and $walkedSeeds.Contains($id))) {`,
+    `      [void]$liveTargets.Add($id)`,
+    `      if ($roundQueued.Add($id)) { $toKill.Add($id) }`,
     `    }`,
     `  }`,
     `  if ($pebReady) {`,
     `    foreach ($pr in $procs) {`,
     `      $id = [int]$pr.ProcessId`,
-    `      if ($id -le 4 -or $id -eq $selfPid -or $id -eq $selfPpid -or $id -eq $PID -or $seen.Contains($id)) { continue }`,
+    `      if ($id -le 4 -or $id -eq $selfPid -or $id -eq $selfPpid -or $id -eq $PID -or $walkedSeeds.Contains($id)) { continue }`,
     `      if ($null -ne $pr.CreationDate -and $pr.CreationDate -lt $minTime) { continue }`,
     `      if ([PatchbayPebEnvScanner]::HasExactEnvEntry($id, $marker)) {`,
-    `        [void]$seen.Add($id)`,
-    `        $toKill.Add($id)`,
+    `        [void]$walkedSeeds.Add($id)`,
+    `        [void]$liveTargets.Add($id)`,
+    `        if ($roundQueued.Add($id)) { $toKill.Add($id) }`,
     `      }`,
     `    }`,
     `  }`,
@@ -329,10 +333,11 @@ export async function sweepWindowsOrphanDescendants(
     `      $id = [int]$pr.ProcessId`,
     `      $ppid = [int]$pr.ParentProcessId`,
     `      if ($id -le 4 -or $id -eq $selfPid -or $id -eq $selfPpid -or $id -eq $PID) { continue }`,
-    `      if (-not $seen.Contains($id) -and $seen.Contains($ppid)) {`,
+    `      if (-not $walkedSeeds.Contains($id) -and $walkedSeeds.Contains($ppid)) {`,
     `        if ($null -eq $pr.CreationDate -or $pr.CreationDate -ge $minTime) {`,
-    `          [void]$seen.Add($id)`,
-    `          $toKill.Add($id)`,
+    `          [void]$walkedSeeds.Add($id)`,
+    `          [void]$liveTargets.Add($id)`,
+    `          if ($roundQueued.Add($id)) { $toKill.Add($id) }`,
     `          $added = $true`,
     `        }`,
     `      }`,
