@@ -2,6 +2,45 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.3.0] - 2026-12-27
+
+推出多会话自主编排可观测拓扑与聚合审阅台、本地结构化 Runbook 编排引擎与模板工作台、会话内关键词级高亮跳转，并将宿主 MCP 扩展至 17 个工具（新增受控 `create_project` 与 `relocate_project`），同时完成 Phase 0 架构瘦身、FTS5 WAL 回收治理与多轮安全边界加固（Windows x64）：
+
+### Added
+
+- **多会话自主编排可观测拓扑与聚合审阅台**：
+  - 扩展会话私有 `meta.json` 派发溯源元数据（零 SQLite Schema 变更），自动记录宿主 MCP `create_session`/`fork_session`、引擎切换分叉与 Runbook 步骤的父子编排树谱系；
+  - 新增 `OrchestrationTopologyService` 与顶部标题栏懒加载「编排拓扑台（`OrchestrationTopologyModal`）」，支持多会话编排树状态/Worktree/Token 占比观测、跨会话聚合 Diff 一键跳转右侧 CM6 内联审阅、跨会话聚合审批队列与二次确认子树级联止损；
+  - 宿主 MCP `get_session_review` 追加紧凑 `orchestration` 拓扑摘要。
+- **本地结构化 Runbook 编排引擎与模板工作台**：
+  - 新增 `RunbookService` 与顶部标题栏懒加载「Runbook 工作台（`RunbookCenterModal`）」，私有隔离持久化于 `%APPDATA%\patchbay\workflows\` 与 `runbook-runs.json`（严禁污染业务仓），支持冷启动自动将异常遗留运行恢复为 `interrupted`；
+  - 内置 3 套不可删除模板（「隔离 Worktree 深度审计与加固」「双引擎变更交叉审阅」「构建与测试健康巡检」），支持自定义模板新建/克隆/编辑/删除、已有隔离 Worktree 复用选单、跨步自动经 `HandoffStore` 传递交接文档、白名单确定性后置检查预设（`typecheck` / `lint` / `test-run` / `gateway-contract`）及 `maxDurationMs` / `maxTotalTokens` 双重预算熔断；
+  - Runbook 步骤全链路接入编排拓扑台，支持一键「在拓扑台查看」与紧急中止。
+- **会话内关键词级高亮跳转**：
+  - 升级对话内搜索栏支持正文与代码块内关键词精确高亮、上下条精准滚动定位与折叠区块自动展开边界修复。
+- **宿主 MCP 扩展至 17 个受控工具**：
+  - 新增受控的 `create_project`（注册现有本机目录为项目，支持分组与默认配置校验）与 `relocate_project`（安全迁移项目根路径，自动校检活跃 Runbook/任务与路径合法性），并同步补齐 `agy` 工具调用摘要文案映射。
+
+### Changed
+
+- **Phase 0 架构模块化与 FTS5 WAL 回收治理**：
+  - 将 `PatchbayHostMcpServer` 按职责拆分为 `sessionTools`、`workspaceGroupTools`、`reviewAndStatusTools` 与 `mcpHandlerContext` 四个高内聚模块，同步抽取 `patchbayCoreHelpers` 保持 `PatchbayCore` 薄门面规模受控；
+  - `SessionFtsIndexService` 新增周期性非阻塞 `PRAGMA wal_checkpoint(PASSIVE)` 回收机制，防止长程运行 `search-index.db-wal` 持续膨胀。
+
+### Fixed
+
+- **双引擎与移动端核心交互缺陷修复**：修复双引擎回合竞态、Worktree 契约边界、QuickEdit 回滚边界与移动端 PWA 提问交互闭环；
+- **Windows 子进程树回收与 Runbook 生命周期稳定性**：补齐 Windows Node.js 官方间接启动器解析使 `npm` 后置门禁以 `shell: false` 稳定运行；根治 Windows 进程树取消时的 `EPERM` 句柄竞态与孤儿孙进程逃逸，修复 Runbook 外部止损同步、时长看门狗熔断、根会话删除回退及 `PatchbayCore.dispose()` / 备份还原期间的活跃 Runbook 竞态；
+- **编排与 Runbook 弹窗交互一致性**：分离前台刷新与静默轮询状态避免锁死加载态，同步 Worktree Diff 跳转上下文，补齐中止中触发器禁用与双主题样式表令牌对齐。
+
+### Security & Hardening
+
+- **全链路远程脱敏与防越权加固**：修复远程敏感路径越权访问，统一远端编排拓扑与列表视图的敏感路径计数脱敏，严格执行 Runbook 远端策略分级（L0 只读 / L1 止损 / L3 主机独占拒绝）；
+- **Runbook 硬安全护栏与运行期权限上限**：强制注入 `forbidRemoteGitWrite: true`、永禁 `turbo` 模式、`main-read-only` 下钳制全部步骤只读并禁用项目脚本门禁、为隔离门禁子进程注入脱敏白名单环境变量，并在 `TurnExecutionService` 中锁定运行期步骤权限上限防止越权提权；
+- **Windows 进程树防 PID 复用误杀**：孤儿清扫改为基于 128-bit 随机标记（`PATCHBAY_CMD_TREE_ID`）与 `(ProcessId, CreationDate)` 精确匹配存活进程 PEB，彻底消除已退出 PID 复用误杀风险。
+
+完整提交对比：[v0.2.7...v0.3.0](https://github.com/weiweimhy/patchbay/compare/v0.2.7...v0.3.0)
+
 ## [0.2.7] - 2026-12-25
 
 扩展宿主 MCP 服务至 15 个工具，新增项目/会话单层分组整理、跨会话 FTS5 全文检索、多会话派单/分叉编排与会话审阅谱系查询，并全面加固权限边界与远端安全护栏（Windows x64）：
