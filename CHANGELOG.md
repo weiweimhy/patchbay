@@ -2,6 +2,16 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.3.1] - 2026-12-27
+
+基于 `v0.3.0` 的 Windows 高负载进程树回收稳定性补丁版本（包含 `v0.3.0` 全部编排拓扑台、本地 Runbook 引擎、会话内关键词高亮与 17 工具宿主 MCP 能力，Windows x64 正式发布包）：
+
+### Fixed
+
+- **放宽 Windows 孤儿进程清扫器超时上限**：将 `sweepWindowsOrphanDescendants` 在 `processTree.ts` 与 `runBoundedCommand.ts` 中的超时上限从 `2.2s–2.5s` 调整至 `8s`（正常完成后仍立即返回、不增加无谓等待），避免高负载环境或云端共享构建机上 PowerShell `Add-Type` 首次编译未完成即被提前终止，确保逃逸的孤儿孙进程稳定回收并消除目录清理 `EPERM`。
+
+完整提交对比：[v0.3.0...v0.3.1](https://github.com/weiweimhy/patchbay/compare/v0.3.0...v0.3.1)（相对上一正式包：[v0.2.7...v0.3.1](https://github.com/weiweimhy/patchbay/compare/v0.2.7...v0.3.1)）
+
 ## [0.3.0] - 2026-12-27
 
 推出多会话自主编排可观测拓扑与聚合审阅台、本地结构化 Runbook 编排引擎与模板工作台、会话内关键词级高亮跳转，并将宿主 MCP 扩展至 17 个工具（新增受控 `create_project` 与 `relocate_project`），同时完成 Phase 0 架构瘦身、FTS5 WAL 回收治理与多轮安全边界加固（Windows x64）：
