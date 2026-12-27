@@ -390,7 +390,7 @@ export async function sweepWindowsOrphanDescendants(
       timer = setTimeout(() => {
         safely(() => sweeper.kill('SIGKILL'))
         done()
-      }, options.timeoutMs ?? 2_500)
+      }, options.timeoutMs ?? 8_000)
       timer.unref?.()
       sweeper.on('error', done)
       sweeper.on('close', done)

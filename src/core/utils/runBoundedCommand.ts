@@ -262,7 +262,7 @@ export async function runBoundedCommand(
           if (!childClosed && winTreeToken) {
             await sweepWindowsOrphanDescendants([], spawnedAtMs, {
               envMarker: `PATCHBAY_CMD_TREE_ID=${winTreeToken}`,
-              timeoutMs: 2_200
+              timeoutMs: 8_000
             })
             await waitForChildClose(800)
           }
