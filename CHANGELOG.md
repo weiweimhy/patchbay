@@ -2,6 +2,19 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.3.2] - 2026-12-28
+
+基于 `v0.3.1` 的 Windows 应用内一键自动更新修复补丁版本（Windows x64 正式发布包）：
+
+### Fixed
+
+- **根治 Windows 应用内一键更新“退出后未安装替换新版”缺陷**：
+  - 修复 `AppUpdateLauncher` 在 Windows 上直接以 `detached: true` 启动 `powershell.exe` 触发 libuv `DETACHED_PROCESS` 导致 PowerShell 在 ~48ms 内以退出码 `0` 静默早退、一行更新脚本都未执行的根因；改由 `cmd.exe /d /s /c` 脱离父进程托管隐藏 `powershell.exe`，并通过环境变量与 UTF-8 JSON 配置文件（`apply-update-<ts>-<pid>.json`）传递路径，完整兼容空格、中文及 `&` / `^` / `%` / `()` / `$` 等特殊字符。
+  - **加固 NSIS 与 Portable 更新闭环**：NSIS 静默升级增加安装目录残留 Electron 子进程等待、补充 `--updated` 参数与升级后版本号/`Patchbay.exe`/`app.asar` 实证核验（如静默安装未实际更新文件则保留安装包并自动回退交互式向导）；Portable 模式文件锁等待放宽至 30s；全流程输出 `%APPDATA%\patchbay\logs\updater.log` 诊断日志并补齐过期 `.json` 清理与真实 Windows 进程端到端测试。
+- **升级提示**：由于 `v0.2.5`–`v0.3.1` 内置的是旧版更新启动器，首次从旧版升级至 `v0.3.2` 请手动运行一次安装包；升级完成后，后续所有版本的应用内一键更新即可自动生效。
+
+完整提交对比：[v0.3.1...v0.3.2](https://github.com/weiweimhy/patchbay/compare/v0.3.1...v0.3.2)
+
 ## [0.3.1] - 2026-12-27
 
 基于 `v0.3.0` 的 Windows 高负载进程树回收稳定性补丁版本（包含 `v0.3.0` 全部编排拓扑台、本地 Runbook 引擎、会话内关键词高亮与 17 工具宿主 MCP 能力，Windows x64 正式发布包）：
