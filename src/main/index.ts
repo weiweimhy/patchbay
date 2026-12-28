@@ -698,7 +698,10 @@ if (!hasSingleInstanceLock) {
         if (!core) {
           throw new Error('PatchbayCore 尚未初始化')
         }
-        return core.appUpdates.getVerifiedInstallPayload()
+        return {
+          ...core.appUpdates.getVerifiedInstallPayload(),
+          logPath: path.join(defaultPaths.logsDir, 'updater.log')
+        }
       },
       verifyInstallPayloadIntegrity: (payload) => {
         if (!core) {

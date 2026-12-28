@@ -12,6 +12,7 @@ export interface LaunchAppUpdatePayload {
   targetExePath: string
   updatesDir: string
   expectedSha256?: string
+  logPath?: string
 }
 
 export type SpawnedUpdateHelperLike = Pick<ChildProcess, 'pid' | 'unref'> & {
@@ -23,12 +24,39 @@ export type SpawnedUpdateHelperLike = Pick<ChildProcess, 'pid' | 'unref'> & {
 export interface AppUpdateLauncherDeps {
   pid?: number
   now?: () => number
+  cmdPath?: string
   powershellPath?: string
   spawnFn?: (
     command: string,
     args: readonly string[],
     options: SpawnOptions
   ) => SpawnedUpdateHelperLike
+}
+
+export function resolveWindowsCmdPath(
+  systemRoot: string | undefined = process.env.SystemRoot,
+  comSpec: string | undefined = process.env.ComSpec
+): string {
+  if (comSpec && comSpec.trim()) {
+    const trimmed = comSpec.trim()
+    try {
+      if (fs.existsSync(trimmed)) {
+        return trimmed
+      }
+    } catch {
+      // fall through to System32 lookup
+    }
+  }
+  const root = systemRoot && systemRoot.trim() ? systemRoot.trim() : 'C:\\Windows'
+  const candidate = path.join(root, 'System32', 'cmd.exe')
+  try {
+    if (fs.existsSync(candidate)) {
+      return candidate
+    }
+  } catch {
+    // fall back to PATH lookup if stat fails
+  }
+  return 'cmd.exe'
 }
 
 export function resolveWindowsPowerShellPath(
@@ -46,156 +74,299 @@ export function resolveWindowsPowerShellPath(
   return 'powershell.exe'
 }
 
+export interface WindowsUpdateHelperConfig {
+  mode: 'nsis' | 'portable'
+  oldPid: number
+  installerPath: string
+  targetExePath: string
+  installDir: string
+  rollbackDir: string
+  versionDir: string
+  targetVersion: string
+  logPath: string
+}
+
 /**
- * Generates an ASCII-only Windows PowerShell helper script that waits for the
- * current Patchbay process to exit, then performs either:
- * - NSIS silent in-place upgrade (`/S /D=<installDir>`) + relaunch (falling back to GUI wizard on failure)
- * - Portable in-place exe replacement with rollback backup in `%APPDATA%\patchbay\updates\rollback` + relaunch
+ * Generates an ASCII-only Windows PowerShell helper script that reads all
+ * runtime paths from a UTF-8 JSON config file (`-ConfigPath`), waits for the
+ * exiting Patchbay process tree, then performs either:
+ * - NSIS silent in-place upgrade (`/S --updated /D=<installDir>`) + post-install
+ *   verification + relaunch (falling back to the interactive GUI wizard on failure
+ *   or unverified no-op exit such as cancelled per-machine UAC)
+ * - Portable in-place exe replacement with rollback backup in
+ *   `%APPDATA%\patchbay\updates\rollback` + relaunch
  *
- * All dynamic paths are passed via `-File` parameters rather than string interpolation
- * so spaces, Chinese characters, quotes, and `$` signs are handled safely.
+ * Launching PowerShell directly from Node/Electron with `detached: true` on Windows
+ * passes `DETACHED_PROCESS` which causes `powershell.exe` / `pwsh.exe` to exit
+ * immediately with code 0 without running `-File`. We therefore spawn `cmd.exe`
+ * detached (which creates a normal hidden process group for PowerShell) and pass
+ * all paths through environment variables and this JSON config file so spaces,
+ * Chinese characters, quotes, `&`, `^`, `%`, and `$` signs are handled safely.
  */
 export function buildWindowsUpdateScriptContent(): string {
   return [
     'param(',
-    '  [Parameter(Mandatory = $true)][ValidateSet("nsis", "portable")][string]$Mode,',
-    '  [Parameter(Mandatory = $true)][int]$OldPid,',
-    '  [Parameter(Mandatory = $true)][string]$InstallerPath,',
-    '  [Parameter(Mandatory = $true)][string]$TargetExePath,',
-    '  [Parameter(Mandatory = $true)][string]$InstallDir,',
-    '  [Parameter(Mandatory = $true)][string]$RollbackDir,',
-    '  [Parameter(Mandatory = $true)][string]$VersionDir',
+    '  [Parameter(Mandatory = $true)][string]$ConfigPath',
     ')',
     '',
     '$ErrorActionPreference = "Stop"',
     '',
-    '# Wait for the primary Electron process to exit cleanly',
-    '$deadline = (Get-Date).AddSeconds(30)',
-    'while ((Get-Date) -lt $deadline) {',
-    '  $existing = Get-Process -Id $OldPid -ErrorAction SilentlyContinue',
-    '  if ($null -eq $existing) { break }',
-    '  Start-Sleep -Milliseconds 250',
-    '}',
-    'Start-Sleep -Milliseconds 700',
-    '$stillRunning = Get-Process -Id $OldPid -ErrorAction SilentlyContinue',
-    '',
-    'if ($Mode -eq "nsis") {',
-    '  $cleanInstallDir = $InstallDir.TrimEnd("\\")',
-    '  # NSIS requires /D= to be the final argument with NO surrounding quotes',
-    '  $nsisArgs = "/S /D=$cleanInstallDir"',
-    '  $exitCode = -1',
-    '  if ($null -eq $stillRunning) {',
-    '    try {',
-    '      $proc = Start-Process -FilePath $InstallerPath -ArgumentList $nsisArgs -PassThru -Wait',
-    '      if ($null -ne $proc) { $exitCode = [int]$proc.ExitCode }',
-    '    } catch {',
-    '      $exitCode = -1',
+    '$LogPath = ""',
+    'function Write-UpdateLog([string]$Message) {',
+    '  if (-not $LogPath) { return }',
+    '  try {',
+    '    $logDir = Split-Path -Parent $LogPath',
+    '    if ($logDir -and (-not (Test-Path -LiteralPath $logDir))) {',
+    '      [System.IO.Directory]::CreateDirectory($logDir) | Out-Null',
     '    }',
+    '    $ts = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")',
+    '    $line = "$ts $Message" + [Environment]::NewLine',
+    '    [System.IO.File]::AppendAllText($LogPath, $line, [System.Text.UTF8Encoding]::new($false))',
+    '  } catch {}',
+    '}',
+    '',
+    'function Get-FileSignature([string]$FilePath) {',
+    '  if (-not $FilePath -or (-not (Test-Path -LiteralPath $FilePath))) { return "" }',
+    '  try {',
+    '    $item = Get-Item -LiteralPath $FilePath -ErrorAction Stop',
+    '    return "$($item.Length):$($item.LastWriteTimeUtc.Ticks)"',
+    '  } catch {',
+    '    return ""',
+    '  }',
+    '}',
+    '',
+    'function Normalize-VersionString([string]$Raw) {',
+    '  if (-not $Raw) { return "" }',
+    '  $v = $Raw.Trim().TrimStart("v", "V")',
+    '  if ($v -match "^(\\d+\\.\\d+\\.\\d+)\\.0$") { return $Matches[1] }',
+    '  return $v',
+    '}',
+    '',
+    'function Get-ExeVersionCandidates([string]$ExePath) {',
+    '  $versions = @()',
+    '  if (-not $ExePath -or (-not (Test-Path -LiteralPath $ExePath))) { return $versions }',
+    '  try {',
+    '    $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($ExePath)',
+    '    if ($vi.ProductVersion) { $versions += (Normalize-VersionString $vi.ProductVersion) }',
+    '    if ($vi.FileVersion) { $versions += (Normalize-VersionString $vi.FileVersion) }',
+    '  } catch {}',
+    '  return $versions',
+    '}',
+    '',
+    'function Get-InstallDirPids([string]$DirPrefix) {',
+    '  $pids = @()',
+    '  if (-not $DirPrefix) { return $pids }',
+    '  try {',
+    '    $procs = Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object {',
+    '      $_.ExecutablePath -and $_.ExecutablePath.StartsWith($DirPrefix, [System.StringComparison]::OrdinalIgnoreCase)',
+    '    }',
+    '    foreach ($p in $procs) {',
+    '      if ($p.ProcessId -and ([int]$p.ProcessId -ne $PID)) {',
+    '        $pids += [int]$p.ProcessId',
+    '      }',
+    '    }',
+    '  } catch {}',
+    '  return $pids',
+    '}',
+    '',
+    'try {',
+    '  if (-not (Test-Path -LiteralPath $ConfigPath)) {',
+    '    exit 1',
+    '  }',
+    '  $cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json',
+    '  $Mode = [string]$cfg.mode',
+    '  $OldPid = [int]$cfg.oldPid',
+    '  $InstallerPath = [string]$cfg.installerPath',
+    '  $TargetExePath = [string]$cfg.targetExePath',
+    '  $InstallDir = [string]$cfg.installDir',
+    '  $RollbackDir = [string]$cfg.rollbackDir',
+    '  $VersionDir = [string]$cfg.versionDir',
+    '  $TargetVersion = Normalize-VersionString ([string]$cfg.targetVersion)',
+    '  $LogPath = [string]$cfg.logPath',
+    '',
+    '  Write-UpdateLog "helper.started mode=$Mode oldPid=$OldPid targetVersion=$TargetVersion installDir=$InstallDir"',
+    '',
+    '  # Wait for the primary Electron process to exit cleanly',
+    '  $deadline = (Get-Date).AddSeconds(30)',
+    '  while ((Get-Date) -lt $deadline) {',
+    '    $existing = Get-Process -Id $OldPid -ErrorAction SilentlyContinue',
+    '    if ($null -eq $existing) { break }',
+    '    Start-Sleep -Milliseconds 250',
+    '  }',
+    '  $stillRunning = Get-Process -Id $OldPid -ErrorAction SilentlyContinue',
+    '  if ($null -ne $stillRunning) {',
+    '    Write-UpdateLog "helper.wait_old_pid_timeout oldPid=$OldPid"',
     '  }',
     '',
-    '  if ($exitCode -eq 0) {',
+    '  if ($Mode -eq "nsis") {',
+    '    $cleanInstallDir = $InstallDir.TrimEnd("\\")',
+    '    $dirPrefix = "$cleanInstallDir\\"',
+    '    if ($null -eq $stillRunning) {',
+    '      # Wait for lingering Electron renderer/GPU/utility child processes inside InstallDir',
+    '      $childDeadline = (Get-Date).AddSeconds(15)',
+    '      while ((Get-Date) -lt $childDeadline) {',
+    '        $remaining = @(Get-InstallDirPids $dirPrefix)',
+    '        if ($remaining.Count -eq 0) { break }',
+    '        Start-Sleep -Milliseconds 250',
+    '      }',
+    '    }',
+    '    Start-Sleep -Milliseconds 500',
+    '',
     '    $launchExe = Join-Path $cleanInstallDir "Patchbay.exe"',
     '    if (-not (Test-Path -LiteralPath $launchExe)) {',
     '      $launchExe = $TargetExePath',
     '    }',
-    '    if (Test-Path -LiteralPath $launchExe) {',
-    '      try { Start-Process -FilePath $launchExe | Out-Null } catch {}',
+    '    $asarPath = Join-Path $cleanInstallDir "resources\\app.asar"',
+    '    $beforeExeExists = Test-Path -LiteralPath $launchExe',
+    '    $beforeExeSig = Get-FileSignature $launchExe',
+    '    $beforeAsarSig = Get-FileSignature $asarPath',
+    '',
+    '    # NSIS requires /D= to be the final argument with NO surrounding quotes',
+    '    $nsisArgs = "/S --updated /D=$cleanInstallDir"',
+    '    $exitCode = -1',
+    '    if ($null -eq $stillRunning) {',
+    '      Write-UpdateLog "nsis.silent.start installer=$InstallerPath args=$nsisArgs"',
+    '      try {',
+    '        $proc = Start-Process -FilePath $InstallerPath -ArgumentList $nsisArgs -PassThru -Wait',
+    '        if ($null -ne $proc -and $null -ne $proc.ExitCode) {',
+    '          $exitCode = [int]$proc.ExitCode',
+    '        }',
+    '      } catch {',
+    '        Write-UpdateLog ("nsis.silent.exception error=" + $_.Exception.Message)',
+    '        $exitCode = -1',
+    '      }',
     '    }',
-    '    try {',
-    '      if (Test-Path -LiteralPath $VersionDir) {',
-    '        Remove-Item -LiteralPath $VersionDir -Recurse -Force -ErrorAction SilentlyContinue',
+    '',
+    '    $afterExe = Join-Path $cleanInstallDir "Patchbay.exe"',
+    '    if (-not (Test-Path -LiteralPath $afterExe)) {',
+    '      $afterExe = $TargetExePath',
+    '    }',
+    '    $afterExeExists = Test-Path -LiteralPath $afterExe',
+    '    $afterExeSig = Get-FileSignature $afterExe',
+    '    $afterAsarSig = Get-FileSignature $asarPath',
+    '    $afterVersions = @(Get-ExeVersionCandidates $afterExe)',
+    '    $versionMatched = ($TargetVersion -ne "") -and ($afterVersions -contains $TargetVersion)',
+    '    $binaryChanged = (-not $beforeExeExists -and $afterExeExists) -or ($afterAsarSig -ne "" -and $afterAsarSig -ne $beforeAsarSig) -or ($afterExeSig -ne "" -and $afterExeSig -ne $beforeExeSig)',
+    '    $upgraded = ($exitCode -eq 0) -and $afterExeExists -and ($versionMatched -or $binaryChanged)',
+    '',
+    '    $joinedVersions = $afterVersions -join ","',
+    '    Write-UpdateLog "nsis.silent.done exitCode=$exitCode upgraded=$upgraded versionMatched=$versionMatched binaryChanged=$binaryChanged afterVersions=$joinedVersions"',
+    '',
+    '    if ($upgraded) {',
+    '      try {',
+    '        Start-Process -FilePath $afterExe | Out-Null',
+    '        Write-UpdateLog "nsis.relaunch.ok exe=$afterExe"',
+    '      } catch {',
+    '        Write-UpdateLog ("nsis.relaunch.error error=" + $_.Exception.Message)',
     '      }',
-    '    } catch {}',
-    '  } else {',
-    '    # Fallback to interactive NSIS installer when silent upgrade fails (e.g. UAC or busy process)',
-    '    try { Start-Process -FilePath $InstallerPath | Out-Null } catch {}',
-    '  }',
-    '} else {',
-    '  if ($null -ne $stillRunning) {',
-    '    # Old process failed to exit within timeout; abort replacement safely and keep downloaded artifact',
-    '    try {',
-    '      if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {',
-    '        Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue',
+    '      try {',
+    '        if (Test-Path -LiteralPath $VersionDir) {',
+    '          Remove-Item -LiteralPath $VersionDir -Recurse -Force -ErrorAction SilentlyContinue',
+    '        }',
+    '      } catch {}',
+    '    } else {',
+    '      # Fallback to interactive NSIS installer when silent upgrade fails or made no change (e.g. UAC or busy process)',
+    '      Write-UpdateLog "nsis.fallback.interactive installer=$InstallerPath"',
+    '      try { Start-Process -FilePath $InstallerPath | Out-Null } catch {',
+    '        Write-UpdateLog ("nsis.fallback.error error=" + $_.Exception.Message)',
     '      }',
-    '    } catch {}',
-    '    exit 1',
-    '  }',
-    '  # Portable mode: wait until the outer portable wrapper releases the exe lock',
-    '  $unlocked = $false',
-    '  for ($i = 0; $i -lt 40; $i++) {',
+    '    }',
+    '  } elseif ($Mode -eq "portable") {',
+    '    if ($null -ne $stillRunning) {',
+    '      Write-UpdateLog "portable.abort old_process_still_running"',
+    '      exit 1',
+    '    }',
+    '    Start-Sleep -Milliseconds 500',
+    '    # Portable mode: wait up to 30s until the outer portable wrapper finishes cleanup and releases the exe lock',
+    '    $unlocked = $false',
+    '    for ($i = 0; $i -lt 120; $i++) {',
+    '      try {',
+    '        $stream = [System.IO.File]::Open(',
+    '          $TargetExePath,',
+    '          [System.IO.FileMode]::Open,',
+    '          [System.IO.FileAccess]::ReadWrite,',
+    '          [System.IO.FileShare]::None',
+    '        )',
+    '        $stream.Close()',
+    '        $unlocked = $true',
+    '        break',
+    '      } catch {',
+    '        Start-Sleep -Milliseconds 250',
+    '      }',
+    '    }',
+    '    Write-UpdateLog "portable.lock_check unlocked=$unlocked"',
+    '',
+    '    $backupPath = Join-Path $RollbackDir ((Split-Path -Leaf $TargetExePath) + ".bak")',
+    '    $stagingPath = "$TargetExePath.patchbay-updating"',
+    '    $replaced = $false',
+    '',
     '    try {',
-    '      $stream = [System.IO.File]::Open(',
-    '        $TargetExePath,',
-    '        [System.IO.FileMode]::Open,',
-    '        [System.IO.FileAccess]::ReadWrite,',
-    '        [System.IO.FileShare]::None',
-    '      )',
-    '      $stream.Close()',
-    '      $unlocked = $true',
-    '      break',
+    '      [System.IO.Directory]::CreateDirectory($RollbackDir) | Out-Null',
+    '      if (Test-Path -LiteralPath $TargetExePath) {',
+    '        Copy-Item -LiteralPath $TargetExePath -Destination $backupPath -Force',
+    '      }',
+    '      Copy-Item -LiteralPath $InstallerPath -Destination $stagingPath -Force',
+    '      if (-not $unlocked) {',
+    '        Start-Sleep -Milliseconds 1000',
+    '      }',
+    '      Move-Item -LiteralPath $stagingPath -Destination $TargetExePath -Force',
+    '      $replaced = $true',
+    '      Write-UpdateLog "portable.replace.ok target=$TargetExePath"',
     '    } catch {',
-    '      Start-Sleep -Milliseconds 250',
+    '      Write-UpdateLog ("portable.replace.error error=" + $_.Exception.Message)',
+    '      try {',
+    '        if (Test-Path -LiteralPath $stagingPath) {',
+    '          Remove-Item -LiteralPath $stagingPath -Force -ErrorAction SilentlyContinue',
+    '        }',
+    '      } catch {}',
+    '      try {',
+    '        if ((Test-Path -LiteralPath $backupPath) -and (-not (Test-Path -LiteralPath $TargetExePath))) {',
+    '          Copy-Item -LiteralPath $backupPath -Destination $TargetExePath -Force',
+    '        }',
+    '      } catch {}',
+    '    }',
+    '',
+    '    if ($replaced) {',
+    '      try { Start-Process -FilePath $TargetExePath | Out-Null } catch {',
+    '        Write-UpdateLog ("portable.relaunch.error error=" + $_.Exception.Message)',
+    '      }',
+    '      try {',
+    '        if (Test-Path -LiteralPath $VersionDir) {',
+    '          Remove-Item -LiteralPath $VersionDir -Recurse -Force -ErrorAction SilentlyContinue',
+    '        }',
+    '      } catch {}',
+    '      try {',
+    '        if (Test-Path -LiteralPath $backupPath) {',
+    '          Remove-Item -LiteralPath $backupPath -Force -ErrorAction SilentlyContinue',
+    '        }',
+    '      } catch {}',
+    '    } elseif (Test-Path -LiteralPath $TargetExePath) {',
+    '      Write-UpdateLog "portable.relaunch.fallback_old target=$TargetExePath"',
+    '      try { Start-Process -FilePath $TargetExePath | Out-Null } catch {}',
     '    }',
     '  }',
-    '',
-    '  $backupPath = Join-Path $RollbackDir ((Split-Path -Leaf $TargetExePath) + ".bak")',
-    '  $stagingPath = "$TargetExePath.patchbay-updating"',
-    '  $replaced = $false',
-    '',
+    '} catch {',
+    '  Write-UpdateLog ("helper.fatal error=" + $_.Exception.Message)',
+    '} finally {',
     '  try {',
-    '    [System.IO.Directory]::CreateDirectory($RollbackDir) | Out-Null',
-    '    if (Test-Path -LiteralPath $TargetExePath) {',
-    '      Copy-Item -LiteralPath $TargetExePath -Destination $backupPath -Force',
+    '    if ($ConfigPath -and (Test-Path -LiteralPath $ConfigPath)) {',
+    '      Remove-Item -LiteralPath $ConfigPath -Force -ErrorAction SilentlyContinue',
     '    }',
-    '    Copy-Item -LiteralPath $InstallerPath -Destination $stagingPath -Force',
-    '    if (-not $unlocked) {',
-    '      Start-Sleep -Milliseconds 1000',
+    '  } catch {}',
+    '  try {',
+    '    if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {',
+    '      Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue',
     '    }',
-    '    Move-Item -LiteralPath $stagingPath -Destination $TargetExePath -Force',
-    '    $replaced = $true',
-    '  } catch {',
-    '    try {',
-    '      if (Test-Path -LiteralPath $stagingPath) {',
-    '        Remove-Item -LiteralPath $stagingPath -Force -ErrorAction SilentlyContinue',
-    '      }',
-    '    } catch {}',
-    '    try {',
-    '      if ((Test-Path -LiteralPath $backupPath) -and (-not (Test-Path -LiteralPath $TargetExePath))) {',
-    '        Copy-Item -LiteralPath $backupPath -Destination $TargetExePath -Force',
-    '      }',
-    '    } catch {}',
-    '  }',
-    '',
-    '  if ($replaced) {',
-    '    try { Start-Process -FilePath $TargetExePath | Out-Null } catch {}',
-    '    try {',
-    '      if (Test-Path -LiteralPath $VersionDir) {',
-    '        Remove-Item -LiteralPath $VersionDir -Recurse -Force -ErrorAction SilentlyContinue',
-    '      }',
-    '    } catch {}',
-    '    try {',
-    '      if (Test-Path -LiteralPath $backupPath) {',
-    '        Remove-Item -LiteralPath $backupPath -Force -ErrorAction SilentlyContinue',
-    '      }',
-    '    } catch {}',
-    '  } elseif (Test-Path -LiteralPath $TargetExePath) {',
-    '    try { Start-Process -FilePath $TargetExePath | Out-Null } catch {}',
-    '  }',
+    '  } catch {}',
     '}',
-    '',
-    'try {',
-    '  if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {',
-    '    Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue',
-    '  }',
-    '} catch {}',
     ''
   ].join('\r\n')
 }
 
-function cleanupScriptFile(scriptPath: string): void {
+function cleanupFileSafe(filePath: string): void {
   try {
-    if (fs.existsSync(scriptPath)) {
-      fs.unlinkSync(scriptPath)
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath)
     }
   } catch {
     // ignore cleanup failure
@@ -205,49 +376,57 @@ function cleanupScriptFile(scriptPath: string): void {
 export async function launchWindowsUpdateHelper(
   payload: LaunchAppUpdatePayload,
   deps: AppUpdateLauncherDeps = {}
-): Promise<{ scriptPath: string; helperPid: number | undefined }> {
+): Promise<{ scriptPath: string; configPath: string; helperPid: number | undefined }> {
   const now = deps.now ?? (() => Date.now())
   const pid = deps.pid ?? process.pid
+  const cmdExe = deps.cmdPath ?? resolveWindowsCmdPath()
   const powershellExe = deps.powershellPath ?? resolveWindowsPowerShellPath()
   const spawnFn = deps.spawnFn ?? ((cmd, args, opts) => spawn(cmd, args, opts))
 
   fs.mkdirSync(payload.updatesDir, { recursive: true })
-  const scriptPath = path.join(payload.updatesDir, `apply-update-${now()}-${pid}.ps1`)
+  const stamp = `${now()}-${pid}`
+  const scriptPath = path.join(payload.updatesDir, `apply-update-${stamp}.ps1`)
+  const configPath = path.join(payload.updatesDir, `apply-update-${stamp}.json`)
   const rollbackDir = path.join(payload.updatesDir, 'rollback')
   const versionDir = path.dirname(payload.installerPath)
+  const logPath = payload.logPath ?? path.join(payload.updatesDir, 'updater.log')
+
+  const config: WindowsUpdateHelperConfig = {
+    mode: payload.installKind,
+    oldPid: pid,
+    installerPath: payload.installerPath,
+    targetExePath: payload.targetExePath,
+    installDir: payload.installDir,
+    rollbackDir,
+    versionDir,
+    targetVersion: payload.targetVersion,
+    logPath
+  }
 
   fs.writeFileSync(scriptPath, buildWindowsUpdateScriptContent(), { encoding: 'utf8' })
+  fs.writeFileSync(configPath, JSON.stringify(config, null, 2), { encoding: 'utf8' })
 
-  const args = [
-    '-NoProfile',
-    '-NonInteractive',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-WindowStyle',
-    'Hidden',
-    '-File',
-    scriptPath,
-    '-Mode',
-    payload.installKind,
-    '-OldPid',
-    String(pid),
-    '-InstallerPath',
-    payload.installerPath,
-    '-TargetExePath',
-    payload.targetExePath,
-    '-InstallDir',
-    payload.installDir,
-    '-RollbackDir',
-    rollbackDir,
-    '-VersionDir',
-    versionDir
-  ]
+  // Wrap PowerShell inside detached cmd.exe /d /s /c so libuv's DETACHED_PROCESS
+  // flag does not cause powershell.exe to silently exit with code 0 before executing -File.
+  // Passing paths via env vars avoids cmd.exe metacharacter parsing (&, ^, %, spaces, Unicode).
+  const cmdCommand =
+    '"' +
+    '"%PATCHBAY_UPDATE_PS_EXE%" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "%PATCHBAY_UPDATE_PS_SCRIPT%" -ConfigPath "%PATCHBAY_UPDATE_CONFIG_PATH%"' +
+    '"'
+  const args = ['/d', '/s', '/c', cmdCommand]
 
   try {
-    const child = spawnFn(powershellExe, args, {
+    const child = spawnFn(cmdExe, args, {
       detached: true,
       stdio: 'ignore',
-      windowsHide: true
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+      env: {
+        ...process.env,
+        PATCHBAY_UPDATE_PS_EXE: powershellExe,
+        PATCHBAY_UPDATE_PS_SCRIPT: scriptPath,
+        PATCHBAY_UPDATE_CONFIG_PATH: configPath
+      }
     })
 
     if (typeof child.once === 'function') {
@@ -276,9 +455,10 @@ export async function launchWindowsUpdateHelper(
     }
 
     child.unref()
-    return { scriptPath, helperPid: child.pid }
+    return { scriptPath, configPath, helperPid: child.pid }
   } catch (err) {
-    cleanupScriptFile(scriptPath)
+    cleanupFileSafe(scriptPath)
+    cleanupFileSafe(configPath)
     throw err
   }
 }

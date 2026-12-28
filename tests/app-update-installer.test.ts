@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
@@ -22,6 +22,7 @@ import {
   buildWindowsUpdateScriptContent,
   createAppUpdateInstallCoordinator,
   launchWindowsUpdateHelper,
+  resolveWindowsCmdPath,
   resolveWindowsPowerShellPath
 } from '../src/main/lifecycle/AppUpdateLauncher'
 import {
@@ -359,14 +360,17 @@ describe('AppUpdateInstallerService download, redirect allowlist, SHA-256 verify
     const release = makeRelease('0.2.5')
     let nowMs = 1_700_000_000_000
 
-    // Seed old version dirs and stale script
+    // Seed old version dirs and stale script + config
     fs.mkdirSync(path.join(updatesDir, '0.2.3'), { recursive: true })
     fs.mkdirSync(path.join(updatesDir, '0.2.4'), { recursive: true })
     fs.mkdirSync(path.join(updatesDir, '0.2.5'), { recursive: true })
     const oldScript = path.join(updatesDir, 'apply-update-1.ps1')
+    const oldConfig = path.join(updatesDir, 'apply-update-1.json')
     fs.writeFileSync(oldScript, '# old', 'utf8')
+    fs.writeFileSync(oldConfig, '{}', 'utf8')
     const twoHoursAgo = new Date(nowMs - 2 * 60 * 60 * 1000)
     fs.utimesSync(oldScript, twoHoursAgo, twoHoursAgo)
+    fs.utimesSync(oldConfig, twoHoursAgo, twoHoursAgo)
 
     let abortSignalSeen: AbortSignal | undefined
     const service = new AppUpdateInstallerService({
@@ -400,27 +404,30 @@ describe('AppUpdateInstallerService download, redirect allowlist, SHA-256 verify
     expect(settled.phase).toBe('idle')
 
     const cleaned = service.cleanupStaleUpdates()
-    expect(cleaned.removedCount).toBe(3)
+    expect(cleaned.removedCount).toBe(4)
     expect(fs.existsSync(path.join(updatesDir, '0.2.3'))).toBe(false)
     expect(fs.existsSync(path.join(updatesDir, '0.2.4'))).toBe(false)
     expect(fs.existsSync(oldScript)).toBe(false)
+    expect(fs.existsSync(oldConfig)).toBe(false)
     expect(fs.existsSync(path.join(updatesDir, '0.2.5'))).toBe(true)
   })
 })
 
 describe('AppUpdateLauncher Windows helper script & RemotePolicyGuard hostOnly enforcement', () => {
-  it('generates safe PowerShell script and launches detached hidden powershell.exe with structured args', async () => {
+  it('generates safe PowerShell script and launches detached cmd.exe wrapper with JSON config & env vars', async () => {
     const updatesDir = makeTempDir('patchbay-launcher-')
     const installerPath = path.join(updatesDir, '0.2.5', 'Patchbay-0.2.5-win-x64-setup.exe')
+    const logPath = path.join(updatesDir, 'logs', 'updater.log')
     fs.mkdirSync(path.dirname(installerPath), { recursive: true })
     fs.writeFileSync(installerPath, 'mock', 'utf8')
 
     const script = buildWindowsUpdateScriptContent()
-    expect(script).toContain('/S /D=$cleanInstallDir')
+    expect(script).toContain('/S --updated /D=$cleanInstallDir')
     expect(script).toContain('[System.IO.Directory]::CreateDirectory($RollbackDir)')
     expect(script).toContain('$stillRunning = Get-Process -Id $OldPid')
     expect(script).toContain('Move-Item -LiteralPath $stagingPath -Destination $TargetExePath -Force')
     expect(script).toContain('Remove-Item -LiteralPath $PSCommandPath -Force')
+    expect(script).toContain('Remove-Item -LiteralPath $ConfigPath -Force')
 
     if (process.platform === 'win32') {
       const syntaxScriptPath = path.join(updatesDir, 'syntax-check.ps1')
@@ -439,6 +446,7 @@ describe('AppUpdateLauncher Windows helper script & RemotePolicyGuard hostOnly e
         }
       )
       expect(out.trim()).toBe('OK')
+      expect(resolveWindowsCmdPath().toLowerCase()).toContain('cmd.exe')
       expect(resolveWindowsPowerShellPath().toLowerCase()).toContain('powershell.exe')
     }
 
@@ -456,36 +464,57 @@ describe('AppUpdateLauncher Windows helper script & RemotePolicyGuard hostOnly e
         targetVersion: '0.2.5',
         installDir: 'C:\\Program Files\\Patchbay',
         targetExePath: 'C:\\Program Files\\Patchbay\\Patchbay.exe',
-        updatesDir
+        updatesDir,
+        logPath
       },
-      { pid: 1234, now: () => 99999, powershellPath: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', spawnFn }
+      {
+        pid: 1234,
+        now: () => 99999,
+        cmdPath: 'C:\\Windows\\System32\\cmd.exe',
+        powershellPath: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+        spawnFn
+      }
     )
 
     expect(launched.helperPid).toBe(4242)
     expect(fs.existsSync(launched.scriptPath)).toBe(true)
+    expect(fs.existsSync(launched.configPath)).toBe(true)
+    const writtenConfig = JSON.parse(fs.readFileSync(launched.configPath, 'utf8'))
+    expect(writtenConfig).toEqual({
+      mode: 'nsis',
+      oldPid: 1234,
+      installerPath,
+      targetExePath: 'C:\\Program Files\\Patchbay\\Patchbay.exe',
+      installDir: 'C:\\Program Files\\Patchbay',
+      rollbackDir: path.join(updatesDir, 'rollback'),
+      versionDir: path.dirname(installerPath),
+      targetVersion: '0.2.5',
+      logPath
+    })
     expect(unref).toHaveBeenCalledTimes(1)
     expect(spawnFn).toHaveBeenCalledWith(
-      'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-      expect.arrayContaining([
-        '-NoProfile',
-        '-WindowStyle',
-        'Hidden',
-        '-File',
-        launched.scriptPath,
-        '-Mode',
-        'nsis',
-        '-OldPid',
-        '1234',
-        '-InstallerPath',
-        installerPath,
-        '-InstallDir',
-        'C:\\Program Files\\Patchbay'
-      ]),
-      expect.objectContaining({ detached: true, stdio: 'ignore', windowsHide: true })
+      'C:\\Windows\\System32\\cmd.exe',
+      [
+        '/d',
+        '/s',
+        '/c',
+        '""%PATCHBAY_UPDATE_PS_EXE%" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "%PATCHBAY_UPDATE_PS_SCRIPT%" -ConfigPath "%PATCHBAY_UPDATE_CONFIG_PATH%""'
+      ],
+      expect.objectContaining({
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+        env: expect.objectContaining({
+          PATCHBAY_UPDATE_PS_EXE: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+          PATCHBAY_UPDATE_PS_SCRIPT: launched.scriptPath,
+          PATCHBAY_UPDATE_CONFIG_PATH: launched.configPath
+        })
+      })
     )
   })
 
-  it('catches async spawn error events, cleans up helper script, and never reports success', async () => {
+  it('catches async spawn error events, cleans up helper script and config, and never reports success', async () => {
     const updatesDir = makeTempDir('patchbay-launcher-err-')
     const installerPath = path.join(updatesDir, '0.2.5', 'Patchbay-0.2.5-win-x64-setup.exe')
     fs.mkdirSync(path.dirname(installerPath), { recursive: true })
@@ -514,7 +543,196 @@ describe('AppUpdateLauncher Windows helper script & RemotePolicyGuard hostOnly e
 
     expect(unref).not.toHaveBeenCalled()
     expect(fs.existsSync(path.join(updatesDir, 'apply-update-88888-1234.ps1'))).toBe(false)
+    expect(fs.existsSync(path.join(updatesDir, 'apply-update-88888-1234.json'))).toBe(false)
   })
+
+  if (process.platform === 'win32') {
+    const waitForCondition = async (
+      check: () => boolean,
+      timeoutMs = 15_000,
+      intervalMs = 150
+    ): Promise<boolean> => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        if (check()) return true
+        await new Promise((r) => setTimeout(r, intervalMs))
+      }
+      return check()
+    }
+
+    it(
+      'actually runs the detached Windows helper end-to-end in portable mode with Unicode & special-character paths',
+      async () => {
+        const root = makeTempDir('patchbay-win-e2e-portable-')
+        const specialDir = path.join(root, "中文 & 100% (dir) $1 'q'")
+        const updatesDir = path.join(specialDir, 'updates')
+        const versionDir = path.join(updatesDir, '0.3.2')
+        const installDir = path.join(specialDir, 'app')
+        const logPath = path.join(specialDir, 'logs', 'updater.log')
+        fs.mkdirSync(versionDir, { recursive: true })
+        fs.mkdirSync(installDir, { recursive: true })
+
+        const targetExe = path.join(installDir, 'Patchbay-portable.cmd')
+        const relaunchMarker = path.join(specialDir, 'relaunched.txt')
+        const installerFile = path.join(versionDir, 'Patchbay-0.3.2-win-x64-portable.cmd')
+        fs.writeFileSync(targetExe, '@echo off\r\necho OLD\r\n', 'utf8')
+        fs.writeFileSync(
+          installerFile,
+          `@echo off\r\necho NEW_V032> "${relaunchMarker}"\r\n`,
+          'utf8'
+        )
+
+        // Spawn a real short-lived dummy process so the helper genuinely waits for OldPid to exit
+        const dummyProc = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 400)'], {
+          stdio: 'ignore',
+          windowsHide: true
+        })
+        expect(dummyProc.pid).toBeGreaterThan(0)
+
+        const launched = await launchWindowsUpdateHelper(
+          {
+            installKind: 'portable',
+            installerPath: installerFile,
+            targetVersion: '0.3.2',
+            installDir,
+            targetExePath: targetExe,
+            updatesDir,
+            logPath
+          },
+          { pid: dummyProc.pid! }
+        )
+
+        expect(launched.helperPid).toBeGreaterThan(0)
+
+        const done = await waitForCondition(
+          () =>
+            fs.existsSync(targetExe) &&
+            fs.readFileSync(targetExe, 'utf8').includes('NEW_V032') &&
+            !fs.existsSync(launched.scriptPath) &&
+            !fs.existsSync(launched.configPath)
+        )
+        expect(done).toBe(true)
+        expect(fs.existsSync(versionDir)).toBe(false)
+        expect(fs.existsSync(logPath)).toBe(true)
+        const logText = fs.readFileSync(logPath, 'utf8')
+        expect(logText).toContain('helper.started mode=portable')
+        expect(logText).toContain('portable.replace.ok')
+      },
+      25_000
+    )
+
+    it(
+      'actually runs the detached Windows helper end-to-end in NSIS mode: verifies upgrade & falls back on no-op exit 0',
+      async () => {
+        // Case 1: silent installer succeeds and updates Patchbay.exe -> relaunches & removes versionDir
+        const okRoot = makeTempDir('patchbay-win-e2e-nsis-ok-')
+        const okUpdates = path.join(okRoot, 'updates')
+        const okVersionDir = path.join(okUpdates, '0.3.2')
+        const okInstallDir = path.join(okRoot, 'Install Dir')
+        const okLog = path.join(okRoot, 'logs', 'updater.log')
+        fs.mkdirSync(okVersionDir, { recursive: true })
+        fs.mkdirSync(okInstallDir, { recursive: true })
+
+        const okTarget = path.join(okInstallDir, 'Patchbay.exe')
+        fs.writeFileSync(okTarget, 'OLD-BINARY-0.2.7', 'utf8')
+        const okArgsRecord = path.join(okRoot, 'nsis-args.txt')
+        const okMockInstaller = path.join(okVersionDir, 'mock-setup.cmd')
+        fs.writeFileSync(
+          okMockInstaller,
+          [
+            '@echo off',
+            `echo %*> "${okArgsRecord}"`,
+            `echo NEW-BINARY-0.3.2-UPGRADED> "${okTarget}"`,
+            'exit /b 0'
+          ].join('\r\n'),
+          'utf8'
+        )
+
+        const okLaunched = await launchWindowsUpdateHelper(
+          {
+            installKind: 'nsis',
+            installerPath: okMockInstaller,
+            targetVersion: '0.3.2',
+            installDir: okInstallDir,
+            targetExePath: okTarget,
+            updatesDir: okUpdates,
+            logPath: okLog
+          },
+          { pid: 999999 }
+        )
+
+        const okDone = await waitForCondition(
+          () =>
+            fs.existsSync(okArgsRecord) &&
+            !fs.existsSync(okVersionDir) &&
+            !fs.existsSync(okLaunched.scriptPath) &&
+            !fs.existsSync(okLaunched.configPath)
+        )
+        expect(okDone).toBe(true)
+        expect(fs.readFileSync(okArgsRecord, 'utf8').trim()).toBe(
+          `/S --updated /D=${okInstallDir}`
+        )
+        expect(fs.readFileSync(okTarget, 'utf8')).toContain('NEW-BINARY-0.3.2-UPGRADED')
+        const okLogText = fs.readFileSync(okLog, 'utf8')
+        expect(okLogText).toContain('nsis.silent.done exitCode=0 upgraded=True')
+
+        // Case 2: silent installer exits 0 WITHOUT modifying files (e.g. cancelled per-machine UAC)
+        // -> helper must keep versionDir and trigger interactive fallback
+        const fbRoot = makeTempDir('patchbay-win-e2e-nsis-fb-')
+        const fbUpdates = path.join(fbRoot, 'updates')
+        const fbVersionDir = path.join(fbUpdates, '0.3.2')
+        const fbInstallDir = path.join(fbRoot, 'Install Dir')
+        const fbLog = path.join(fbRoot, 'logs', 'updater.log')
+        fs.mkdirSync(fbVersionDir, { recursive: true })
+        fs.mkdirSync(fbInstallDir, { recursive: true })
+
+        const fbTarget = path.join(fbInstallDir, 'Patchbay.exe')
+        fs.writeFileSync(fbTarget, 'OLD-BINARY-0.2.7', 'utf8')
+        const fbInvocations = path.join(fbRoot, 'invocations.txt')
+        const fbMockInstaller = path.join(fbVersionDir, 'mock-noop-setup.cmd')
+        fs.writeFileSync(
+          fbMockInstaller,
+          [
+            '@echo off',
+            `echo INVOKED:[%*]>> "${fbInvocations}"`,
+            'exit /b 0'
+          ].join('\r\n'),
+          'utf8'
+        )
+
+        const fbLaunched = await launchWindowsUpdateHelper(
+          {
+            installKind: 'nsis',
+            installerPath: fbMockInstaller,
+            targetVersion: '0.3.2',
+            installDir: fbInstallDir,
+            targetExePath: fbTarget,
+            updatesDir: fbUpdates,
+            logPath: fbLog
+          },
+          { pid: 999999 }
+        )
+
+        const fbDone = await waitForCondition(
+          () =>
+            fs.existsSync(fbInvocations) &&
+            fs.readFileSync(fbInvocations, 'utf8').trim().split(/\r?\n/).length >= 2 &&
+            !fs.existsSync(fbLaunched.scriptPath) &&
+            !fs.existsSync(fbLaunched.configPath)
+        )
+        expect(fbDone).toBe(true)
+        // Must preserve downloaded installer so fallback/manual retry works
+        expect(fs.existsSync(fbMockInstaller)).toBe(true)
+        const calls = fs.readFileSync(fbInvocations, 'utf8').trim().split(/\r?\n/)
+        expect(calls[0]).toContain('/S --updated /D=')
+        expect(calls[1]).toBe('INVOKED:[]')
+        const fbLogText = fs.readFileSync(fbLog, 'utf8')
+        expect(fbLogText).toContain('nsis.silent.done exitCode=0 upgraded=False')
+        expect(fbLogText).toContain('nsis.fallback.interactive')
+      },
+      25_000
+    )
+  }
 
   it('denies all in-app update download/install RPC methods from remote clients as L3 hostOnly', () => {
     const dataRoot = makeTempDir('patchbay-policy-')

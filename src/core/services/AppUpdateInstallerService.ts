@@ -1009,7 +1009,7 @@ export class AppUpdateInstallerService {
             fs.rmSync(fullPath, { recursive: true, force: true })
             removedCount += 1
           }
-        } else if (entry.isFile() && /^apply-update-.*\.ps1$/i.test(entry.name)) {
+        } else if (entry.isFile() && /^apply-update-.*\.(ps1|json)$/i.test(entry.name)) {
           const stat = fs.statSync(fullPath)
           if (now - stat.mtimeMs > STALE_SCRIPT_MAX_AGE_MS && this.state.phase !== 'installing') {
             fs.unlinkSync(fullPath)
