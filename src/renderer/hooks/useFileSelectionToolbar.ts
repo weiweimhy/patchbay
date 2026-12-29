@@ -151,6 +151,7 @@ export function useFileSelectionToolbar(
   const [copied, setCopied] = useState(false)
   const isPointerSelectingRef = useRef(false)
   const copyTimerRef = useRef<number | null>(null)
+  const rafIdRef = useRef<number | null>(null)
 
   const latestMetaRef = useRef({
     relPath,
@@ -378,12 +379,29 @@ export function useFileSelectionToolbar(
   useEffect(() => {
     setToolbar(null)
     setCopied(false)
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = null
+    }
   }, [enabled, mode, relPath, resetKey])
 
   useEffect(() => {
-    if (!enabled || mode === 'none') return
+    if (!enabled || mode === 'none') {
+      isPointerSelectingRef.current = false
+      return
+    }
     const containerEl = containerRef.current
     if (!containerEl) return
+
+    const scheduleSyncToolbar = () => {
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current)
+      }
+      rafIdRef.current = window.requestAnimationFrame(() => {
+        rafIdRef.current = null
+        syncToolbar()
+      })
+    }
 
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null
@@ -394,12 +412,17 @@ export function useFileSelectionToolbar(
       setToolbar((prev) => (prev ? null : prev))
     }
 
+    const onDocumentMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      if (!target) return
+      if (containerEl.contains(target) || target.closest('.chat-selection-toolbar')) return
+      setToolbar((prev) => (prev ? null : prev))
+    }
+
     const onWindowMouseUp = () => {
       if (!isPointerSelectingRef.current) return
       isPointerSelectingRef.current = false
-      window.requestAnimationFrame(() => {
-        syncToolbar()
-      })
+      scheduleSyncToolbar()
     }
 
     const onKeyUp = (e: KeyboardEvent) => {
@@ -411,9 +434,7 @@ export function useFileSelectionToolbar(
         e.shiftKey ||
         ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a')
       ) {
-        window.requestAnimationFrame(() => {
-          syncToolbar()
-        })
+        scheduleSyncToolbar()
       } else if (latestMetaRef.current.isEditing) {
         setToolbar((prev) => (prev ? null : prev))
       }
@@ -458,14 +479,21 @@ export function useFileSelectionToolbar(
     containerEl.addEventListener('mousedown', onMouseDown)
     containerEl.addEventListener('keyup', onKeyUp)
     containerEl.addEventListener('scroll', onScrollCapture, true)
+    document.addEventListener('mousedown', onDocumentMouseDown, true)
     document.addEventListener('selectionchange', onSelectionChange)
     window.addEventListener('mouseup', onWindowMouseUp)
     window.addEventListener('resize', onWindowResize)
     window.addEventListener('keydown', onWindowKeyDown)
     return () => {
+      isPointerSelectingRef.current = false
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current)
+        rafIdRef.current = null
+      }
       containerEl.removeEventListener('mousedown', onMouseDown)
       containerEl.removeEventListener('keyup', onKeyUp)
       containerEl.removeEventListener('scroll', onScrollCapture, true)
+      document.removeEventListener('mousedown', onDocumentMouseDown, true)
       document.removeEventListener('selectionchange', onSelectionChange)
       window.removeEventListener('mouseup', onWindowMouseUp)
       window.removeEventListener('resize', onWindowResize)

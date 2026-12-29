@@ -445,9 +445,10 @@ describe('P6.8 GlobalPluginDock, Settings, Gateway, Usage & RemoteHost Hardening
       expect(cacheBackupTab).not.toContain('2GB LRU')
 
       const gateway = readComp('RemoteGatewaySettings.tsx')
+      const tunnelWizard = readComp('remote/RemoteTunnelWizardSection.tsx')
       expect(gateway).toContain('isGatewayDraftDirty(')
       expect(gateway).toContain('isLoopbackUrl(')
-      expect(gateway).toContain('rewriteTunnelCommandPort(')
+      expect(tunnelWizard).toContain('rewriteTunnelCommandPort(')
       expect(gateway).toContain('重新生成')
       expect(gateway).toContain('entry.deviceName')
       expect(gateway).toContain('entry.remoteAddr')

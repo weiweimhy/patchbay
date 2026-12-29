@@ -55,15 +55,29 @@ function clampPort(value: number, fallback: number): number {
 }
 
 function sanitizeToken(raw: string, fallback: string): string {
-  const cleaned = raw.replace(/[\r\n\t\x00-\x1f\x7f\s]/g, '').trim()
+  const cleaned = raw
+    .replace(/[\r\n\t\x00-\x1f\x7f\s]/g, '')
+    .replace(/[^A-Za-z0-9._:@[\]-]/g, '')
+    .replace(/^-+/, '')
+    .trim()
   return cleaned || fallback
+}
+
+function formatHostForPortForward(host: string): string {
+  // Bare IPv6 literals must be wrapped in brackets inside ssh -L / tcp:// forward specs
+  if (host.includes(':') && !host.startsWith('[')) {
+    return `[${host}]`
+  }
+  return host
 }
 
 export function buildSshForwardTemplate(input: SshForwardTemplateInput): SshForwardTemplateResult {
   const hostAlias = sanitizeToken(input.sshHostAlias, 'my-home-pc')
   const localPort = clampPort(input.localPort, 39281)
   const remotePort = clampPort(input.remoteGatewayPort, 39281)
-  const remoteBindHost = sanitizeToken(input.remoteBindHost ?? '127.0.0.1', '127.0.0.1')
+  const remoteBindHost = formatHostForPortForward(
+    sanitizeToken(input.remoteBindHost ?? '127.0.0.1', '127.0.0.1')
+  )
 
   const cliCommand = `ssh -N -L 127.0.0.1:${localPort}:${remoteBindHost}:${remotePort} ${hostAlias}`
   const sshConfigSnippet = [
@@ -89,11 +103,12 @@ export function buildSshForwardTemplate(input: SshForwardTemplateInput): SshForw
 }
 
 export function buildCaddyHttpsTemplate(input: CaddyTemplateInput): CaddyTemplateResult {
-  const rawDomain = sanitizeToken(input.domain, 'patchbay.example.com')
+  const stripped = input.domain
+    .replace(/[\r\n\t\x00-\x1f\x7f\s]/g, '')
     .replace(/^https?:\/\//i, '')
     .replace(/\/.*$/, '')
     .replace(/:\d+$/, '')
-  const domain = rawDomain || 'patchbay.example.com'
+  const domain = sanitizeToken(stripped, 'patchbay.example.com')
   const httpsPort = clampPort(input.httpsPort, 28443)
   const gatewayPort = clampPort(input.gatewayPort, 39281)
   const authority = httpsPort === 443 ? domain : `${domain}:${httpsPort}`
@@ -119,6 +134,7 @@ export function buildCaddyHttpsTemplate(input: CaddyTemplateInput): CaddyTemplat
 
 export function buildEasyTierDualTemplate(input: EasyTierTemplateInput): EasyTierTemplateResult {
   const hostIp = sanitizeToken(input.hostVirtualIp, '10.144.144.1')
+  const forwardHostIp = formatHostForPortForward(hostIp)
   const bridgePort = clampPort(input.bridgePort, 39283)
   const localPort = clampPort(input.localForwardPort, 39281)
   const gatewayPort = clampPort(input.gatewayPort, 39281)
@@ -128,9 +144,10 @@ export function buildEasyTierDualTemplate(input: EasyTierTemplateInput): EasyTie
     : '10.144.144.0/24'
 
   const hostCaddyBridgeSnippet = [
-    `# 主机侧桥接（示例 Caddyfile）：仅放行 EasyTier 虚拟网段，严禁向公网或整段局域网敞开`,
+    `# 主机侧桥接（示例 Caddyfile）：绑定虚拟网卡 IP 且仅放行 EasyTier 虚拟网段，严禁向公网或整段局域网敞开`,
     `# 注意避开 Patchbay 默认 LAN TLS 端口 39282`,
     `http://:${bridgePort} {`,
+    `    bind ${hostIp}`,
     `    @easytier remote_ip ${cidrHint}`,
     `    handle @easytier {`,
     `        reverse_proxy 127.0.0.1:${gatewayPort} {`,
@@ -143,7 +160,7 @@ export function buildEasyTierDualTemplate(input: EasyTierTemplateInput): EasyTie
     `}`
   ].join('\n')
 
-  const clientForwardCommand = `easytier-core --no-tun --port-forward tcp://127.0.0.1:${localPort}/${hostIp}:${bridgePort} <你的既有 EasyTier 组网参数>`
+  const clientForwardCommand = `easytier-core --no-tun --port-forward tcp://127.0.0.1:${localPort}/${forwardHostIp}:${bridgePort} YOUR_EASYTIER_ARGS`
   const clientConnectUrl = `http://127.0.0.1:${localPort}`
   const browserOriginHint =
     localPort !== gatewayPort

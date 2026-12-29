@@ -15,7 +15,6 @@ import {
   ExternalLink,
   FileDiff,
   FileText,
-  KeyRound,
   Loader2,
   RotateCcw,
   Square,
@@ -53,6 +52,7 @@ const SwitchEngineModal = lazy(() => import('./SwitchEngineModal').then((m) => (
 import { type ApprovalRowCardProps } from './chat/ApprovalRowCard'
 import { ChatApprovalBanner } from './chat/ChatApprovalBanner'
 import { ChatEmptyState } from './chat/ChatEmptyState'
+import { ChatErrorCard } from './chat/ChatErrorCard'
 import { ChatHeaderBar } from './chat/ChatHeaderBar'
 import { ChatImageLightbox } from './chat/ChatImageLightbox'
 import { TurnElapsedBadge } from './chat/ChatMessageCard'
@@ -994,132 +994,26 @@ export const ChatPane: React.FC = () => {
 
                       {/* Recoverable Crash / Error Card */}
                       {approvalFlow.visibleErrorText && (
-                        <div className="chat-error-card" role="alert">
-                          <div className="chat-error-main">
-                            <div className="chat-error-header">
-                              <span className="badge chat-error-kind-badge">
-                                <AlertTriangle size={11} />
-                                {approvalFlow.errorKindLabel}
-                              </span>
-                              {approvalFlow.canResumeSession && (
-                                <span className="chat-error-subhint">可保留历史上下文一键续接</span>
-                              )}
-                            </div>
-                            <div className="chat-error-message">{approvalFlow.visibleErrorText}</div>
-                          </div>
-
-                          <div className="chat-error-actions">
-                            {recoverableError?.code === 'unauthorized' && !caps.isRemote && (
-                              <button
-                                type="button"
-                                className="primary chat-watchdog-btn"
-                                title="打开引擎官方登录与热重载面板重新授权"
-                                onClick={() =>
-                                  openSettingsSection('workbench', 'section-engine-auth')
-                                }
-                              >
-                                <KeyRound size={12} />
-                                <span>前往引擎登录</span>
-                              </button>
-                            )}
-                            {approvalFlow.canResumeSession && approvalFlow.errorRetryTarget ? (
-                              <>
-                                <button
-                                  type="button"
-                                  className="ghost chat-watchdog-btn"
-                                  disabled={
-                                    isResuming || isSending || approvalFlow.retryingLastPrompt
-                                  }
-                                  title="仅重启底层 CLI 进程并按原会话 ID 续接"
-                                  onClick={() => void approvalFlow.handleResumeSession()}
-                                >
-                                  {isResuming && !approvalFlow.retryingLastPrompt ? (
-                                    <Loader2 size={12} className="spin" />
-                                  ) : (
-                                    <RotateCcw size={12} />
-                                  )}
-                                  <span>
-                                    {isResuming && !approvalFlow.retryingLastPrompt
-                                      ? '恢复中…'
-                                      : '仅恢复'}
-                                  </span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="primary chat-watchdog-btn"
-                                  disabled={
-                                    isResuming || isSending || approvalFlow.retryingLastPrompt
-                                  }
-                                  title="重启底层 CLI 并一键重发上一条消息"
-                                  onClick={() =>
-                                    void approvalFlow.handleRetryLastUserMessage({
-                                      resumeFirst: true,
-                                      target: approvalFlow.errorRetryTarget
-                                    })
-                                  }
-                                >
-                                  {approvalFlow.retryingLastPrompt ? (
-                                    <Loader2 size={12} className="spin" />
-                                  ) : (
-                                    <RotateCcw size={12} />
-                                  )}
-                                  <span>
-                                    {approvalFlow.retryingLastPrompt ? '重试中…' : '恢复并重试'}
-                                  </span>
-                                </button>
-                              </>
-                            ) : approvalFlow.canResumeSession ? (
-                              <button
-                                type="button"
-                                className="primary chat-watchdog-btn"
-                                disabled={isResuming || isSending}
-                                title="重启底层 CLI 进程并按原 externalSessionId 续接当前会话"
-                                onClick={() => void approvalFlow.handleResumeSession()}
-                              >
-                                {isResuming ? (
-                                  <Loader2 size={12} className="spin" />
-                                ) : (
-                                  <RotateCcw size={12} />
-                                )}
-                                <span>{isResuming ? '恢复中…' : '恢复会话 (Resume)'}</span>
-                              </button>
-                            ) : (
-                              <>
-                                {approvalFlow.errorRetryTarget && (
-                                  <button
-                                    type="button"
-                                    className="primary chat-watchdog-btn"
-                                    disabled={isSending || approvalFlow.retryingLastPrompt}
-                                    title="一键重发上一条消息"
-                                    onClick={() =>
-                                      void approvalFlow.handleRetryLastUserMessage({
-                                        target: approvalFlow.errorRetryTarget
-                                      })
-                                    }
-                                  >
-                                    {approvalFlow.retryingLastPrompt ? (
-                                      <Loader2 size={12} className="spin" />
-                                    ) : (
-                                      <RotateCcw size={12} />
-                                    )}
-                                    <span>{approvalFlow.retryingLastPrompt ? '重试中…' : '重试'}</span>
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  className="icon-btn icon-btn-sm chat-error-dismiss"
-                                  title="关闭错误提示"
-                                  aria-label="关闭错误提示"
-                                  onClick={() =>
-                                    approvalFlow.setDismissedErrorKey(approvalFlow.currentErrorKey)
-                                  }
-                                >
-                                  <X size={13} />
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
+                        <ChatErrorCard
+                          visibleErrorText={approvalFlow.visibleErrorText}
+                          errorKindLabel={approvalFlow.errorKindLabel}
+                          canResumeSession={approvalFlow.canResumeSession}
+                          errorRetryTarget={approvalFlow.errorRetryTarget}
+                          recoverableError={recoverableError}
+                          isRemote={caps.isRemote}
+                          isResuming={isResuming}
+                          isSending={isSending}
+                          retryingLastPrompt={approvalFlow.retryingLastPrompt}
+                          currentErrorKey={approvalFlow.currentErrorKey}
+                          onOpenEngineAuth={() =>
+                            openSettingsSection('workbench', 'section-engine-auth')
+                          }
+                          onResumeSession={() => void approvalFlow.handleResumeSession()}
+                          onRetryLastUserMessage={(opts) =>
+                            void approvalFlow.handleRetryLastUserMessage(opts)
+                          }
+                          onDismissError={(key) => approvalFlow.setDismissedErrorKey(key)}
+                        />
                       )}
 
                       {/* Inline Antigravity-style Unanswered / Failed Turn Retry Card */}

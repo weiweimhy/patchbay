@@ -92,6 +92,15 @@ export const RemoteDiagnosticsPanel: React.FC<RemoteDiagnosticsPanelProps> = ({
             </span>
           )}
           {report?.gatewayVersion && <span className="badge">网关 v{report.gatewayVersion}</span>}
+          {report && (report.normalizedUrl || report.targetUrl) && (
+            <span
+              className="badge"
+              style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+              title={`检测目标：${report.normalizedUrl ?? report.targetUrl}`}
+            >
+              {report.normalizedUrl ?? report.targetUrl}
+            </span>
+          )}
         </div>
         <div className="gateway-diag-actions">
           {report && (

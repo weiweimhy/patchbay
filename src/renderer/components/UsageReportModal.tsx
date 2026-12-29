@@ -238,7 +238,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
     setQuotaLoadingByEngine({ agy: false, codex: false, workbuddy: false })
     setNotice(null)
     setError(null)
-  }, [hostSessionKey])
+  }, [hostSessionKey, caps.isRemote])
 
   const projectNameById = useMemo(
     () => new Map(projects.map((p) => [p.id, p.name])),
@@ -644,8 +644,6 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
     [tokenUnitMode]
   )
 
-  if (!active) return null
-
   const handleReloadQuotaEngine = useCallback(
     async (targetEngine: EngineId) => {
       if (caps.isRemote || reloadingQuotaEngine !== null) return
@@ -683,6 +681,8 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
     },
     [caps.isRemote, reloadingQuotaEngine, loadQuotas]
   )
+
+  if (!active) return null
 
   const handleExport = async (format: UsageExportFormat) => {
     if (exporting !== null || exportInFlightRef.current) return

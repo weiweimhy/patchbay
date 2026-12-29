@@ -156,7 +156,7 @@ function matchCodeSymbolLine(trimmed: string, lang: string | null): string | nul
 
   if (lang === 'rust') {
     const rsMatch =
-      /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(fn|struct|enum|trait|mod|impl)\s+([A-Za-z_][\w:<>,\s]*?)(?:\s*[\({<]|$)/.exec(
+      /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(fn|struct|enum|trait|mod|impl)\s+([A-Za-z_][\w:<>,\s]*?)(?:\s*[({<]|$)/.exec(
         trimmed
       )
     if (rsMatch) return `${rsMatch[1]} ${rsMatch[2]!.trim()}`
@@ -179,7 +179,7 @@ function matchCodeSymbolLine(trimmed: string, lang: string | null): string | nul
   }
 
   if (lang === 'json' || lang === 'jsonc') {
-    const jsonKey = /^"([^"]+)"\s*:\s*[\[{]/.exec(trimmed)
+    const jsonKey = /^"([^"]+)"\s*:\s*[[{]/.exec(trimmed)
     return jsonKey ? `"${jsonKey[1]}"` : null
   }
 
@@ -219,18 +219,16 @@ function matchCodeSymbolLine(trimmed: string, lang: string | null): string | nul
   return null
 }
 
-/**
- * Lightweight zero-dependency upward scan to find the nearest enclosing symbol or
- * Markdown heading around `startLine` (1-based). Bounded to `MAX_SYMBOL_SCAN_LINES`
- * for O(1) UI responsiveness on large files.
- */
-export function extractEnclosingSymbolHint(
-  docText: string,
+function splitNormalizedLines(docText: string): string[] {
+  return docText.replace(/\r\n?/g, '\n').split('\n')
+}
+
+function extractEnclosingSymbolHintFromLines(
+  lines: readonly string[],
   startLine: number,
   relPath: string
 ): string | null {
-  if (!docText || !Number.isFinite(startLine) || startLine < 1) return null
-  const lines = docText.replace(/\r\n?/g, '\n').split('\n')
+  if (lines.length === 0 || !Number.isFinite(startLine) || startLine < 1) return null
   const clampedIdx = Math.min(lines.length - 1, Math.max(0, Math.floor(startLine) - 1))
   const lang = inferCodeFenceLang(relPath)
   const isIndentScoped = lang === 'python' || lang === 'yaml'
@@ -252,6 +250,36 @@ export function extractEnclosingSymbolHint(
   return null
 }
 
+function extractSurroundingLineContextFromLines(
+  lines: readonly string[],
+  startLine: number,
+  endLine: number,
+  selectedText: string
+): string | null {
+  if (lines.length === 0 || startLine < 1 || startLine !== endLine) return null
+  const normalizedSelected = selectedText.trim()
+  if (!normalizedSelected || normalizedSelected.includes('\n')) return null
+  const fullLine = (lines[startLine - 1] ?? '').trim()
+  if (!fullLine || fullLine === normalizedSelected) return null
+  if (normalizedSelected.length >= fullLine.length * 0.85) return null
+  if (fullLine.length <= MAX_SURROUNDING_LINE_CHARS) return fullLine
+  return `${fullLine.slice(0, MAX_SURROUNDING_LINE_CHARS - 1).trimEnd()}…`
+}
+
+/**
+ * Lightweight zero-dependency upward scan to find the nearest enclosing symbol or
+ * Markdown heading around `startLine` (1-based). Bounded to `MAX_SYMBOL_SCAN_LINES`
+ * for O(1) UI responsiveness on large files.
+ */
+export function extractEnclosingSymbolHint(
+  docText: string,
+  startLine: number,
+  relPath: string
+): string | null {
+  if (!docText || !Number.isFinite(startLine) || startLine < 1) return null
+  return extractEnclosingSymbolHintFromLines(splitNormalizedLines(docText), startLine, relPath)
+}
+
 /**
  * When a user selects only a partial inline fragment within a single line (e.g. a variable
  * or expression rather than the entire line), return the full trimmed line as concise
@@ -266,12 +294,12 @@ export function extractSurroundingLineContext(
   if (!docText || startLine < 1 || startLine !== endLine) return null
   const normalizedSelected = selectedText.trim()
   if (!normalizedSelected || normalizedSelected.includes('\n')) return null
-  const lines = docText.replace(/\r\n?/g, '\n').split('\n')
-  const fullLine = (lines[startLine - 1] ?? '').trim()
-  if (!fullLine || fullLine === normalizedSelected) return null
-  if (normalizedSelected.length >= fullLine.length * 0.85) return null
-  if (fullLine.length <= MAX_SURROUNDING_LINE_CHARS) return fullLine
-  return `${fullLine.slice(0, MAX_SURROUNDING_LINE_CHARS - 1).trimEnd()}…`
+  return extractSurroundingLineContextFromLines(
+    splitNormalizedLines(docText),
+    startLine,
+    endLine,
+    selectedText
+  )
 }
 
 /**
@@ -343,16 +371,21 @@ export function buildFileSelectionQuote(input: BuildFileSelectionQuoteInput): Ch
         ? null
         : inferCodeFenceLang(input.relPath)
 
+  const needsDocLines =
+    Boolean(input.docText && startLine) &&
+    (input.symbolHint === undefined || Boolean(endLine && startLine === endLine))
+  const docLines = needsDocLines && input.docText ? splitNormalizedLines(input.docText) : null
+
   const symbolHint =
     input.symbolHint !== undefined
       ? input.symbolHint
-      : input.docText && startLine
-        ? extractEnclosingSymbolHint(input.docText, startLine, input.relPath)
+      : docLines && startLine
+        ? extractEnclosingSymbolHintFromLines(docLines, startLine, input.relPath)
         : null
 
   const surroundingLine =
-    input.docText && startLine && endLine
-      ? extractSurroundingLineContext(input.docText, startLine, endLine, input.selectedText)
+    docLines && startLine && endLine
+      ? extractSurroundingLineContextFromLines(docLines, startLine, endLine, input.selectedText)
       : null
 
   const fileContext: ChatQuoteFileContext = {

@@ -846,6 +846,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
       const targetMainSessionId = mainSession.id
       const startEpoch = threadEpochRef.current
       const isStale = () =>
+        !mountedRef.current ||
         threadEpochRef.current !== startEpoch ||
         activeMainSessionIdRef.current !== targetMainSessionId
 
@@ -997,6 +998,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
       const targetMainSessionId = mainSession.id
       const startEpoch = threadEpochRef.current
       const isStale = () =>
+        !mountedRef.current ||
         threadEpochRef.current !== startEpoch ||
         activeMainSessionIdRef.current !== targetMainSessionId
 

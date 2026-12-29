@@ -126,9 +126,11 @@ describe('R1.F3b Renderer Modals / Plugin / Remote / Mobile / CSS Regression Fix
       // Persisted settings.json MUST NOT have been mutated!
       expect(core.getSettings().svnPath).toBe('C:\\persisted\\svn.exe')
 
-      // Gateway strips remote args on probeEnvironment so remote clients cannot pass svnPathOverride
+      // Gateway strips remote args on probeEnvironment and redacts local paths before returning
       const gatewaySrc = readFile('src/core/gateway/LocalGatewayServer.ts')
-      expect(gatewaySrc).toMatch(/else if \(method === 'probeEnvironment'\)\s*\{\s*data = await core\.probeEnvironment\(\)/)
+      expect(gatewaySrc).toMatch(
+        /else if \(method === 'probeEnvironment'\)\s*\{\s*data = policyGuard\.redactProbeResult\(await core\.probeEnvironment\(\),\s*core\.getSettings\(\)\)/
+      )
     })
 
     it('breaks Doctor auto-retry loop, removes settings write in handleQuickVerifySvn, and guards dirty/IME/locks', () => {

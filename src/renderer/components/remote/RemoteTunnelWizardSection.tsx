@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Check, ChevronDown, ChevronUp, Copy } from 'lucide-react'
 import type {
   TunnelProbeResult,
@@ -188,6 +188,17 @@ export const RemoteTunnelWizardSection: React.FC<RemoteTunnelWizardSectionProps>
   const [etClientPort, setEtClientPort] = useState(String(previewPort))
   const [sshAlias, setSshAlias] = useState('my-home-pc')
   const [sshLocalPort, setSshLocalPort] = useState(String(previewPort))
+  const prevPreviewPortRef = useRef(previewPort)
+
+  useEffect(() => {
+    const prevPortStr = String(prevPreviewPortRef.current)
+    const nextPortStr = String(previewPort)
+    if (prevPortStr !== nextPortStr) {
+      prevPreviewPortRef.current = previewPort
+      setEtClientPort((cur) => (cur === prevPortStr ? nextPortStr : cur))
+      setSshLocalPort((cur) => (cur === prevPortStr ? nextPortStr : cur))
+    }
+  }, [previewPort])
 
   const activeScenario = SCENARIOS.find((s) => s.id === scenario) ?? SCENARIOS[0]!
 

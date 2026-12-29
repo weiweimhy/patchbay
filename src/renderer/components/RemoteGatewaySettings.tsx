@@ -269,6 +269,7 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
   const refreshSeqRef = useRef(0)
   const tunnelSeqRef = useRef(0)
   const auditSeqRef = useRef(0)
+  const diagSeqRef = useRef(0)
   const prevKeepAwakeRef = useRef<boolean | undefined>(currentCfg.keepAwakeWhileRunning)
 
   useEffect(() => {
@@ -278,6 +279,7 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       refreshSeqRef.current += 1
       tunnelSeqRef.current += 1
       auditSeqRef.current += 1
+      diagSeqRef.current += 1
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current)
         copyTimerRef.current = null
@@ -322,6 +324,14 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       setLanExpanded(true)
     }
   }, [status?.lanTls?.running, status?.lanTls?.lastError])
+
+  // Clear stale host diagnostic report when target URL, port, or gateway running state changes
+  useEffect(() => {
+    diagSeqRef.current += 1
+    setRunningDiag(false)
+    setDiagReport(null)
+    setDiagError(null)
+  }, [gwDraft.publicBaseUrlInput, gwDraft.portInput, status?.running, status?.baseUrl])
 
   const dirtyCount = useMemo(() => {
     if (isRemoteMode) return 0
@@ -2028,6 +2038,7 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
               gwDraft.publicBaseUrlInput.trim() ||
               status?.baseUrl ||
               `http://127.0.0.1:${previewPort}`
+            const seq = ++diagSeqRef.current
             setRunningDiag(true)
             setDiagError(null)
             void transport
@@ -2038,15 +2049,15 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
                 configuredPort: previewPort
               })
               .then((res) => {
-                if (mountedRef.current) setDiagReport(res)
+                if (mountedRef.current && seq === diagSeqRef.current) setDiagReport(res)
               })
               .catch((err) => {
-                if (mountedRef.current) {
+                if (mountedRef.current && seq === diagSeqRef.current) {
                   setDiagError(err instanceof Error ? err.message : String(err))
                 }
               })
               .finally(() => {
-                if (mountedRef.current) setRunningDiag(false)
+                if (mountedRef.current && seq === diagSeqRef.current) setRunningDiag(false)
               })
           }}
         />

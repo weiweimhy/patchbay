@@ -57,10 +57,24 @@ describe('remoteAccessTemplates (R1.4)', () => {
       gatewayPort: 39281
     })
     expect(tpl.hostCaddyBridgeSnippet).toContain('http://:39283')
+    expect(tpl.hostCaddyBridgeSnippet).toContain('bind 10.144.144.1')
     expect(tpl.hostCaddyBridgeSnippet).toContain('remote_ip 10.144.144.0/24')
     expect(tpl.clientForwardCommand).toContain('tcp://127.0.0.1:39291/10.144.144.1:39283')
+    expect(tpl.clientForwardCommand).not.toContain('<')
     expect(tpl.clientConnectUrl).toBe('http://127.0.0.1:39291')
     expect(tpl.browserOriginHint).toContain('http://127.0.0.1:39291')
     expect(tpl.exampleIpNotice).toContain('占位示例')
+  })
+
+  it('strips shell metacharacters, leading option dashes, and brackets bare IPv6 hosts', () => {
+    const injected = buildSshForwardTemplate({
+      sshHostAlias: '-oProxyCommand=calc;whoami',
+      localPort: 39281,
+      remoteGatewayPort: 39281,
+      remoteBindHost: '::1'
+    })
+    expect(injected.cliCommand).not.toContain(';')
+    expect(injected.cliCommand).not.toMatch(/\s-oProxyCommand/)
+    expect(injected.cliCommand).toContain('127.0.0.1:39281:[::1]:39281')
   })
 })

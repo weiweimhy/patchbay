@@ -261,7 +261,9 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
         const msg = err instanceof Error ? err.message : String(err)
         setNotice({ ok: false, text: `热重载引擎失败：${msg}` })
       } finally {
-        reloadingInFlightRef.current = false
+        if (hostKey === hostSessionKeyRef.current) {
+          reloadingInFlightRef.current = false
+        }
         if (mountedRef.current && hostKey === hostSessionKeyRef.current) {
           setReloadingEngine(null)
           const nextQueued = queuedReloadTargetRef.current
@@ -276,12 +278,15 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
   )
 
   // Poll pending login attempt until completion / failure / cancellation
+  const activeAttemptId = activeAttempt?.attemptId ?? null
+  const activeAttemptStatus = activeAttempt?.status ?? null
+  const activeAttemptEngine = activeAttempt?.engine ?? null
   useEffect(() => {
     stopPolling()
-    if (!activeAttempt || activeAttempt.status !== 'pending') return
+    if (!activeAttemptId || activeAttemptStatus !== 'pending' || !activeAttemptEngine) return
 
-    const attemptId = activeAttempt.attemptId
-    const engine = activeAttempt.engine
+    const attemptId = activeAttemptId
+    const engine = activeAttemptEngine
     const hostKey = hostSessionKeyRef.current
 
     pollTimerRef.current = setInterval(() => {
@@ -321,7 +326,7 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
     return () => {
       stopPolling()
     }
-  }, [activeAttempt?.attemptId, activeAttempt?.status, activeAttempt?.engine, stopPolling, handleReloadEngine])
+  }, [activeAttemptId, activeAttemptStatus, activeAttemptEngine, stopPolling, handleReloadEngine])
 
   // Auto-open official Codex browser authUrl once when returned
   useEffect(() => {

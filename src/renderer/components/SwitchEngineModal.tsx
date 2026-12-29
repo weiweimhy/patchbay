@@ -211,7 +211,7 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
     setActiveTab('edit')
     setDiffFilesOpen(false)
     void loadPreview()
-  }, [open, session.id, loadPreview])
+  }, [open, session.id, targetEngine, loadPreview])
 
   useEffect(() => {
     if (!open) return

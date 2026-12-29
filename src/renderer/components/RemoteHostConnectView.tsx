@@ -90,6 +90,7 @@ export const RemoteHostConnectView: React.FC = () => {
   const [editingAliasDraft, setEditingAliasDraft] = useState('')
   const baseUrlInputRef = useRef<HTMLInputElement | null>(null)
   const mountedRef = useRef(true)
+  const diagSeqRef = useRef(0)
   const submitInFlightRef = useRef(false)
   const removeInFlightRef = useRef(false)
   const switchInFlightRef = useRef(false)
@@ -99,6 +100,7 @@ export const RemoteHostConnectView: React.FC = () => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      diagSeqRef.current += 1
     }
   }, [])
 
@@ -107,6 +109,8 @@ export const RemoteHostConnectView: React.FC = () => {
 
   // Reset transient feedback, QR paste drawer, and inline rename draft on open/close
   useEffect(() => {
+    diagSeqRef.current += 1
+    setRunningDiag(false)
     setLocalMsg(null)
     setLocalErr(null)
     setDiagReport(null)
@@ -137,6 +141,7 @@ export const RemoteHostConnectView: React.FC = () => {
       setDiagError('请先填写主机入口地址再执行连接自检。')
       return
     }
+    const seq = ++diagSeqRef.current
     setRunningDiag(true)
     setDiagError(null)
     try {
@@ -145,13 +150,13 @@ export const RemoteHostConnectView: React.FC = () => {
         mode: 'client-probe',
         deviceToken: deviceToken ?? null
       })
-      if (mountedRef.current) setDiagReport(report)
+      if (mountedRef.current && seq === diagSeqRef.current) setDiagReport(report)
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && seq === diagSeqRef.current) {
         setDiagError(err instanceof Error ? err.message : String(err))
       }
     } finally {
-      if (mountedRef.current) setRunningDiag(false)
+      if (mountedRef.current && seq === diagSeqRef.current) setRunningDiag(false)
     }
   }
 
