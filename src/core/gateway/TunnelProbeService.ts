@@ -164,6 +164,11 @@ export class TunnelProbeService {
       inspection.matchingRootRoutes[0] ??
       null
 
+    const staleLoopback = inspection.otherLoopbackRootRoutes[0] ?? null
+    const staleRouteHint = staleLoopback
+      ? `检测到根路径路由 ${staleLoopback.route.url} 当前指向本机另一端口 127.0.0.1:${staleLoopback.targetPort}（非当前网关端口 ${gatewayPort}）。若为修改 Patchbay 端口后的遗留转发，请确认无其他服务占用后执行 tailscale serve --https=${staleLoopback.route.httpsPort} off 清理。`
+      : null
+
     if (!rootRoute) {
       const hasSubpathOnly = inspection.matchingSubpathRoutes.length > 0
       const hasConflict = inspection.conflictingRootRoutes.some(
@@ -182,6 +187,7 @@ export class TunnelProbeService {
         verified: false,
         publicUrl: null,
         detectedDnsUrl,
+        staleRouteHint,
         message: `${online ? 'Tailscale 已在线' : 'Tailscale 已运行，节点报告离线'}，${detail}`
       }
     }
@@ -196,6 +202,7 @@ export class TunnelProbeService {
         verified: false,
         publicUrl: rootRoute.url,
         detectedDnsUrl,
+        staleRouteHint,
         message: `检测到端口 ${rootRoute.httpsPort} 已开启 Tailscale Funnel（公网暴露，非私网），已禁止自动推荐；请先关闭 Funnel 或改用其他端口`
       }
     }
@@ -214,6 +221,7 @@ export class TunnelProbeService {
         verified: true,
         publicUrl: rootRoute.url,
         detectedDnsUrl,
+        staleRouteHint,
         message: 'Tailscale 已在线，Serve 转发已配置且网关健康检查通过'
       }
     }
@@ -226,6 +234,7 @@ export class TunnelProbeService {
       verified: false,
       publicUrl: rootRoute.url,
       detectedDnsUrl,
+      staleRouteHint,
       message: !online
         ? '已检测到 Serve 转发，但 Tailscale 节点报告离线，尚未通过健康检查'
         : options.verifyHealth === false

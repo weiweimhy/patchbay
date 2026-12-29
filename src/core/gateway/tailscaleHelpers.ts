@@ -27,6 +27,8 @@ export interface TailscaleServeInspection {
   matchingSubpathRoutes: TailscaleServeRoute[]
   /** HTTPS root-path (`/`) routes pointing to a DIFFERENT backend (Proxy, Path, Text, etc.) on this dnsName. */
   conflictingRootRoutes: TailscaleServeRoute[]
+  /** Subset of conflictingRootRoutes pointing to another local loopback port (possible stale route after port change). */
+  otherLoopbackRootRoutes: Array<{ route: TailscaleServeRoute; targetPort: number }>
   /** Ports on this dnsName that currently have Tailscale Funnel (`AllowFunnel`) enabled (public internet). */
   funnelEnabledPorts: number[]
 }
@@ -84,6 +86,14 @@ export function normalizeTailscaleDnsName(raw: unknown): string | null {
   return dnsName
 }
 
+export function extractLoopbackProxyPort(proxy: string): number | null {
+  const target = proxy.trim().replace(/\/+$/, '')
+  const match = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)$/i.exec(target)
+  if (!match) return null
+  const port = Number(match[1])
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null
+}
+
 export function isGatewayLoopbackTarget(proxy: string, gatewayPort: number): boolean {
   const target = proxy.trim().replace(/\/+$/, '')
   return target === `http://127.0.0.1:${gatewayPort}` || target === `http://localhost:${gatewayPort}`
@@ -134,6 +144,7 @@ export function inspectTailscaleServeStatus(
   const matchingRootRoutes: TailscaleServeRoute[] = []
   const matchingSubpathRoutes: TailscaleServeRoute[] = []
   const conflictingRootRoutes: TailscaleServeRoute[] = []
+  const otherLoopbackRootRoutes: Array<{ route: TailscaleServeRoute; targetPort: number }> = []
 
   const normalizedDns = dnsName.trim().replace(/\.$/, '').toLowerCase()
   const funnelPorts = collectFunnelPorts(status, normalizedDns)
@@ -144,6 +155,7 @@ export function inspectTailscaleServeStatus(
       matchingRootRoutes,
       matchingSubpathRoutes,
       conflictingRootRoutes,
+      otherLoopbackRootRoutes,
       funnelEnabledPorts: [...funnelPorts].sort((a, b) => a - b)
     }
   }
@@ -184,6 +196,12 @@ export function inspectTailscaleServeStatus(
       } else if (mount === '/') {
         // Any non-matching root handler (Proxy, Path, Text, or unknown) occupies `/` and must not be overwritten.
         conflictingRootRoutes.push(route)
+        if (described.kind === 'proxy') {
+          const targetPort = extractLoopbackProxyPort(described.label)
+          if (targetPort !== null && targetPort !== gatewayPort) {
+            otherLoopbackRootRoutes.push({ route, targetPort })
+          }
+        }
       }
     }
   }
@@ -192,6 +210,7 @@ export function inspectTailscaleServeStatus(
     matchingRootRoutes,
     matchingSubpathRoutes,
     conflictingRootRoutes,
+    otherLoopbackRootRoutes,
     funnelEnabledPorts: [...funnelPorts].sort((a, b) => a - b)
   }
 }

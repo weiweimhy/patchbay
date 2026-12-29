@@ -246,6 +246,8 @@ export type TunnelProviderStage =
   | 'verified'
 
 export type TunnelExposureKind =
+  | 'loopback'
+  | 'lan'
   | 'private-tailnet'
   | 'private-p2p'
   | 'self-hosted-https'
@@ -265,6 +267,8 @@ export interface TunnelProviderInfo {
   verified?: boolean
   /** Detected DNS URL before Serve forwarding is confirmed (informational only, never auto-suggested). */
   detectedDnsUrl?: string | null
+  /** Non-destructive warning when a likely stale route (e.g. pointing to a different local loopback port) is detected. */
+  staleRouteHint?: string | null
   version: string | null
   executablePath: string | null
   publicUrl: string | null
@@ -328,4 +332,50 @@ export interface WsConnectionState {
   lastError: string | null
   lastPongAt: number | null
   revokedReason: string | null
+}
+
+export type RemoteDiagnosticMode = 'host-self-check' | 'client-probe'
+
+export type RemoteDiagnosticStepId =
+  | 'url_format'
+  | 'host_gateway'
+  | 'dns_resolve'
+  | 'http_tls_health'
+  | 'origin_policy'
+  | 'ws_upgrade'
+  | 'device_auth'
+
+export type RemoteDiagnosticStepStatus = 'pass' | 'warn' | 'fail' | 'skipped'
+
+export interface RemoteDiagnosticStep {
+  id: RemoteDiagnosticStepId
+  label: string
+  status: RemoteDiagnosticStepStatus
+  summary: string
+  suggestion?: string | null
+  durationMs: number
+}
+
+export interface RemoteDiagnosticInput {
+  targetUrl: string
+  mode: RemoteDiagnosticMode
+  /** Optional browser Origin header to test against gateway CORS/CSWSH allowlist. */
+  checkBrowserOrigin?: string | null
+  /** Optional existing device token (in-memory only; never persisted, logged, or echoed back). */
+  deviceToken?: string | null
+  /** Optional configured port (for host-self-check drift warning). */
+  configuredPort?: number | null
+}
+
+export interface RemoteDiagnosticReport {
+  checkedAt: number
+  mode: RemoteDiagnosticMode
+  targetUrl: string
+  normalizedUrl: string | null
+  exposure: TunnelExposureKind
+  overallStatus: 'ok' | 'warn' | 'fail'
+  summary: string
+  gatewayVersion: string | null
+  hostEpochIdMatched: boolean | null
+  steps: RemoteDiagnosticStep[]
 }

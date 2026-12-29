@@ -67,6 +67,8 @@ export interface SettingsDraftSnapshot {
   overridesText: string
   closeBehavior: DesktopCloseBehavior
   trayEnabled: boolean
+  launchAtLogin: boolean
+  startHiddenToTray: boolean
   notifEnabled: boolean
   notifOnApproval: boolean
   notifOnCompleted: boolean
@@ -284,6 +286,8 @@ export function buildSettingsDraftFromSettings(settings: PatchbaySettings): Sett
     overridesText: JSON.stringify(settings.autoCompact.overrides ?? {}, null, 2),
     closeBehavior: desktop?.closeBehavior ?? 'ask',
     trayEnabled: desktop?.trayEnabled ?? true,
+    launchAtLogin: desktop?.launchAtLogin === true,
+    startHiddenToTray: (desktop?.trayEnabled ?? true) && desktop?.startHiddenToTray === true,
     notifEnabled: notif?.enabled ?? true,
     notifOnApproval: notif?.onApproval ?? true,
     notifOnCompleted: notif?.onCompleted ?? true,
@@ -343,6 +347,8 @@ export function getDirtySettingsAreas(
     baseline.defaultMode !== current.defaultMode ||
     baseline.closeBehavior !== current.closeBehavior ||
     baseline.trayEnabled !== current.trayEnabled ||
+    baseline.launchAtLogin !== current.launchAtLogin ||
+    baseline.startHiddenToTray !== current.startHiddenToTray ||
     baseline.notifEnabled !== current.notifEnabled ||
     baseline.notifOnApproval !== current.notifOnApproval ||
     baseline.notifOnCompleted !== current.notifOnCompleted ||
@@ -412,6 +418,8 @@ export function getDirtySettingsTabs(
     baseline.confirmBeforeDeleteSession !== current.confirmBeforeDeleteSession ||
     baseline.closeBehavior !== current.closeBehavior ||
     baseline.trayEnabled !== current.trayEnabled ||
+    baseline.launchAtLogin !== current.launchAtLogin ||
+    baseline.startHiddenToTray !== current.startHiddenToTray ||
     baseline.notifEnabled !== current.notifEnabled ||
     baseline.notifOnApproval !== current.notifOnApproval ||
     baseline.notifOnCompleted !== current.notifOnCompleted ||
@@ -1541,6 +1549,8 @@ export const DEFAULT_FALLBACK_DRAFT: SettingsDraftSnapshot = {
   overridesText: '{}',
   closeBehavior: 'ask',
   trayEnabled: true,
+  launchAtLogin: false,
+  startHiddenToTray: false,
   notifEnabled: true,
   notifOnApproval: true,
   notifOnCompleted: true,
@@ -1606,6 +1616,8 @@ export function resetSettingsDraftTabToDefaults(
         confirmBeforeDeleteSession: true,
         closeBehavior: 'ask',
         trayEnabled: true,
+        launchAtLogin: false,
+        startHiddenToTray: false,
         notifEnabled: true,
         notifOnApproval: true,
         notifOnCompleted: true,

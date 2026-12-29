@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import '../styles/11-plugins-usage-remote.css'
 import { useShallow } from 'zustand/react/shallow'
 import { Check, Laptop, RefreshCw, X } from 'lucide-react'
-import type { WsConnectionState } from '@shared/gateway'
+import type { RemoteDiagnosticReport, WsConnectionState } from '@shared/gateway'
 import { confirmAction } from '../stores/dialogStore'
 import { useRemoteHostStore } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
-import { getActiveTransport } from '../transport/ElectronIpcTransport'
+import { diagnoseDesktopGateway, getActiveTransport } from '../transport/ElectronIpcTransport'
 import { WebSocketTransport } from '../transport/WebSocketTransport'
+import { RemoteDiagnosticsPanel } from './remote/RemoteDiagnosticsPanel'
+import { SshForwardHelperCard } from './remote/SshForwardHelperCard'
 import { pushModalEscape } from '../utils/modalEscapeStack'
 import {
   completeRemoteHostBaseUrl,
@@ -81,6 +83,9 @@ export const RemoteHostConnectView: React.FC = () => {
   const [qrPasteInput, setQrPasteInput] = useState('')
   const [localMsg, setLocalMsg] = useState<string | null>(null)
   const [localErr, setLocalErr] = useState<string | null>(null)
+  const [diagReport, setDiagReport] = useState<RemoteDiagnosticReport | null>(null)
+  const [runningDiag, setRunningDiag] = useState(false)
+  const [diagError, setDiagError] = useState<string | null>(null)
   const [editingAliasId, setEditingAliasId] = useState<string | null>(null)
   const [editingAliasDraft, setEditingAliasDraft] = useState('')
   const baseUrlInputRef = useRef<HTMLInputElement | null>(null)
@@ -104,6 +109,8 @@ export const RemoteHostConnectView: React.FC = () => {
   useEffect(() => {
     setLocalMsg(null)
     setLocalErr(null)
+    setDiagReport(null)
+    setDiagError(null)
     setEditingAliasId(null)
     setEditingAliasDraft('')
     setShowQrPaste(false)
@@ -122,6 +129,31 @@ export const RemoteHostConnectView: React.FC = () => {
   if (!connectViewOpen) return null
 
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? null
+
+  const runClientDiagnostic = async (targetUrl: string, deviceToken?: string | null) => {
+    if (runningDiag) return
+    const completed = completeRemoteHostBaseUrl(targetUrl) || targetUrl.trim()
+    if (!completed) {
+      setDiagError('请先填写主机入口地址再执行连接自检。')
+      return
+    }
+    setRunningDiag(true)
+    setDiagError(null)
+    try {
+      const report = await diagnoseDesktopGateway({
+        targetUrl: completed,
+        mode: 'client-probe',
+        deviceToken: deviceToken ?? null
+      })
+      if (mountedRef.current) setDiagReport(report)
+    } catch (err) {
+      if (mountedRef.current) {
+        setDiagError(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      if (mountedRef.current) setRunningDiag(false)
+    }
+  }
 
   const handleApplyQrPayload = () => {
     setLocalErr(null)
@@ -459,6 +491,14 @@ export const RemoteHostConnectView: React.FC = () => {
                           {isConnectingThis ? '连接中…' : '连接主机'}
                         </button>
                       )}
+                      <button
+                        type="button"
+                        disabled={busy || runningDiag}
+                        title="从本机发起 DNS / TLS / 网关身份 / WS / 已配对凭据分层自检"
+                        onClick={() => void runClientDiagnostic(p.baseUrl, p.token)}
+                      >
+                        诊断
+                      </button>
                       {editingAliasId !== p.id && (
                         <button type="button" disabled={busy} onClick={() => startRename(p)}>
                           重命名
@@ -481,10 +521,24 @@ export const RemoteHostConnectView: React.FC = () => {
           )}
         </div>
 
+        {/* SSH LocalForward Helper (R1.4) */}
+        <SshForwardHelperCard
+          busy={busy}
+          runningDiag={runningDiag}
+          onApplyUrl={(url) => {
+            setBaseUrlInput(url)
+            setLocalMsg(`已填入 SSH 本地转发地址 ${url}，请输入主机一次性配对码并连接。`)
+            baseUrlInputRef.current?.focus()
+          }}
+          onTestUrl={(url) => {
+            void runClientDiagnostic(url)
+          }}
+        />
+
         {/* New Host Pairing Form */}
         <form className="remote-host-pair-form" onSubmit={(e) => void handleSubmitPair(e)}>
           <div className="section-title" style={{ marginBottom: 0 }}>
-            <span>配对新的远程主机（经 Tailscale / Cloudflare Tunnel / frp 私网隧道）</span>
+            <span>配对新的远程主机（经私网隧道、SSH 本地转发或自托管 HTTPS 入口）</span>
             <button
               type="button"
               className="ghost"
@@ -585,11 +639,28 @@ export const RemoteHostConnectView: React.FC = () => {
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button
+              type="button"
+              disabled={busy || runningDiag || !baseUrlInput.trim()}
+              onClick={() => void runClientDiagnostic(baseUrlInput)}
+            >
+              {runningDiag ? '自检中…' : '测试连通性'}
+            </button>
             <button type="submit" className="primary" disabled={busy}>
               {busy ? '正在换票并连接主机…' : '配对并连接远程主机'}
             </button>
           </div>
         </form>
+
+        {(diagReport || diagError || runningDiag) && (
+          <RemoteDiagnosticsPanel
+            title="访问端分层连接自检"
+            report={diagReport}
+            running={runningDiag}
+            error={diagError}
+            compact
+          />
+        )}
       </div>
     </ModalShell>
   )

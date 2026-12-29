@@ -22,6 +22,8 @@ export const GeneralSettingsTab: React.FC = () => {
     confirmBeforeDeleteSession,
     closeBehavior,
     trayEnabled,
+    launchAtLogin,
+    startHiddenToTray,
     notifEnabled,
     notifOnApproval,
     notifOnCompleted,
@@ -371,7 +373,7 @@ export const GeneralSettingsTab: React.FC = () => {
               <div className="settings-row-info">
                 <span className="settings-row-label">启用系统托盘驻留</span>
                 <span className="settings-row-hint">
-                  常驻托盘图标，支持查看运行摘要、一键恢复主窗口与安全退出
+                  常驻托盘图标，支持查看运行摘要、远程网关状态、一键恢复主窗口与安全退出
                 </span>
               </div>
               <input
@@ -381,11 +383,53 @@ export const GeneralSettingsTab: React.FC = () => {
                 onChange={(e) => {
                   const checked = e.target.checked
                   patchDraft(
-                    !checked && closeBehavior === 'tray'
-                      ? { trayEnabled: checked, closeBehavior: 'ask' }
-                      : { trayEnabled: checked }
+                    !checked
+                      ? {
+                          trayEnabled: false,
+                          startHiddenToTray: false,
+                          ...(closeBehavior === 'tray' ? { closeBehavior: 'ask' } : {})
+                        }
+                      : { trayEnabled: true }
                   )
                 }}
+              />
+            </label>
+
+            <label className="settings-row settings-row--toggle">
+              <div className="settings-row-info">
+                <span className="settings-row-label">随系统登录自动启动 Patchbay</span>
+                <span className="settings-row-hint">
+                  仅对已打包版本在解锁登录桌面会话后生效（非未登录锁屏态系统服务）；便携版移动目录后需重新开关一次。
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                className="settings-toggle-input"
+                checked={launchAtLogin}
+                onChange={(e) => {
+                  const checked = e.target.checked
+                  patchDraft(
+                    checked
+                      ? { launchAtLogin: true }
+                      : { launchAtLogin: false, startHiddenToTray: false }
+                  )
+                }}
+              />
+            </label>
+
+            <label className="settings-row settings-row--toggle">
+              <div className="settings-row-info">
+                <span className="settings-row-label">登录自启时静默最小化到托盘</span>
+                <span className="settings-row-hint">
+                  以 <code>--start-hidden</code> 启动不弹出主窗口，适合远程主力机常驻网关（需启用系统托盘；若托盘异常会自动回退显窗）。
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                className="settings-toggle-input"
+                disabled={!launchAtLogin || !trayEnabled}
+                checked={launchAtLogin && trayEnabled && startHiddenToTray}
+                onChange={(e) => setDraftField('startHiddenToTray', e.target.checked)}
               />
             </label>
 

@@ -27,10 +27,10 @@ import type {
   PairingTicketView,
   RemoteAuditEntry,
   RemoteDeviceKind,
+  RemoteDiagnosticReport,
   RemoteGatewayConfig,
   RemoteGatewayStatus,
-  TunnelProbeResult,
-  TunnelProviderInfo
+  TunnelProbeResult
 } from '@shared/gateway'
 import { confirmAction } from '../stores/dialogStore'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
@@ -47,7 +47,6 @@ import {
   isLoopbackUrl,
   MAX_GATEWAY_PORT,
   MIN_GATEWAY_PORT,
-  rewriteTunnelCommandPort,
   validateGatewayExtraAllowedOriginsInput,
   validateGatewayPortInput,
   validateGatewayPublicUrlInput,
@@ -55,6 +54,8 @@ import {
   type GatewayDraftSnapshot
 } from '../utils/settingsHelpers'
 import { useOptionalSettingsDraft } from './settings/SettingsDraftContext'
+import { RemoteDiagnosticsPanel } from './remote/RemoteDiagnosticsPanel'
+import { RemoteTunnelWizardSection } from './remote/RemoteTunnelWizardSection'
 
 const DEFAULT_LAN_TLS_UI_CONFIG: LanTlsConfig = {
   enabled: false,
@@ -83,76 +84,6 @@ function formatTime(ts: number | null): string {
   } catch {
     return String(ts)
   }
-}
-
-function providerStatusLabel(info: TunnelProviderInfo): { text: string; color: string } {
-  switch (info.stage) {
-    case 'verified':
-      return { text: '已验证就绪', color: 'var(--green)' }
-    case 'forwarding':
-      return info.id === 'easytier'
-        ? { text: '运行中', color: 'var(--green)' }
-        : { text: '已转发 · 待验证', color: 'var(--amber)' }
-    case 'authenticated':
-      return { text: '已登录 · 未转发', color: 'var(--amber)' }
-    case 'installed':
-      return { text: '已安装', color: 'var(--amber)' }
-    case 'not-installed':
-      return { text: '未安装', color: 'var(--text-2)' }
-    default:
-      break
-  }
-  switch (info.status) {
-    case 'connected':
-      return { text: '已连通', color: 'var(--green)' }
-    case 'installed':
-      return { text: '已安装', color: 'var(--amber)' }
-    case 'error':
-      return { text: '异常', color: 'var(--red)' }
-    default:
-      return { text: '未安装', color: 'var(--text-2)' }
-  }
-}
-
-function providerExposureBadge(
-  info: TunnelProviderInfo
-): { text: string; color?: string; title: string } | null {
-  if (info.exposure === 'private-tailnet') {
-    return {
-      text: '私网',
-      color: 'var(--tone-success-text)',
-      title: '仅同 Tailnet 内已授权设备可访问'
-    }
-  }
-  if (info.exposure === 'private-p2p') {
-    return {
-      text: 'P2P 私网',
-      color: 'var(--tone-success-text)',
-      title: '仅同 EasyTier 加密虚拟网内节点可访问，支持纯 IPv4 P2P 打洞直连'
-    }
-  }
-  if (info.exposure === 'self-hosted-https') {
-    return {
-      text: '自托管 HTTPS',
-      color: 'var(--accent)',
-      title: '自建反向代理与自动化 TLS 证书（例如 IPv6 直连 + DNS-01 续期）'
-    }
-  }
-  if (info.exposure === 'public-funnel') {
-    return {
-      text: '公网 Funnel',
-      color: 'var(--tone-danger-text)',
-      title: '该端口已开启 Tailscale Funnel（面向公网开放），非私网入口；已禁止自动推荐'
-    }
-  }
-  if (info.exposure === 'temporary-public') {
-    return {
-      text: '临时公网',
-      color: 'var(--tone-warn-text)',
-      title: 'Quick Tunnel 会创建临时公网入口，非零信任私网；仅建议用于临时测试'
-    }
-  }
-  return null
 }
 
 function buildEffectiveCapabilityPills(
@@ -322,12 +253,14 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
     () => Boolean(currentCfg.lanTls?.enabled) || Boolean(gwDraft.lanTlsEnabled)
   )
   const [rotatingCert, setRotatingCert] = useState(false)
-  const [expandedTunnelCmds, setExpandedTunnelCmds] = useState<Record<string, boolean>>({})
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const [busy, setBusy] = useState(false)
   const [probingTunnels, setProbingTunnels] = useState(false)
+  const [diagReport, setDiagReport] = useState<RemoteDiagnosticReport | null>(null)
+  const [runningDiag, setRunningDiag] = useState(false)
+  const [diagError, setDiagError] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -1508,7 +1441,7 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
           {lanExpanded && (
             <div className="gateway-lan-tls-body">
               <div style={{ fontSize: 11.5, color: 'var(--text-2)' }}>
-                独立局域网 HTTPS/WSS 监听（仅暴露 API/WS，不托管静态 PWA；主网关仍严格绑定 127.0.0.1）。
+                独立局域网 HTTPS/WSS 监听（仅面向原生 Android 客户端 API/WS 直连，不托管且拒绝浏览器 PWA 访问；主网关仍严格绑定 127.0.0.1）。
               </div>
               <div className="gateway-form-grid">
                 <label className="gateway-field">
@@ -2065,151 +1998,58 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
           </button>
         </div>
 
-        <div className="gateway-tunnel-grid">
-          {(tunnels?.providers ?? []).map((provider) => {
-            const badge = providerStatusLabel(provider)
-            const exposureBadge = providerExposureBadge(provider)
-            const cmdExpanded = Boolean(expandedTunnelCmds[provider.id])
-            const displayCommand = rewriteTunnelCommandPort(
-              provider.suggestedCommand,
-              tunnels?.gatewayPort ?? currentCfg.port,
-              previewPort
-            )
-            const cmdCopyKey = `tunnel-cmd-${provider.id}`
-            const isTailscale = provider.id === 'tailscale'
-            const canConfigureTailscale = isTailscale && provider.stage === 'authenticated'
-            const canRemoveTailscale =
-              isTailscale && (provider.stage === 'forwarding' || provider.stage === 'verified')
-            return (
-              <div key={provider.id} className="gateway-tunnel-card">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <span className="status-dot" style={{ background: badge.color }} />
-                  <strong>{provider.label}</strong>
-                  {provider.recommended && <span className="badge">推荐</span>}
-                  {exposureBadge && (
-                    <span
-                      className="badge"
-                      style={exposureBadge.color ? { color: exposureBadge.color } : undefined}
-                      title={exposureBadge.title}
-                    >
-                      {exposureBadge.text}
-                    </span>
-                  )}
-                  <span className="badge" style={{ marginLeft: 'auto' }}>
-                    {badge.text}
-                  </span>
-                </div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-2)' }}>{provider.message}</div>
-                {provider.publicUrl && provider.verified && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
-                    <code className="ellipsis">{provider.publicUrl}</code>
-                    <button
-                      type="button"
-                      className="ghost"
-                      style={{ fontSize: 11 }}
-                      onClick={() => patchGwDraft({ publicBaseUrlInput: provider.publicUrl ?? '' })}
-                    >
-                      采用
-                    </button>
-                  </div>
-                )}
-                {provider.publicUrl && !provider.verified && (
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      fontSize: 11.5,
-                      color: 'var(--text-2)'
-                    }}
-                  >
-                    <code className="ellipsis">{provider.publicUrl}</code>
-                    <span>（未验证通过，暂不自动推荐）</span>
-                  </div>
-                )}
-                {!provider.publicUrl && provider.detectedDnsUrl && (
-                  <div style={{ fontSize: 11, color: 'var(--text-2)' }}>
-                    节点域名：<code>{provider.detectedDnsUrl}</code>（尚未配置转发）
-                  </div>
-                )}
-                {(canConfigureTailscale || canRemoveTailscale) && (
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
-                    {canConfigureTailscale && (
-                      <button
-                        type="button"
-                        className="primary"
-                        style={{ fontSize: 11.5 }}
-                        disabled={busy || !portValidation.valid}
-                        onClick={() => void handleConfigureTailscaleServe()}
-                      >
-                        一键配置私网转发
-                      </button>
-                    )}
-                    {isTailscale && provider.stage === 'forwarding' && (
-                      <button
-                        type="button"
-                        style={{ fontSize: 11.5 }}
-                        disabled={busy || probingTunnels}
-                        onClick={() => void refreshTunnels()}
-                      >
-                        重新验证
-                      </button>
-                    )}
-                    {canRemoveTailscale && (
-                      <button
-                        type="button"
-                        className="danger"
-                        style={{ fontSize: 11.5 }}
-                        disabled={busy}
-                        onClick={() => void handleRemoveTailscaleServe()}
-                      >
-                        撤销 Patchbay 转发
-                      </button>
-                    )}
-                  </div>
-                )}
-                {isTailscale && canRemoveTailscale && (
-                  <div style={{ fontSize: 10.5, color: 'var(--text-2)' }}>
-                    提示：停止本地网关不会自动删除后台持续的 Tailscale Serve 转发，取消共享请点「撤销 Patchbay 转发」。
-                  </div>
-                )}
-                <div className={`gateway-cmd-row ${cmdExpanded ? 'expanded' : ''}`}>
-                  <code className="gateway-cmd-code" title={displayCommand}>
-                    {displayCommand}
-                  </code>
-                  <div className="gateway-cmd-actions">
-                    <button
-                      type="button"
-                      className="ghost"
-                      style={{ fontSize: 11, flexShrink: 0 }}
-                      title={cmdExpanded ? '收起命令' : '展开查看完整命令'}
-                      onClick={() =>
-                        setExpandedTunnelCmds((prev) => ({
-                          ...prev,
-                          [provider.id]: !prev[provider.id]
-                        }))
-                      }
-                    >
-                      {cmdExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                      {cmdExpanded ? '收起' : '展开'}
-                    </button>
-                    <button
-                      type="button"
-                      className="ghost"
-                      style={{ fontSize: 11, flexShrink: 0 }}
-                      onClick={() =>
-                        void handleCopyText(displayCommand, `${provider.label} 启动命令`, cmdCopyKey)
-                      }
-                    >
-                      {copiedKey === cmdCopyKey ? <Check size={12} /> : null}
-                      {copiedKey === cmdCopyKey ? '已复制' : '复制命令'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )
-          })}
-        </div>
+        <RemoteTunnelWizardSection
+          tunnels={tunnels}
+          currentPort={currentCfg.port}
+          previewPort={previewPort}
+          busy={busy}
+          probingTunnels={probingTunnels}
+          portValid={portValidation.valid}
+          copiedKey={copiedKey}
+          onCopyText={(val, label, key) => void handleCopyText(val, label, key)}
+          onAdoptPublicUrl={(url) => patchGwDraft({ publicBaseUrlInput: url })}
+          onConfigureTailscale={() => void handleConfigureTailscaleServe()}
+          onRemoveTailscale={() => void handleRemoveTailscaleServe()}
+          onRefreshTunnels={() => void refreshTunnels()}
+        />
+
+        {/* Host-Side Layered Connectivity Self-Check */}
+        <RemoteDiagnosticsPanel
+          title="主机入口分层连接自检"
+          runLabel={
+            gwDraft.publicBaseUrlInput.trim() ? '自检当前入口地址' : '自检本机回环网关'
+          }
+          report={diagReport}
+          running={runningDiag}
+          error={diagError}
+          onRun={() => {
+            if (runningDiag) return
+            const targetUrl =
+              gwDraft.publicBaseUrlInput.trim() ||
+              status?.baseUrl ||
+              `http://127.0.0.1:${previewPort}`
+            setRunningDiag(true)
+            setDiagError(null)
+            void transport
+              .diagnoseRemoteConnectivity({
+                targetUrl,
+                mode: 'host-self-check',
+                checkBrowserOrigin: targetUrl,
+                configuredPort: previewPort
+              })
+              .then((res) => {
+                if (mountedRef.current) setDiagReport(res)
+              })
+              .catch((err) => {
+                if (mountedRef.current) {
+                  setDiagError(err instanceof Error ? err.message : String(err))
+                }
+              })
+              .finally(() => {
+                if (mountedRef.current) setRunningDiag(false)
+              })
+          }}
+        />
 
         {/* Collapsible Security Audit Logs */}
         <div className="gateway-audit-section">

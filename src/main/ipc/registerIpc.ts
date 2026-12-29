@@ -180,7 +180,8 @@ const ALLOWED_CORE_METHOD_LIST = [
   'removeTailscaleServe',
   'listLanInterfaces',
   'rotateLanTlsCert',
-  'listRemoteAuditLogs'
+  'listRemoteAuditLogs',
+  'diagnoseRemoteConnectivity'
 ] as const satisfies readonly (keyof PatchbayCore)[]
 
 type AllowedCoreMethod = (typeof ALLOWED_CORE_METHOD_LIST)[number]

@@ -27,6 +27,10 @@ import {
   type TrayMenuItemSpec
 } from './lifecycle/TrayAndCloseGuard'
 import {
+  LoginItemService,
+  shouldStartHiddenToTray
+} from './lifecycle/LoginItemService'
+import {
   APP_DISPLAY_NAME,
   cleanupStaleElectronStartMenuShortcut,
   ensureWindowsToastIdentity,
@@ -66,6 +70,7 @@ let handleAppCloseResponseIpc:
   | ((event: Electron.IpcMainEvent, response: AppCloseGuardResponse) => void)
   | null = null
 let powerAwakeGuard: PowerAwakeGuard | null = null
+let loginItemService: LoginItemService | null = null
 let desktopNotificationService: DesktopNotificationService | null = null
 let diagnosticLogger: DiagnosticLogger | null = null
 let unsubMainSessionEvents: (() => void) | null = null
@@ -363,18 +368,19 @@ function attachWindowDiagnostics(win: BrowserWindow, role: string): void {
   })
 }
 
-function createMainWindow(): void {
+function createMainWindow(options?: { startHidden?: boolean }): void {
   const isWin = process.platform === 'win32'
-  mainWindow = new BrowserWindow(
-    buildWindowChromeOptions({
+  mainWindow = new BrowserWindow({
+    ...buildWindowChromeOptions({
       width: 1480,
       height: 920,
       minWidth: 1080,
       minHeight: 680,
       title: 'Patchbay',
       webviewTag: true
-    })
-  )
+    }),
+    show: !options?.startHidden
+  })
 
   if (isWin) {
     mainWindow.setMenuBarVisibility(false)
@@ -807,6 +813,7 @@ if (!hasSingleInstanceLock) {
       getSettings: () => core!.getSettings(),
       updateSettings: (patch) => core!.updateSettings(patch),
       isGatewayRunning: () => Boolean(core?.getGatewayStatus().running),
+      getGatewayActiveConnections: () => core?.getGatewayStatus().activeConnections ?? 0,
       isKeepAwakeActive: () => powerAwakeGuard?.isActive() ?? false,
       confirmRendererClose: () =>
         rendererCloseCoordinator ? rendererCloseCoordinator.confirmClose() : Promise.resolve('allow'),
@@ -906,8 +913,18 @@ if (!hasSingleInstanceLock) {
       }
     })
 
+    loginItemService = new LoginItemService({
+      isPackaged: app.isPackaged,
+      platform: process.platform,
+      setLoginItemSettings: (payload) => app.setLoginItemSettings(payload),
+      onError: (err) => {
+        diagnosticLogger?.warn('main.login-item.sync-error', formatDiagnosticError(err))
+      }
+    })
+
     trayAndCloseGuard.syncWithSettings()
     powerAwakeGuard.sync()
+    loginItemService.sync(core.getSettings().desktop)
 
     unsubMainSessionEvents = core.subscribeSessionEvents((envelope) => {
       desktopNotificationService?.handleEnvelope(envelope)
@@ -926,6 +943,7 @@ if (!hasSingleInstanceLock) {
     unsubMainSettingsChanged = core.subscribeSettingsChanged(() => {
       powerAwakeGuard?.sync()
       trayAndCloseGuard?.syncWithSettings()
+      loginItemService?.sync(core?.getSettings().desktop)
       syncNativeWindowTheme(core?.getSettings().appearance?.colorMode)
     })
 
@@ -951,7 +969,11 @@ if (!hasSingleInstanceLock) {
       Menu.setApplicationMenu(null)
     }
 
-    createMainWindow()
+    const startHidden = shouldStartHiddenToTray(process.argv, core.getSettings().desktop)
+    createMainWindow({ startHidden })
+    if (startHidden) {
+      trayAndCloseGuard.markStartedHiddenToTray()
+    }
 
     // Idle-time background FTS5 full-text search index reconciliation (2s initial delay, yields when busy)
     core.sessionSearch.scheduleBackgroundReconcile()

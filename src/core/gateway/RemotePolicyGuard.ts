@@ -51,7 +51,7 @@ const hostOnly = new Set([
   'runDoctorDiagnostics', 'exportDiagnosticsZip', 'getSearchIndexStatus', 'rebuildSearchIndex',
   'checkAppUpdates', 'getAppUpdateDownloadState', 'downloadAppUpdate', 'cancelAppUpdateDownload', 'installDownloadedAppUpdate', 'checkCliUpdates',
   'getGatewayStatus', 'startGateway', 'stopGateway', 'createPairingCode', 'listPairedDevices',
-  'revokePairedDevice', 'probeTunnels', 'configureTailscaleServe', 'removeTailscaleServe', 'listLanInterfaces', 'rotateLanTlsCert', 'listRemoteAuditLogs', 'listSessionApprovalRules',
+  'revokePairedDevice', 'probeTunnels', 'configureTailscaleServe', 'removeTailscaleServe', 'listLanInterfaces', 'rotateLanTlsCert', 'listRemoteAuditLogs', 'diagnoseRemoteConnectivity', 'listSessionApprovalRules',
   'getBackupStatus', 'listBackups', 'createBackupNow', 'exportBackupArchive', 'restoreBackupArchive',
   'scanCliHistory', 'importCliHistory', 'scanLocalGlobalUsage', 'openDetachedWindow', 'focusPrimaryWindow',
   'dispatchDiffReviewAction', 'saveRunbook', 'deleteRunbook', 'startRunbookRun'

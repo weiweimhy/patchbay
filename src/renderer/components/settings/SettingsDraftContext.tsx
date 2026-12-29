@@ -825,6 +825,8 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
         desktop: {
           closeBehavior: draft.closeBehavior,
           trayEnabled: draft.trayEnabled,
+          launchAtLogin: draft.launchAtLogin,
+          startHiddenToTray: draft.trayEnabled ? draft.startHiddenToTray : false,
           notifications: {
             enabled: draft.notifEnabled,
             onApproval: draft.notifOnApproval,

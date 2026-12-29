@@ -646,6 +646,13 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     invoke<ReturnType<IPatchbayTransport['rotateLanTlsCert']>>('rotateLanTlsCert')
   listRemoteAuditLogs = (limit?: number) =>
     invoke<ReturnType<IPatchbayTransport['listRemoteAuditLogs']>>('listRemoteAuditLogs', limit)
+  diagnoseRemoteConnectivity = (
+    input: Parameters<IPatchbayTransport['diagnoseRemoteConnectivity']>[0]
+  ) =>
+    invoke<ReturnType<IPatchbayTransport['diagnoseRemoteConnectivity']>>(
+      'diagnoseRemoteConnectivity',
+      input
+    )
 
   openDetachedWindow = (input: Parameters<IPatchbayTransport['openDetachedWindow']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['openDetachedWindow']>>('openDetachedWindow', input)
@@ -758,4 +765,13 @@ export async function pairDesktopGateway(baseUrl: string, code: string, deviceNa
     status,
     headers: { 'Content-Type': 'application/json' }
   })
+}
+
+export async function diagnoseDesktopGateway(
+  input: Parameters<IPatchbayTransport['diagnoseRemoteConnectivity']>[0]
+): Promise<Awaited<ReturnType<IPatchbayTransport['diagnoseRemoteConnectivity']>>> {
+  return invoke<Awaited<ReturnType<IPatchbayTransport['diagnoseRemoteConnectivity']>>>(
+    'diagnoseRemoteConnectivity',
+    input
+  )
 }

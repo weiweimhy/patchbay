@@ -60,6 +60,7 @@ export interface TrayAndCloseGuardDeps {
   buildContextMenu?: (template: TrayMenuItemSpec[]) => unknown
   onSettingsUpdated?: (settings: PatchbaySettings) => void
   isGatewayRunning?: () => boolean
+  getGatewayActiveConnections?: () => number
   isKeepAwakeActive?: () => boolean
 }
 
@@ -153,6 +154,22 @@ export class TrayAndCloseGuard {
     return true
   }
 
+  /**
+   * Called when launched with `--start-hidden`. Guarantees the user is never stranded
+   * with both a hidden window and no tray icon: falls back to showing the main window if tray fails.
+   */
+  markStartedHiddenToTray(): boolean {
+    const desktop = this.getDesktopSettings()
+    if (!desktop.trayEnabled || !this.ensureTray(true)) {
+      this.hiddenToTray = false
+      this.deps.showMainWindow()
+      return false
+    }
+    this.hiddenToTray = true
+    this.refreshTrayMenu()
+    return true
+  }
+
   refreshTrayMenu(): void {
     if (!this.tray || this.tray.isDestroyed?.()) return
     const summary = this.getActiveSummary()
@@ -160,28 +177,45 @@ export class TrayAndCloseGuard {
     const desktop = this.getDesktopSettings()
     const statusText = formatTrayStatusSummary(summary)
     const dnd = desktop.notifications.dnd
+    const gatewayRunning = this.deps.isGatewayRunning?.() === true
+    const gatewayActiveConns = Math.max(0, this.deps.getGatewayActiveConnections?.() ?? 0)
+    const gatewayLabel = gatewayRunning
+      ? gatewayActiveConns > 0
+        ? `远程网关：监听中（${gatewayActiveConns} 台在线）`
+        : '远程网关：监听中（暂无在线设备）'
+      : '远程网关：未启动'
     const keepAwakeConfigured = settings.remoteGateway?.keepAwakeWhileRunning === true
     const keepAwakeActive =
       this.deps.isKeepAwakeActive?.() ??
-      Boolean(keepAwakeConfigured && this.deps.isGatewayRunning?.())
+      Boolean(keepAwakeConfigured && gatewayRunning)
     const keepAwakeLabel = keepAwakeActive
       ? '远程防休眠守护（已生效）'
       : keepAwakeConfigured
         ? '远程防休眠守护（待网关启动）'
         : '远程防休眠守护（网关运行时）'
 
+    const gatewayTooltipSuffix = gatewayRunning
+      ? gatewayActiveConns > 0
+        ? ` · 网关在线(${gatewayActiveConns})`
+        : ' · 网关监听中'
+      : ''
     this.tray.setToolTip(
       summary.totalActiveCount > 0
-        ? `Patchbay — ${statusText}${keepAwakeActive ? ' · 防休眠中' : ''}`
+        ? `Patchbay — ${statusText}${gatewayTooltipSuffix}${keepAwakeActive ? ' · 防休眠中' : ''}`
         : keepAwakeActive
-          ? 'Patchbay — 空闲 · 远程防休眠中'
-          : 'Patchbay — 空闲'
+          ? `Patchbay — 空闲${gatewayTooltipSuffix} · 远程防休眠中`
+          : `Patchbay — 空闲${gatewayTooltipSuffix}`
     )
 
     const template: TrayMenuItemSpec[] = [
       {
         id: 'status',
         label: `状态：${statusText}`,
+        enabled: false
+      },
+      {
+        id: 'gateway-status',
+        label: gatewayLabel,
         enabled: false
       },
       { type: 'separator' },

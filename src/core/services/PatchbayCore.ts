@@ -16,10 +16,13 @@ import type {
   PairingTicketView,
   RemoteAuditEntry,
   RemoteDeviceSecurityEvent,
+  RemoteDiagnosticInput,
+  RemoteDiagnosticReport,
   RemoteGatewayStatus,
   CreatePairingCodeOptions, LanNetworkInterface, TailscaleServeActionResult, TailscaleServeOptions, TunnelProbeResult
 } from '@shared/gateway'
 import { TunnelProbeService, TailscaleServeService, type HostTailscaleServeDeps } from '../gateway/TunnelProbeService'
+import { RemoteDiagnosticsService } from '../gateway/RemoteDiagnosticsService'
 import { registerCoreAsyncHooks } from './coreAsyncDispatch'
 import { DevicePairingService } from '../gateway/DevicePairingService'
 import { LanTlsCertService, listPrivateLanInterfaces, type LanTlsSecretStorage } from '../gateway/LanTlsCertService'
@@ -149,7 +152,7 @@ export interface PatchbayCoreOptions {
   modelDiscoveryService?: ModelDiscoveryService
   agyQuotaService?: AgyQuotaService
   codexQuotaService?: CodexQuotaService
-  tunnelProbeService?: TunnelProbeService; tailscaleServeService?: TailscaleServeService
+  tunnelProbeService?: TunnelProbeService; tailscaleServeService?: TailscaleServeService; remoteDiagnosticsService?: RemoteDiagnosticsService
   externalIdeService?: ExternalIdeService
   externalIdeDeps?: ExternalIdeServiceDeps
   cliHistoryImportOptions?: CliHistoryImportServiceOptions
@@ -179,6 +182,7 @@ export class PatchbayCore {
   public readonly codexQuota: CodexQuotaService
   public readonly tunnelProbe: TunnelProbeService
   public readonly tailscaleServe: TailscaleServeService
+  public readonly remoteDiagnostics: RemoteDiagnosticsService
   public readonly files: FileTreeService
   public readonly quickEdit: QuickEditService
   public readonly composerCatalog: ComposerCatalogService
@@ -343,7 +347,7 @@ export class PatchbayCore {
     this.agyQuota = options?.agyQuotaService ?? new AgyQuotaService()
     this.codexQuota = options?.codexQuotaService ?? new CodexQuotaService()
     this.composerCatalog = new ComposerCatalogService()
-    this.tunnelProbe = options?.tunnelProbeService ?? new TunnelProbeService(); this.tailscaleServe = options?.tailscaleServeService ?? new TailscaleServeService()
+    this.tunnelProbe = options?.tunnelProbeService ?? new TunnelProbeService(); this.tailscaleServe = options?.tailscaleServeService ?? new TailscaleServeService(); this.remoteDiagnostics = options?.remoteDiagnosticsService ?? new RemoteDiagnosticsService()
     this.files = new FileTreeService(this.paths, {
       getSvnExecutable: () => this.settings.get().svnPath || 'svn'
     })
@@ -754,6 +758,17 @@ export class PatchbayCore {
 
   listRemoteAuditLogs(limit?: number): RemoteAuditEntry[] {
     return this.remotePolicy.listAuditLogs(limit)
+  }
+
+  diagnoseRemoteConnectivity(input: RemoteDiagnosticInput): Promise<RemoteDiagnosticReport> {
+    const gatewayStatus = this.enrichGatewayStatus(this.gateway.getStatus())
+    const configuredPort = this.settings.get().remoteGateway?.port ?? 39281
+    return this.remoteDiagnostics.diagnose(
+      input,
+      input?.mode === 'host-self-check'
+        ? { gatewayStatus, hostEpochId: this.hostEpochId, configuredPort }
+        : undefined
+    )
   }
 
   subscribeTerminalEvents(listener: (event: TerminalEvent) => void): () => void {

@@ -126,6 +126,38 @@ describe('TunnelProbeService', () => {
     expect(result.providers[0]?.message).toContain('/patchbay')
   })
 
+  it('surfaces non-destructive staleRouteHint when Tailscale Serve points to another local loopback port', async () => {
+    const runner = commands({
+      'tailscale version': '1.78.3',
+      'tailscale status --json': JSON.stringify(online),
+      'tailscale serve status --json': JSON.stringify({
+        TCP: { 443: { HTTPS: true } },
+        Web: { 'host.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:39281' } } } }
+      })
+    })
+    const result = await new TunnelProbeService(runner, async () => true).probeTailscale(port)
+    expect(result).toMatchObject({
+      stage: 'authenticated',
+      verified: false,
+      publicUrl: null
+    })
+    expect(result.staleRouteHint).toContain('127.0.0.1:39281')
+    expect(result.staleRouteHint).toContain(`tailscale serve --https=443 off`)
+  })
+
+  it('does not flag external non-loopback proxy routes as stale loopback routes', async () => {
+    const runner = commands({
+      'tailscale version': '1.78.3',
+      'tailscale status --json': JSON.stringify(online),
+      'tailscale serve status --json': JSON.stringify({
+        TCP: { 443: { HTTPS: true } },
+        Web: { 'host.ts.net:443': { Handlers: { '/': { Proxy: 'http://10.0.0.5:8080' } } } }
+      })
+    })
+    const result = await new TunnelProbeService(runner, async () => true).probeTailscale(port)
+    expect(result.staleRouteHint).toBeNull()
+  })
+
   it('does not fall back to the DNS name when Serve is unavailable', async () => {
     const probe = new TunnelProbeService(commands({ 'tailscale version': '1.78.3', 'tailscale status --json': JSON.stringify(online) }))
     await expect(probe.probeTailscale(port)).resolves.toMatchObject({

@@ -3190,3 +3190,203 @@
   padding-top: 8px;
   border-top: 1px solid var(--border-subtle);
 }
+
+/* Layered Remote Connectivity Diagnostics Panel (R1.2) */
+.gateway-diag-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-0);
+}
+
+.gateway-diag-panel.compact {
+  padding: 8px 10px;
+}
+
+.gateway-diag-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gateway-diag-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.gateway-diag-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gateway-diag-summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  border: 1px solid var(--border);
+}
+
+.gateway-diag-summary--ok {
+  background: var(--tone-success-bg);
+  border-color: var(--tone-success-border);
+  color: var(--tone-success-text);
+}
+
+.gateway-diag-summary--warn {
+  background: var(--tone-warn-bg);
+  border-color: var(--tone-warn-border);
+  color: var(--tone-warn-text);
+}
+
+.gateway-diag-summary--fail {
+  background: var(--tone-danger-bg);
+  border-color: var(--tone-danger-border);
+  color: var(--tone-danger-text);
+}
+
+.gateway-diag-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.gateway-diag-step {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-1);
+  border: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+}
+
+.gateway-diag-step-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gateway-diag-step-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.gateway-diag-step--pass .gateway-diag-step-icon {
+  color: var(--tone-success-text);
+}
+
+.gateway-diag-step--warn .gateway-diag-step-icon {
+  color: var(--tone-warn-text);
+}
+
+.gateway-diag-step--fail .gateway-diag-step-icon {
+  color: var(--tone-danger-text);
+}
+
+.gateway-diag-step--skipped .gateway-diag-step-icon {
+  color: var(--text-2);
+}
+
+.gateway-diag-step-label {
+  color: var(--text-0);
+  flex-shrink: 0;
+}
+
+.gateway-diag-step-msg {
+  color: var(--text-1);
+  flex: 1;
+  min-width: 160px;
+  word-break: break-word;
+}
+
+.gateway-diag-step-ms {
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  margin-left: auto;
+}
+
+.gateway-diag-step-suggestion {
+  margin-top: 4px;
+  padding-left: 19px;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
+/* Scenario Access Wizard & Dual-Side Config Templates (R1.4) */
+.remote-wizard-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-0);
+}
+
+.remote-wizard-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.remote-wizard-pill {
+  font-size: 11.5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-1);
+  color: var(--text-1);
+  cursor: pointer;
+}
+
+.remote-wizard-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--tone-info-text);
+  font-weight: 500;
+}
+
+.remote-template-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-1);
+  font-size: 12px;
+}
+
+.remote-template-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+
+.remote-template-code {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-0);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text-0);
+}

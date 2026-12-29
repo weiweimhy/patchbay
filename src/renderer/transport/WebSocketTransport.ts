@@ -1979,6 +1979,13 @@ export class WebSocketTransport implements IPatchbayTransport {
       'listRemoteAuditLogs',
       limit
     )
+  diagnoseRemoteConnectivity = (
+    input: Parameters<IPatchbayTransport['diagnoseRemoteConnectivity']>[0]
+  ) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['diagnoseRemoteConnectivity']>>>(
+      'diagnoseRemoteConnectivity',
+      input
+    )
 
   openDetachedWindow = (input: Parameters<IPatchbayTransport['openDetachedWindow']>[0]) =>
     this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['openDetachedWindow']>>>(

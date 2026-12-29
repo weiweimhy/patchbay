@@ -13,6 +13,8 @@ import type {
   PairedDeviceInfo,
   PairingTicketView,
   RemoteAuditEntry,
+  RemoteDiagnosticInput,
+  RemoteDiagnosticReport,
   RemoteGatewayStatus,
   TailscaleServeActionResult,
   TailscaleServeOptions,
@@ -553,6 +555,7 @@ export interface IPatchbayTransport {
   listLanInterfaces(): Promise<LanNetworkInterface[]>
   rotateLanTlsCert(): Promise<RemoteGatewayStatus>
   listRemoteAuditLogs(limit?: number): Promise<RemoteAuditEntry[]>
+  diagnoseRemoteConnectivity(input: RemoteDiagnosticInput): Promise<RemoteDiagnosticReport>
 
   // Multi-Window & Detached Review Workbench (P7.8 - Host Local IPC Only, L3 denied remotely)
   openDetachedWindow(input: OpenDetachedWindowInput): Promise<OpenDetachedWindowResult>

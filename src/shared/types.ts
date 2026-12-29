@@ -615,6 +615,10 @@ export interface DesktopNotificationSettings {
 export interface DesktopGuardSettings {
   closeBehavior: DesktopCloseBehavior
   trayEnabled: boolean
+  /** Auto-launch Patchbay when the OS desktop user signs in (packaged builds only). */
+  launchAtLogin?: boolean
+  /** Start hidden in the system tray when launched with `--start-hidden` (requires `trayEnabled`). */
+  startHiddenToTray?: boolean
   notifications: DesktopNotificationSettings
 }
 

@@ -321,7 +321,13 @@ export class TailscaleServeService {
     const parsedAfter = parseTailscaleServeStatusJson(afterRes.stdout)
     const afterInspection = parsedAfter.ok
       ? inspectTailscaleServeStatus(parsedAfter.data, node.dnsName, input.gatewayPort)
-      : { matchingRootRoutes: [], matchingSubpathRoutes: [], conflictingRootRoutes: [], funnelEnabledPorts: [] }
+      : {
+          matchingRootRoutes: [],
+          matchingSubpathRoutes: [],
+          conflictingRootRoutes: [],
+          otherLoopbackRootRoutes: [],
+          funnelEnabledPorts: []
+        }
     const created = afterInspection.matchingRootRoutes.find((r) => r.httpsPort === httpsPort)
     if (!created) {
       return {

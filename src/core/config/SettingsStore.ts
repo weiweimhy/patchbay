@@ -207,6 +207,8 @@ export const DEFAULT_DESKTOP_NOTIFICATIONS: DesktopNotificationSettings = {
 export const DEFAULT_DESKTOP_GUARD: DesktopGuardSettings = {
   closeBehavior: 'ask',
   trayEnabled: true,
+  launchAtLogin: false,
+  startHiddenToTray: false,
   notifications: DEFAULT_DESKTOP_NOTIFICATIONS
 }
 
@@ -605,14 +607,25 @@ export function sanitizeDesktopGuardSettings(
     input.notifications && typeof input.notifications === 'object'
       ? input.notifications
       : ({} as Partial<DesktopNotificationSettings>)
+  const trayEnabled =
+    typeof input.trayEnabled === 'boolean'
+      ? input.trayEnabled
+      : DEFAULT_DESKTOP_GUARD.trayEnabled
+  const launchAtLogin =
+    typeof input.launchAtLogin === 'boolean'
+      ? input.launchAtLogin
+      : DEFAULT_DESKTOP_GUARD.launchAtLogin === true
+  const startHiddenToTray =
+    trayEnabled && typeof input.startHiddenToTray === 'boolean'
+      ? input.startHiddenToTray
+      : false
   return {
     closeBehavior: isDesktopCloseBehavior(input.closeBehavior)
       ? input.closeBehavior
       : DEFAULT_DESKTOP_GUARD.closeBehavior,
-    trayEnabled:
-      typeof input.trayEnabled === 'boolean'
-        ? input.trayEnabled
-        : DEFAULT_DESKTOP_GUARD.trayEnabled,
+    trayEnabled,
+    launchAtLogin,
+    startHiddenToTray,
     notifications: {
       enabled:
         typeof rawNotif.enabled === 'boolean'
