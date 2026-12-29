@@ -353,7 +353,7 @@ export function classifyWorkBuddyRpcError(err: unknown): ClassifiedWorkBuddyErro
       code: 'unauthorized',
       recoverable: true,
       message:
-        'WorkBuddy CLI 未登录：请先安装独立版 CLI（npm install -g @tencent-ai/codebuddy-code）并在终端运行 codebuddy 完成登录，或在设置页检查 WorkBuddy CLI 路径。'
+        'WorkBuddy CLI 未登录：请在「设置 → 工作台 → 引擎官方登录」选择国内版或海外版完成官方登录，或在终端运行 codebuddy 后执行 /login。'
     }
   }
   if (/rate.?limit|429|too many requests|quota/i.test(combined)) {

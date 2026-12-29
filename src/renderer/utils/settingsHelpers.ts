@@ -1346,8 +1346,8 @@ export const SETTINGS_SEARCH_CATALOG: ReadonlyArray<SettingsSearchEntry> = [
     tabLabel: '审阅与终端',
     sectionId: 'section-engine-auth',
     title: '引擎官方登录与热重载',
-    description: '通过官方协议登录/登出 Antigravity 与 Codex，外部切号后一键热重载空闲进程并刷新配额',
-    keywords: ['login', 'logout', 'auth', 'account', 'oauth', 'device', 'reload', 'quota', 'cockpit', 'agy', 'codex', '登录', '登出', '认证', '账号', '授权', '设备码', '切号', '热重载', '重载', '配额']
+    description: '通过官方协议登录/登出 Antigravity、Codex 与 WorkBuddy（区分国内版/海外版/企业专有域），外部切号后一键热重载空闲进程并刷新配额与模型',
+    keywords: ['login', 'logout', 'auth', 'account', 'oauth', 'device', 'reload', 'quota', 'cockpit', 'agy', 'codex', 'workbuddy', 'codebuddy', 'internal', 'external', '登录', '登出', '认证', '账号', '授权', '设备码', '切号', '热重载', '重载', '配额', '国内版', '海外版', '国际版', '企业专有域']
   },
   {
     id: 'doctor',

@@ -2177,6 +2177,8 @@ export interface EngineAuthQueryOptions {
   includePendingAttempt?: boolean
 }
 
+export type WorkBuddyAuthEnvironment = 'internal' | 'external' | 'ioa' | 'cloudhosted' | 'selfhosted'
+
 export interface EngineAuthStatusItem {
   engine: EngineId
   available: boolean
@@ -2186,6 +2188,8 @@ export interface EngineAuthStatusItem {
   accountLabel?: string | null
   planType?: string | null
   workspaceName?: string | null
+  /** Optional non-secret site/edition hint (e.g. 'internal' / 'external' / 'selfhosted' for WorkBuddy). */
+  authEnvironment?: string | null
   supportsOfficialLogin: boolean
   supportsDeviceCodeLogin?: boolean
   supportsNoBrowserLogin?: boolean
@@ -2203,6 +2207,10 @@ export interface EngineLoginStartInput {
   method?: EngineLoginFlowMethod
   /** Passed strictly in-memory to official `codex app-server` `account/login/start`; never logged or persisted. */
   apiKey?: string
+  /** Optional WorkBuddy target site environment ('internal' = CN, 'external' = International, 'ioa', 'cloudhosted', 'selfhosted'). */
+  workbuddyEnvironment?: WorkBuddyAuthEnvironment
+  /** Optional custom enterprise endpoint URL when `workbuddyEnvironment === 'selfhosted'`. */
+  workbuddyEndpoint?: string
 }
 
 export type EngineLoginAttemptStatus = 'pending' | 'completed' | 'failed' | 'cancelled'

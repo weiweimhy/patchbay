@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  Building2,
   Check,
   CheckCircle2,
   Copy,
   ExternalLink,
+  Globe,
   KeyRound,
   Loader2,
   LogIn,
@@ -18,9 +20,11 @@ import type { EngineId } from '@shared/events'
 import type {
   EngineAuthStatusItem,
   EngineLoginAttemptSnapshot,
-  EngineLoginFlowMethod
+  EngineLoginFlowMethod,
+  WorkBuddyAuthEnvironment
 } from '@shared/types'
 import { openExternalHref } from '../../hooks/markdownLink'
+import { useChatStore } from '../../stores/chatStore'
 import { confirmAction } from '../../stores/dialogStore'
 import { pushToast } from '../../stores/toastStore'
 import { transport } from '../../transport/ElectronIpcTransport'
@@ -38,6 +42,14 @@ const ENGINE_DISPLAY_NAME: Record<EngineId, string> = {
   agy: 'Antigravity (agy)',
   codex: 'OpenAI Codex (codex)',
   workbuddy: 'WorkBuddy (codebuddy)'
+}
+
+const WORKBUDDY_ENV_BADGE: Record<string, string> = {
+  internal: '国内版',
+  external: '海外版',
+  ioa: 'iOA',
+  cloudhosted: '专有云',
+  selfhosted: '企业专有域'
 }
 
 function getAuthStateBadge(item: EngineAuthStatusItem): {
@@ -72,6 +84,8 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
   const [activeAttempt, setActiveAttempt] = useState<EngineLoginAttemptSnapshot | null>(null)
   const [codeDraft, setCodeDraft] = useState('')
   const [submittingCode, setSubmittingCode] = useState(false)
+  const [showWorkBuddyEnterprise, setShowWorkBuddyEnterprise] = useState(false)
+  const [workBuddyEndpointDraft, setWorkBuddyEndpointDraft] = useState('')
   const [copiedValue, setCopiedValue] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
 
@@ -82,6 +96,7 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const codeComposingRef = useRef(false)
+  const endpointComposingRef = useRef(false)
   const lastAutoOpenedAttemptRef = useRef<string | null>(null)
   const reloadingInFlightRef = useRef(false)
   const queuedReloadTargetRef = useRef<EngineId | 'all' | null>(null)
@@ -114,6 +129,8 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
     setStatuses([])
     setActiveAttempt(null)
     setCodeDraft('')
+    setShowWorkBuddyEnterprise(false)
+    setWorkBuddyEndpointDraft('')
     setNotice(null)
     setLoadingStatus(false)
     setReloadingEngine(null)
@@ -226,11 +243,12 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
       setReloadingEngine(target)
       setNotice(null)
       try {
+        const shouldRefreshWorkBuddyModels = target === 'workbuddy' || target === 'all'
         const res = await transport.reloadEngineRuntime({
           engines: target === 'all' ? undefined : [target],
           refreshAuth: true,
           refreshQuotas: true,
-          refreshModels: false
+          refreshModels: shouldRefreshWorkBuddyModels
         })
         if (!mountedRef.current || hostKey !== hostSessionKeyRef.current) return
         setStatuses((prev) => {
@@ -244,6 +262,9 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
             .map((eng) => updatedMap.get(eng))
             .filter((x): x is EngineAuthStatusItem => Boolean(x))
         })
+        if (shouldRefreshWorkBuddyModels) {
+          void useChatStore.getState().loadEngineModels('workbuddy', { refresh: true }).catch(() => undefined)
+        }
         setNotice({ ok: true, text: res.summary })
         if (!silentToast) {
           pushToast({
@@ -340,16 +361,37 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
   }, [activeAttempt, handleOpenExternalUrl])
 
   const handleStartLogin = useCallback(
-    async (engine: EngineId, method: EngineLoginFlowMethod) => {
+    async (
+      engine: EngineId,
+      method: EngineLoginFlowMethod,
+      workbuddyOptions?: {
+        environment: WorkBuddyAuthEnvironment
+        endpoint?: string
+      }
+    ) => {
       if (isReadOnlyRemote || startingLoginEngine !== null) return
       const hostKey = hostSessionKeyRef.current
       setStartingLoginEngine(engine)
       setNotice(null)
       setCodeDraft('')
       try {
-        const snap = await transport.startEngineLogin({ engine, method })
+        const snap = await transport.startEngineLogin({
+          engine,
+          method,
+          ...(workbuddyOptions
+            ? {
+                workbuddyEnvironment: workbuddyOptions.environment,
+                ...(workbuddyOptions.endpoint
+                  ? { workbuddyEndpoint: workbuddyOptions.endpoint }
+                  : {})
+              }
+            : {})
+        })
         if (!mountedRef.current || hostKey !== hostSessionKeyRef.current) return
         setActiveAttempt(snap)
+        if (workbuddyOptions?.environment === 'selfhosted' && snap.status !== 'failed') {
+          setShowWorkBuddyEnterprise(false)
+        }
         if (snap.status === 'completed') {
           void handleReloadEngine(engine, false, { queueIfBusy: true })
         } else if (snap.status === 'failed') {
@@ -432,6 +474,9 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
         if (!mountedRef.current || hostKey !== hostSessionKeyRef.current) return
         setNotice({ ok: res.ok, text: res.message })
         await loadStatuses(true)
+        if (res.ok && engine === 'workbuddy') {
+          void useChatStore.getState().loadEngineModels('workbuddy', { refresh: true }).catch(() => undefined)
+        }
       } catch (err) {
         if (!mountedRef.current || hostKey !== hostSessionKeyRef.current) return
         setNotice({
@@ -454,10 +499,10 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
           engine,
           available: true,
           state: 'unknown',
-          supportsOfficialLogin: engine !== 'workbuddy',
+          supportsOfficialLogin: true,
           supportsDeviceCodeLogin: engine === 'codex',
           supportsNoBrowserLogin: engine === 'agy',
-          supportsLogout: engine !== 'workbuddy',
+          supportsLogout: true,
           message: loadingStatus ? '正在检测官方登录状态…' : '点击「检测登录态」读取当前认证信息。',
           checkedAt: 0
         }))
@@ -468,7 +513,7 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
         <div>
           <h3 className="settings-section-title">引擎官方登录与热重载</h3>
           <p className="settings-section-desc">
-            仅通过官方协议与 CLI（<code>agy login</code> / <code>codex app-server</code>）完成登录与登出，绝不读写或托管外部凭据文件。若在外部工具切换了账号，可一键热重载空闲进程并刷新配额（运行中会话不会被中断）。
+            仅通过官方协议与 CLI（<code>agy login</code> / <code>codex app-server</code> / <code>codebuddy</code> 官方认证协议）完成登录与登出，绝不读写或托管外部凭据文件。WorkBuddy 区分国内版与海外版（两套账号独立），切换站点后将自动重载空闲进程并刷新可用模型列表（运行中会话不会被中断）。
           </p>
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -517,6 +562,9 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
                 {item.planType && item.planType !== 'unknown' && (
                   <span className="badge">{item.planType}</span>
                 )}
+                {item.authEnvironment && WORKBUDDY_ENV_BADGE[item.authEnvironment] && (
+                  <span className="badge">{WORKBUDDY_ENV_BADGE[item.authEnvironment]}</span>
+                )}
                 {item.workspaceName && (
                   <span className="badge ellipsis" title={item.workspaceName}>
                     {item.workspaceName}
@@ -525,7 +573,7 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
               </div>
               <div className="settings-probe-msg">{item.message}</div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
-                {item.supportsOfficialLogin && (
+                {item.supportsOfficialLogin && item.engine !== 'workbuddy' && (
                   <button
                     type="button"
                     disabled={hostDisabled}
@@ -545,6 +593,55 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
                     )}
                     <span>{item.state === 'authenticated' ? '重新登录' : '浏览器登录'}</span>
                   </button>
+                )}
+                {item.supportsOfficialLogin && item.engine === 'workbuddy' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={hostDisabled}
+                      title={
+                        isReadOnlyRemote
+                          ? disabledReason ?? '仅本机桌面端支持发起官方登录'
+                          : '通过官方认证协议登录 WorkBuddy 国内版（微信 / 腾讯云国内站）'
+                      }
+                      onClick={() =>
+                        void handleStartLogin('workbuddy', 'browser', { environment: 'internal' })
+                      }
+                    >
+                      {startingLoginEngine === 'workbuddy' ? (
+                        <Loader2 size={12} className="spin" />
+                      ) : (
+                        <LogIn size={12} />
+                      )}
+                      <span>国内版登录</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={hostDisabled}
+                      title={
+                        isReadOnlyRemote
+                          ? disabledReason ?? '仅本机桌面端支持发起官方登录'
+                          : '通过官方认证协议登录 WorkBuddy 海外版 / 国际版（Google / GitHub）'
+                      }
+                      onClick={() =>
+                        void handleStartLogin('workbuddy', 'browser', { environment: 'external' })
+                      }
+                    >
+                      <Globe size={12} />
+                      <span>海外版登录</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={hostDisabled}
+                      title="登录企业专有域 / 私有化部署 WorkBuddy 服务"
+                      onClick={() => setShowWorkBuddyEnterprise((prev) => !prev)}
+                    >
+                      <Building2 size={12} />
+                      <span>企业专有域</span>
+                    </button>
+                  </>
                 )}
                 {item.supportsNoBrowserLogin && (
                   <button
@@ -596,6 +693,64 @@ export const EngineAuthControls: React.FC<EngineAuthControlsProps> = ({
                   </button>
                 )}
               </div>
+              {item.engine === 'workbuddy' &&
+                item.supportsOfficialLogin &&
+                showWorkBuddyEnterprise && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: 6,
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      marginTop: 8
+                    }}
+                  >
+                    <input
+                      type="url"
+                      style={{ flex: 1, minWidth: 180, fontFamily: 'var(--mono)', fontSize: 12 }}
+                      placeholder="https://codebuddy.your-company.com"
+                      value={workBuddyEndpointDraft}
+                      disabled={hostDisabled}
+                      onChange={(e) => setWorkBuddyEndpointDraft(e.target.value)}
+                      onCompositionStart={() => {
+                        endpointComposingRef.current = true
+                      }}
+                      onCompositionEnd={() => {
+                        endpointComposingRef.current = false
+                      }}
+                      onKeyDown={(e) => {
+                        if (
+                          e.nativeEvent.isComposing ||
+                          e.keyCode === 229 ||
+                          endpointComposingRef.current
+                        ) {
+                          return
+                        }
+                        if (e.key === 'Enter' && workBuddyEndpointDraft.trim()) {
+                          e.preventDefault()
+                          void handleStartLogin('workbuddy', 'browser', {
+                            environment: 'selfhosted',
+                            endpoint: workBuddyEndpointDraft.trim()
+                          })
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={hostDisabled || !workBuddyEndpointDraft.trim()}
+                      onClick={() =>
+                        void handleStartLogin('workbuddy', 'browser', {
+                          environment: 'selfhosted',
+                          endpoint: workBuddyEndpointDraft.trim()
+                        })
+                      }
+                    >
+                      <LogIn size={12} />
+                      <span>发起登录</span>
+                    </button>
+                  </div>
+                )}
             </div>
           )
         })}

@@ -9,7 +9,8 @@ import type {
   EngineLoginAttemptSnapshot,
   EngineLoginFlowMethod,
   EngineLoginStartInput,
-  EngineLogoutResult
+  EngineLogoutResult,
+  WorkBuddyAuthEnvironment
 } from '@shared/types'
 import type { InitializeParams } from '@core/adapters/codex/generated/InitializeParams'
 import type { AccountLoginCompletedNotification } from '@core/adapters/codex/generated/v2/AccountLoginCompletedNotification'
@@ -46,8 +47,136 @@ const EMAIL_CAPTURE_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i
 export type EngineAuthSpawnFn = (
   command: string,
   args: string[],
-  options: { cwd: string; windowsHide: boolean }
+  options: { cwd: string; windowsHide: boolean; env?: NodeJS.ProcessEnv }
 ) => ChildProcess
+
+const WORKBUDDY_STREAM_JSON_ARGS = [
+  '--print',
+  '--input-format',
+  'stream-json',
+  '--output-format',
+  'stream-json'
+] as const
+
+const WORKBUDDY_ENV_LABELS: Record<WorkBuddyAuthEnvironment, string> = {
+  internal: '国内版',
+  external: '海外版',
+  ioa: 'iOA',
+  cloudhosted: '专有云',
+  selfhosted: '企业专有域'
+}
+
+const VALID_WORKBUDDY_ENVIRONMENTS = new Set<WorkBuddyAuthEnvironment>([
+  'internal',
+  'external',
+  'ioa',
+  'cloudhosted',
+  'selfhosted'
+])
+
+export function isWorkBuddyAuthEnvironment(value: unknown): value is WorkBuddyAuthEnvironment {
+  return (
+    typeof value === 'string' &&
+    VALID_WORKBUDDY_ENVIRONMENTS.has(value as WorkBuddyAuthEnvironment)
+  )
+}
+
+export function normalizeWorkBuddyEndpoint(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 512 || /[\r\n\0\s]/.test(trimmed)) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null
+    if (parsed.username || parsed.password) return null
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '')
+  } catch {
+    return null
+  }
+}
+
+function normalizeWorkBuddyAuthEnvHint(raw: unknown): WorkBuddyAuthEnvironment | null {
+  if (typeof raw !== 'string') return null
+  const lower = raw.trim().toLowerCase()
+  if (lower === 'internal' || lower === 'cn' || lower === 'wechat') return 'internal'
+  if (lower === 'external' || lower === 'intl' || lower === 'global') return 'external'
+  if (lower === 'ioa') return 'ioa'
+  if (lower === 'cloudhosted') return 'cloudhosted'
+  if (lower === 'selfhosted' || lower === 'enterprise') return 'selfhosted'
+  return null
+}
+
+function formatWorkBuddyEnvLabel(env: WorkBuddyAuthEnvironment | null): string | null {
+  return env ? WORKBUDDY_ENV_LABELS[env] : null
+}
+
+function extractSafeWorkBuddyAccountFields(rawAccount: unknown): {
+  label: string | null
+  enterpriseName: string | null
+  envHint: WorkBuddyAuthEnvironment | null
+} | null {
+  const rec = asRecord(rawAccount)
+  if (Object.keys(rec).length === 0) return null
+  // Strict allowlist only — never read, log, or forward `token` / `accessToken`
+  const nickname =
+    toNonEmptyString(rec.userNickname) ??
+    toNonEmptyString(rec.nickname) ??
+    toNonEmptyString(rec.userName) ??
+    toNonEmptyString(rec.userId) ??
+    toNonEmptyString(rec.uid)
+  const enterpriseName =
+    toNonEmptyString(rec.enterpriseName) ?? toNonEmptyString(rec.enterprise) ?? null
+  const envHint =
+    normalizeWorkBuddyAuthEnvHint(rec.type) ?? normalizeWorkBuddyAuthEnvHint(rec.authType)
+  if (!nickname && !enterpriseName && !envHint) return null
+  return {
+    label: nickname ?? null,
+    enterpriseName,
+    envHint
+  }
+}
+
+export function parseWorkBuddyAccountResponse(
+  rawInitResponse: unknown,
+  checkedAt: number
+): EngineAuthStatusItem {
+  const rec = asRecord(rawInitResponse)
+  const accountRaw = rec.account ?? rec.userInfo ?? rec.userinfo ?? null
+  const safe = accountRaw ? extractSafeWorkBuddyAccountFields(accountRaw) : null
+
+  if (!safe) {
+    return {
+      engine: 'workbuddy',
+      available: true,
+      state: 'unauthenticated',
+      authMethod: 'oauth',
+      supportsOfficialLogin: true,
+      supportsLogout: true,
+      message: 'WorkBuddy CLI 当前未登录，可直接选择国内版或海外版发起官方登录。',
+      checkedAt
+    }
+  }
+
+  const label = safe.label ?? 'WorkBuddy 账号'
+  const envLabel = formatWorkBuddyEnvLabel(safe.envHint)
+  const parts = [label]
+  if (envLabel) parts.push(envLabel)
+  if (safe.enterpriseName) parts.push(safe.enterpriseName)
+
+  return {
+    engine: 'workbuddy',
+    available: true,
+    state: 'authenticated',
+    authMethod: 'oauth',
+    accountLabel: label,
+    workspaceName: safe.enterpriseName,
+    authEnvironment: safe.envHint,
+    supportsOfficialLogin: true,
+    supportsLogout: true,
+    message: `已登录：${parts.join(' · ')}`,
+    checkedAt
+  }
+}
 
 export interface EngineAuthServiceOptions {
   runner?: ProbeCommandRunner
@@ -66,6 +195,7 @@ interface ActiveLoginHandle {
   snapshot: EngineLoginAttemptSnapshot
   codexClient?: JsonRpcStdioClient
   codexLoginId?: string | null
+  workbuddyRequestId?: string | null
   child?: ChildProcess
   timeoutTimer?: NodeJS.Timeout
   urlQuietTimer?: NodeJS.Timeout
@@ -287,10 +417,12 @@ function cloneAttempt(snapshot: EngineLoginAttemptSnapshot): EngineLoginAttemptS
  * - Codex: `codex app-server` (`capabilities.experimentalApi = false`, Invariant #4)
  *   `account/read`, `account/login/start`, `account/login/cancel`, `account/logout`.
  * - Antigravity: `agy login --status`, `agy login [--no-browser]`, `agy logout`.
- * - WorkBuddy: CLI availability check with honest terminal guidance.
+ * - WorkBuddy: `codebuddy --print --input-format stream-json --output-format stream-json`
+ *   official control protocol (`initialize`, `authenticate` with CN/Global/Enterprise site,
+ *   `control_cancel_request`, `logout`).
  *
  * Never reads, parses, stores, or mutates external credential files (`auth.json`,
- * `state.vscdb`, OS credential vaults, etc.).
+ * `state.vscdb`, OS credential vaults, etc.) and never retains or logs returned tokens.
  */
 export class EngineAuthService {
   private readonly runner: ProbeCommandRunner
@@ -311,6 +443,7 @@ export class EngineAuthService {
   private readonly loginEpochByEngine = new Map<EngineId, number>()
   private readonly activeControllers = new Set<AbortController>()
   private readonly shortLivedClients = new Set<JsonRpcStdioClient>()
+  private readonly shortLivedChildren = new Set<ChildProcess>()
   private readonly attempts = new Map<string, ActiveLoginHandle>()
   private disposed = false
 
@@ -324,6 +457,7 @@ export class EngineAuthService {
         spawn(command, args, {
           cwd: opts.cwd,
           windowsHide: opts.windowsHide,
+          ...(opts.env ? { env: opts.env } : {}),
           stdio: ['pipe', 'pipe', 'pipe']
         }))
     this.codexClientOptions = options.codexClientOptions
@@ -508,11 +642,170 @@ export class EngineAuthService {
     }
   }
 
-  private async probeWorkBuddyStatus(): Promise<EngineAuthStatusItem> {
-    const checkedAt = this.now()
-    const spec =
+  private resolveWorkBuddySpec(): WorkBuddyLaunchSpec | null {
+    return (
       this.resolveWorkBuddyCliFn?.() ??
       resolveWorkBuddyCli({ customPath: this.getWorkBuddyCliPath?.() ?? null })
+    )
+  }
+
+  private spawnWorkBuddyControlProcess(spec: WorkBuddyLaunchSpec): ChildProcess {
+    return this.spawnFn(spec.command, [...spec.argsPrefix, ...WORKBUDDY_STREAM_JSON_ARGS], {
+      cwd: os.tmpdir(),
+      windowsHide: true,
+      env: { ...process.env, ...spec.env }
+    })
+  }
+
+  private async runWorkBuddyControlSequence(
+    spec: WorkBuddyLaunchSpec,
+    requests: Array<{ requestId: string; request: Record<string, unknown> }>,
+    timeoutMs: number
+  ): Promise<Map<string, Record<string, unknown>>> {
+    if (this.disposed) {
+      throw new Error('EngineAuthService is disposed')
+    }
+    const child = this.spawnWorkBuddyControlProcess(spec)
+    this.shortLivedChildren.add(child)
+
+    return new Promise<Map<string, Record<string, unknown>>>((resolve, reject) => {
+      const results = new Map<string, Record<string, unknown>>()
+      let settled = false
+      let stdoutBuf = ''
+      let stderrBuf = ''
+      let nextStepIdx = 0
+
+      const cleanupAndFinish = (err?: Error) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        this.shortLivedChildren.delete(child)
+        const killPromise =
+          child.exitCode === null && !child.killed
+            ? terminateProcessTree(child.pid, () => {
+                try {
+                  child.kill()
+                } catch {
+                  // ignore
+                }
+              }).catch(() => {})
+            : Promise.resolve()
+        void killPromise.finally(() => {
+          if (err) reject(err)
+          else resolve(results)
+        })
+      }
+
+      const sendNext = () => {
+        const step = requests[nextStepIdx]
+        if (!step) {
+          cleanupAndFinish()
+          return
+        }
+        if (!child.stdin || child.stdin.destroyed) {
+          cleanupAndFinish(new Error('WorkBuddy 控制通道输入流已关闭。'))
+          return
+        }
+        try {
+          child.stdin.write(
+            `${JSON.stringify({
+              type: 'control_request',
+              request_id: step.requestId,
+              request: step.request
+            })}\n`
+          )
+        } catch (writeErr) {
+          cleanupAndFinish(
+            writeErr instanceof Error ? writeErr : new Error(String(writeErr))
+          )
+        }
+      }
+
+      const timer = setTimeout(() => {
+        cleanupAndFinish(new Error('WorkBuddy CLI 认证接口响应超时。'))
+      }, timeoutMs)
+      timer.unref?.()
+
+      child.stderr?.on('data', (chunk: Buffer | string) => {
+        if (settled) return
+        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+        if (text) stderrBuf = `${stderrBuf}${text}`.slice(-8_192)
+      })
+
+      child.stdout?.on('data', (chunk: Buffer | string) => {
+        if (settled) return
+        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+        if (!text) return
+        stdoutBuf += text
+        if (stdoutBuf.length > MAX_AUTH_STDOUT_BYTES) {
+          stdoutBuf = stdoutBuf.slice(-MAX_AUTH_STDOUT_BYTES)
+        }
+        let nlIdx = stdoutBuf.indexOf('\n')
+        while (nlIdx >= 0 && !settled) {
+          const line = stdoutBuf.slice(0, nlIdx).trim()
+          stdoutBuf = stdoutBuf.slice(nlIdx + 1)
+          nlIdx = stdoutBuf.indexOf('\n')
+          if (!line.startsWith('{')) continue
+          let parsed: Record<string, unknown>
+          try {
+            parsed = asRecord(JSON.parse(line))
+          } catch {
+            continue
+          }
+          if (parsed.type !== 'control_response') continue
+          const resp = asRecord(parsed.response)
+          const reqId = toNonEmptyString(resp.request_id)
+          const activeStep = requests[nextStepIdx]
+          if (!activeStep || reqId !== activeStep.requestId) continue
+
+          if (resp.subtype === 'success') {
+            results.set(reqId, asRecord(resp.response))
+            nextStepIdx += 1
+            sendNext()
+          } else {
+            const errText =
+              toNonEmptyString(resp.error) ??
+              toNonEmptyString(asRecord(resp.error).message) ??
+              'WorkBuddy CLI 返回认证错误'
+            cleanupAndFinish(new Error(errText))
+          }
+        }
+      })
+
+      child.once('error', (err) => {
+        cleanupAndFinish(err)
+      })
+
+      child.once('exit', (code, signal) => {
+        if (settled) return
+        cleanupAndFinish(
+          new Error(
+            sanitizeAuthMessage(
+              stderrBuf,
+              `WorkBuddy CLI 控制进程提前退出 (exit=${code ?? 'null'}${signal ? `, signal=${signal}` : ''})`
+            )
+          )
+        )
+      })
+
+      sendNext()
+    })
+  }
+
+  private async probeWorkBuddyStatus(): Promise<EngineAuthStatusItem> {
+    const checkedAt = this.now()
+    if (this.disposed) {
+      return {
+        engine: 'workbuddy',
+        available: false,
+        state: 'unknown',
+        supportsOfficialLogin: false,
+        supportsLogout: false,
+        message: '服务正在关闭。',
+        checkedAt
+      }
+    }
+    const spec = this.resolveWorkBuddySpec()
     if (!spec) {
       return {
         engine: 'workbuddy',
@@ -520,19 +813,32 @@ export class EngineAuthService {
         state: 'unavailable',
         supportsOfficialLogin: false,
         supportsLogout: false,
-        message: '未检测到 WorkBuddy / CodeBuddy CLI（可在设置页手动指定路径）。',
+        message: '未检测到 WorkBuddy / CodeBuddy CLI（可执行 npm i -g @tencent-ai/codebuddy-code 安装或在设置页指定路径）。',
         checkedAt
       }
     }
-    return {
-      engine: 'workbuddy',
-      available: true,
-      state: 'unknown',
-      authMethod: 'cli-interactive',
-      supportsOfficialLogin: false,
-      supportsLogout: false,
-      message: '已检测到 WorkBuddy CLI；其登录态由官方终端交互式 /login 管理，热重载可直接刷新空闲会话。',
-      checkedAt
+    try {
+      const responses = await this.runWorkBuddyControlSequence(
+        spec,
+        [{ requestId: 'init_1', request: { subtype: 'initialize' } }],
+        this.statusTimeoutMs
+      )
+      return parseWorkBuddyAccountResponse(responses.get('init_1'), checkedAt)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      const missing = isCommandNotFound(msg, '')
+      return {
+        engine: 'workbuddy',
+        available: !missing,
+        state: missing ? 'unavailable' : 'unknown',
+        authMethod: 'oauth',
+        supportsOfficialLogin: !missing,
+        supportsLogout: !missing,
+        message: missing
+          ? '未检测到 WorkBuddy / CodeBuddy CLI 可执行文件，请检查安装路径。'
+          : sanitizeAuthMessage(msg, '探测 WorkBuddy 登录状态失败，仍可尝试发起官方登录。'),
+        checkedAt
+      }
     }
   }
 
@@ -557,7 +863,7 @@ export class EngineAuthService {
     if (input.engine === 'agy') {
       return this.startAgyLogin(input, epoch)
     }
-    throw new Error('WorkBuddy 暂不提供非交互式官方登录接口，请在集成终端执行 codebuddy 后运行 /login。')
+    return this.startWorkBuddyLogin(input, epoch)
   }
 
   private bumpLoginEpoch(engine: EngineId): number {
@@ -686,10 +992,39 @@ export class EngineAuthService {
       }
     }
 
-    return {
-      engine: 'workbuddy',
-      ok: false,
-      message: 'WorkBuddy 暂不提供官方 CLI 登出命令，请在其官方终端内操作。'
+    const spec = this.resolveWorkBuddySpec()
+    if (!spec) {
+      return {
+        engine: 'workbuddy',
+        ok: false,
+        message: '未检测到 WorkBuddy / CodeBuddy CLI，无法执行退出登录。'
+      }
+    }
+    try {
+      await this.runWorkBuddyControlSequence(
+        spec,
+        [
+          { requestId: 'init_1', request: { subtype: 'initialize' } },
+          { requestId: 'logout_1', request: { subtype: 'logout' } }
+        ],
+        this.statusTimeoutMs
+      )
+      this.clearCache('workbuddy')
+      this.onAuthChanged?.('workbuddy')
+      return {
+        engine: 'workbuddy',
+        ok: true,
+        message: 'WorkBuddy CLI 已通过官方协议退出登录并清除本地凭证。'
+      }
+    } catch (err) {
+      return {
+        engine: 'workbuddy',
+        ok: false,
+        message: sanitizeAuthMessage(
+          err instanceof Error ? err.message : String(err),
+          'WorkBuddy 退出登录失败。'
+        )
+      }
     }
   }
 
@@ -1016,6 +1351,304 @@ export class EngineAuthService {
     return cloneAttempt(handle.snapshot)
   }
 
+  private async startWorkBuddyLogin(
+    input: EngineLoginStartInput,
+    epoch: number
+  ): Promise<EngineLoginAttemptSnapshot> {
+    const method: EngineLoginFlowMethod = input.method ?? 'browser'
+    if (method !== 'browser') {
+      throw new Error('WorkBuddy 官方登录请使用浏览器 OAuth 流程（可选国内版、海外版或企业专有域）。')
+    }
+
+    const rawEnv = input.workbuddyEnvironment
+    if (rawEnv !== undefined && !isWorkBuddyAuthEnvironment(rawEnv)) {
+      throw new Error('无效的 WorkBuddy 站点环境参数。')
+    }
+    const targetEnv: WorkBuddyAuthEnvironment = rawEnv ?? 'internal'
+    let normalizedEndpoint: string | null = null
+    if (targetEnv === 'selfhosted') {
+      normalizedEndpoint = normalizeWorkBuddyEndpoint(input.workbuddyEndpoint)
+      if (!normalizedEndpoint) {
+        throw new Error('请输入有效的企业专有域地址（例如 https://codebuddy.example.com）。')
+      }
+    }
+
+    const spec = this.resolveWorkBuddySpec()
+    if (!spec) {
+      throw new Error(
+        '未检测到 WorkBuddy / CodeBuddy CLI。请先运行 npm i -g @tencent-ai/codebuddy-code 安装或在设置页指定 CLI 路径。'
+      )
+    }
+
+    const envLabel = WORKBUDDY_ENV_LABELS[targetEnv]
+    const attemptId = crypto.randomUUID()
+    const startedAt = this.now()
+    const handle: ActiveLoginHandle = {
+      snapshot: {
+        attemptId,
+        engine: 'workbuddy',
+        method: 'browser',
+        status: 'pending',
+        message: `正在向 WorkBuddy CLI 请求「${envLabel}」官方登录链接…`,
+        startedAt,
+        updatedAt: startedAt
+      },
+      outputBuffer: '',
+      settled: false
+    }
+    this.attempts.set(attemptId, handle)
+
+    if (this.disposed || this.getLoginEpoch('workbuddy') !== epoch) {
+      await this.finalizeAttempt(handle, 'cancelled', {
+        message: '已被新的登录或登出请求替代。'
+      })
+      return cloneAttempt(handle.snapshot)
+    }
+
+    let child: ChildProcess
+    try {
+      child = this.spawnWorkBuddyControlProcess(spec)
+    } catch (err) {
+      await this.finalizeAttempt(handle, 'failed', {
+        error: sanitizeAuthMessage(
+          err instanceof Error ? err.message : String(err),
+          '启动 WorkBuddy CLI 官方登录进程失败。'
+        )
+      })
+      return cloneAttempt(handle.snapshot)
+    }
+
+    handle.child = child
+    this.armAttemptTimeout(handle)
+
+    const authRequestId = 'auth_1'
+    let stdoutBuf = ''
+    let authSent = false
+
+    const sendControl = (payload: Record<string, unknown>): boolean => {
+      if (handle.settled || !child.stdin || child.stdin.destroyed) return false
+      try {
+        child.stdin.write(`${JSON.stringify(payload)}\n`)
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    const completeFromUserinfo = (rawUserinfo: unknown) => {
+      const safe = extractSafeWorkBuddyAccountFields(rawUserinfo)
+      const who = safe?.label ? `（${safe.label}）` : ''
+      this.clearCache('workbuddy')
+      this.onAuthChanged?.('workbuddy')
+      void this.finalizeAttempt(handle, 'completed', {
+        message: `WorkBuddy「${envLabel}」官方登录已完成${who}，正在重载空闲进程并刷新模型列表。`
+      })
+    }
+
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      if (handle.settled) return
+      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+      if (text) handle.outputBuffer = `${handle.outputBuffer}${text}`.slice(-8_192)
+    })
+
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      if (handle.settled) return
+      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+      if (!text) return
+      stdoutBuf += text
+      if (stdoutBuf.length > MAX_AUTH_STDOUT_BYTES) {
+        stdoutBuf = stdoutBuf.slice(-MAX_AUTH_STDOUT_BYTES)
+      }
+
+      let nlIdx = stdoutBuf.indexOf('\n')
+      while (nlIdx >= 0 && !handle.settled) {
+        const line = stdoutBuf.slice(0, nlIdx).trim()
+        stdoutBuf = stdoutBuf.slice(nlIdx + 1)
+        nlIdx = stdoutBuf.indexOf('\n')
+        if (!line.startsWith('{')) continue
+        let msg: Record<string, unknown>
+        try {
+          msg = asRecord(JSON.parse(line))
+        } catch {
+          continue
+        }
+
+        if (msg.type === 'control_response') {
+          const resp = asRecord(msg.response)
+          const reqId = toNonEmptyString(resp.request_id)
+
+          if (reqId === 'init_1' && !authSent) {
+            if (resp.subtype !== 'success') {
+              const errMsg =
+                toNonEmptyString(resp.error) ?? 'WorkBuddy CLI 初始化认证通道失败。'
+              void this.finalizeAttempt(handle, 'failed', {
+                error: sanitizeAuthMessage(errMsg, 'WorkBuddy CLI 初始化认证通道失败。')
+              })
+              return
+            }
+            if (this.disposed || this.getLoginEpoch('workbuddy') !== epoch) {
+              void this.finalizeAttempt(handle, 'cancelled', {
+                message: '已被新的登录或登出请求替代。'
+              })
+              return
+            }
+            authSent = true
+            handle.workbuddyRequestId = authRequestId
+            const authReq: Record<string, unknown> =
+              targetEnv === 'selfhosted'
+                ? { subtype: 'authenticate', endpoint: normalizedEndpoint }
+                : { subtype: 'authenticate', environment: targetEnv }
+            const sent = sendControl({
+              type: 'control_request',
+              request_id: authRequestId,
+              request: authReq
+            })
+            if (!sent) {
+              void this.finalizeAttempt(handle, 'failed', {
+                error: '向 WorkBuddy CLI 发送登录请求失败。'
+              })
+            }
+            continue
+          }
+
+          if (reqId === authRequestId) {
+            if (resp.subtype === 'success') {
+              const body = asRecord(resp.response)
+              if (body.success === false) {
+                const errObj = asRecord(body.error)
+                void this.finalizeAttempt(handle, 'failed', {
+                  error: sanitizeAuthMessage(
+                    toNonEmptyString(errObj.message) ?? '',
+                    `WorkBuddy「${envLabel}」登录未完成。`
+                  )
+                })
+              } else {
+                completeFromUserinfo(body.userinfo ?? body.account)
+              }
+            } else {
+              const errMsg =
+                toNonEmptyString(resp.error) ??
+                toNonEmptyString(asRecord(resp.error).message) ??
+                ''
+              void this.finalizeAttempt(handle, 'failed', {
+                error: sanitizeAuthMessage(errMsg, `WorkBuddy「${envLabel}」登录失败或已超时。`)
+              })
+            }
+          }
+          continue
+        }
+
+        if (msg.type === 'control_request') {
+          const req = asRecord(msg.request)
+          const subtype = toNonEmptyString(req.subtype)
+          const incomingReqId = toNonEmptyString(msg.request_id)
+
+          if (subtype === 'auth_url_callback') {
+            const authState = asRecord(req.authState)
+            const rawUrl = toNonEmptyString(authState.authUrl)
+            if (rawUrl) {
+              try {
+                const parsed = new URL(rawUrl)
+                if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+                  handle.snapshot.authUrl = parsed.toString()
+                  handle.snapshot.message = `已在浏览器发起 WorkBuddy「${envLabel}」官方授权；如未自动打开或需切换浏览器账号，可点击下方按钮打开或复制链接。`
+                  handle.snapshot.updatedAt = this.now()
+                  handle.authUrlLocked = true
+                }
+              } catch {
+                // ignore malformed URL
+              }
+            }
+            if (incomingReqId) {
+              sendControl({
+                type: 'control_response',
+                response: { subtype: 'success', request_id: incomingReqId, response: {} }
+              })
+            }
+            continue
+          }
+
+          if (subtype === 'auth_result_callback') {
+            if (incomingReqId) {
+              sendControl({
+                type: 'control_response',
+                response: { subtype: 'success', request_id: incomingReqId, response: {} }
+              })
+            }
+            if (req.success === true) {
+              completeFromUserinfo(req.userinfo)
+            } else {
+              const errObj = asRecord(req.error)
+              const errType = toNonEmptyString(errObj.type)
+              if (errType === 'cancelled') {
+                void this.finalizeAttempt(handle, 'cancelled', {
+                  message: '已取消本次 WorkBuddy 登录。'
+                })
+              } else {
+                void this.finalizeAttempt(handle, 'failed', {
+                  error: sanitizeAuthMessage(
+                    toNonEmptyString(errObj.message) ?? '',
+                    `WorkBuddy「${envLabel}」登录未完成。`
+                  )
+                })
+              }
+            }
+          }
+        }
+      }
+    })
+
+    child.once('error', (err) => {
+      void this.finalizeAttempt(handle, 'failed', {
+        error: sanitizeAuthMessage(err.message, '启动 WorkBuddy CLI 进程失败。')
+      })
+    })
+
+    let exitFinalized = false
+    const settleFromExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (exitFinalized || handle.settled) return
+      exitFinalized = true
+      if (handle.exitDrainTimer) {
+        clearTimeout(handle.exitDrainTimer)
+        handle.exitDrainTimer = undefined
+      }
+      void this.finalizeAttempt(handle, 'failed', {
+        error: sanitizeAuthMessage(
+          handle.outputBuffer,
+          `WorkBuddy 登录进程意外退出 (exit=${code ?? 'null'}${signal ? `, signal=${signal}` : ''})。`
+        )
+      })
+    }
+
+    child.once('close', (code, signal) => {
+      settleFromExit(code, signal)
+    })
+
+    child.once('exit', (code, signal) => {
+      if (exitFinalized || handle.settled) return
+      handle.exitDrainTimer = setTimeout(() => {
+        handle.exitDrainTimer = undefined
+        settleFromExit(code, signal)
+      }, 40)
+      handle.exitDrainTimer.unref?.()
+    })
+
+    const initSent = sendControl({
+      type: 'control_request',
+      request_id: 'init_1',
+      request: { subtype: 'initialize' }
+    })
+    if (!initSent) {
+      await this.finalizeAttempt(handle, 'failed', {
+        error: '无法初始化 WorkBuddy CLI 官方登录通道。'
+      })
+      return cloneAttempt(handle.snapshot)
+    }
+
+    await this.waitBrieflyForUrlOrSettle(handle, 3500)
+    return cloneAttempt(handle.snapshot)
+  }
+
   private waitBrieflyForUrlOrSettle(handle: ActiveLoginHandle, maxWaitMs: number): Promise<void> {
     if (handle.settled || handle.authUrlLocked) return Promise.resolve()
     return new Promise<void>((resolve) => {
@@ -1082,8 +1715,19 @@ export class EngineAuthService {
     }
 
     const child = handle.child
+    const workbuddyReqId = handle.workbuddyRequestId
     handle.child = undefined
+    handle.workbuddyRequestId = undefined
     if (child && child.exitCode === null && !child.killed) {
+      if (workbuddyReqId && status !== 'completed' && child.stdin && !child.stdin.destroyed) {
+        try {
+          child.stdin.write(
+            `${JSON.stringify({ type: 'control_cancel_request', request_id: workbuddyReqId })}\n`
+          )
+        } catch {
+          // ignore write error on dying stdin
+        }
+      }
       await terminateProcessTree(child.pid, () => {
         try {
           child.kill()
@@ -1179,9 +1823,22 @@ export class EngineAuthService {
     this.activeControllers.clear()
     const clients = [...this.shortLivedClients]
     this.shortLivedClients.clear()
+    const shortChildren = [...this.shortLivedChildren]
+    this.shortLivedChildren.clear()
     const attempts = [...this.attempts.values()]
     await Promise.allSettled([
       ...clients.map((c) => c.kill().catch(() => {})),
+      ...shortChildren.map((child) =>
+        child.exitCode === null && !child.killed
+          ? terminateProcessTree(child.pid, () => {
+              try {
+                child.kill()
+              } catch {
+                // ignore
+              }
+            }).catch(() => {})
+          : Promise.resolve()
+      ),
       ...attempts.map((h) =>
         this.finalizeAttempt(h, 'cancelled', {
           message: '工作台正在关闭。',
@@ -1205,6 +1862,16 @@ export class EngineAuthService {
       }
     }
     this.shortLivedClients.clear()
+    for (const child of this.shortLivedChildren) {
+      if (child.exitCode === null && !child.killed) {
+        try {
+          terminateProcessTreeSync(child.pid)
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.shortLivedChildren.clear()
     for (const handle of this.attempts.values()) {
       if (handle.timeoutTimer) {
         clearTimeout(handle.timeoutTimer)

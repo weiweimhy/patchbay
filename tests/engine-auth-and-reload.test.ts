@@ -9,6 +9,7 @@ import type { EngineId } from '@shared/events'
 import type { RemoteGatewayConfig } from '@shared/gateway'
 import type { JsonRpcStdioChildProcess } from '@core/adapters/JsonRpcStdioClient'
 import type { IAgentAdapter } from '@core/adapters/types'
+import type { WorkBuddyLaunchSpec } from '@core/adapters/workbuddy/workbuddyCliLocator'
 import { RemotePolicyGuard } from '@core/gateway/RemotePolicyGuard'
 import { createPatchbayPaths } from '@core/paths'
 import { AgyQuotaService } from '@core/services/AgyQuotaService'
@@ -17,8 +18,10 @@ import {
   EngineAuthService,
   extractAuthUrlFromStream,
   extractFirstAuthUrl,
+  normalizeWorkBuddyEndpoint,
   parseAgyLoginStatusOutput,
-  parseCodexAccountResponse
+  parseCodexAccountResponse,
+  parseWorkBuddyAccountResponse
 } from '@core/services/EngineAuthService'
 import { PatchbayCore } from '@core/services/PatchbayCore'
 import { searchSettingsCatalog } from '@renderer/utils/settingsHelpers'
@@ -572,6 +575,218 @@ describe('EngineAuthService parsers & official protocol flows', () => {
       expect(keyAttempt.status).toBe('failed')
       expect(keyAttempt.error).not.toContain('raw-custom-key-987654321')
       expect(keyAttempt.error).toContain('[REDACTED]')
+    } finally {
+      await svc.dispose()
+    }
+  })
+
+  it('parses WorkBuddy stream-json account payload for CN/Global/unauthenticated without exposing tokens', () => {
+    const cn = parseWorkBuddyAccountResponse(
+      {
+        account: {
+          uid: 'u_cn_1',
+          userNickname: '张三',
+          type: 'internal',
+          enterpriseName: '演示研发组',
+          token: 'wb-secret-token-must-never-leak'
+        }
+      },
+      3000
+    )
+    expect(cn.state).toBe('authenticated')
+    expect(cn.accountLabel).toBe('张三')
+    expect(cn.authEnvironment).toBe('internal')
+    expect(cn.workspaceName).toBe('演示研发组')
+    expect(cn.supportsOfficialLogin).toBe(true)
+    expect(cn.supportsLogout).toBe(true)
+    expect(cn.message).toContain('国内版')
+    expect(JSON.stringify(cn)).not.toContain('wb-secret-token-must-never-leak')
+
+    const intl = parseWorkBuddyAccountResponse(
+      {
+        account: {
+          uid: 'u_ext_1',
+          nickname: 'alice',
+          type: 'external',
+          accessToken: 'wb-intl-secret-999'
+        }
+      },
+      3001
+    )
+    expect(intl.state).toBe('authenticated')
+    expect(intl.authEnvironment).toBe('external')
+    expect(intl.message).toContain('海外版')
+    expect(JSON.stringify(intl)).not.toContain('wb-intl-secret-999')
+
+    const unauth = parseWorkBuddyAccountResponse({ account: null }, 3002)
+    expect(unauth.state).toBe('unauthenticated')
+    expect(unauth.supportsOfficialLogin).toBe(true)
+    expect(unauth.supportsLogout).toBe(true)
+
+    expect(normalizeWorkBuddyEndpoint('https://cb.corp.example/')).toBe('https://cb.corp.example')
+    expect(normalizeWorkBuddyEndpoint('javascript:alert(1)')).toBeNull()
+    expect(normalizeWorkBuddyEndpoint('https://user:pass@cb.corp.example')).toBeNull()
+    expect(normalizeWorkBuddyEndpoint('https://cb.corp.example\nfoo')).toBeNull()
+  })
+
+  it('supports WorkBuddy official stream-json status probe, CN/Global/selfhosted login, cancel, and logout', async () => {
+    const fakeSpec: WorkBuddyLaunchSpec = {
+      command: 'node',
+      argsPrefix: ['fake-codebuddy.js'],
+      acpArgs: ['--acp', '--acp-transport', 'stdio'],
+      versionArgs: ['--version'],
+      env: { CODEBUDDY_SKIP_GIT_BASH_CHECK: '1' },
+      displayPath: 'fake-codebuddy.js',
+      variant: 'standalone',
+      source: 'path'
+    }
+    const receivedControls: Array<Record<string, unknown>> = []
+    let activeLoginChild: FakeJsonRpcChild | null = null
+    let signedInAccount: Record<string, unknown> | null = null
+    const authChanged: EngineId[] = []
+
+    const svc = new EngineAuthService({
+      resolveWorkBuddyCliFn: () => fakeSpec,
+      spawnFn: () => {
+        const child = new FakeJsonRpcChild((msg, c) => {
+          receivedControls.push(msg)
+          if (msg.type === 'control_request') {
+            const req = (msg.request ?? {}) as Record<string, unknown>
+            const reqId = String(msg.request_id)
+            if (req.subtype === 'initialize') {
+              c.sendStdout({
+                type: 'control_response',
+                response: {
+                  subtype: 'success',
+                  request_id: reqId,
+                  response: { account: signedInAccount, models: [] }
+                }
+              })
+            } else if (req.subtype === 'authenticate') {
+              activeLoginChild = c
+              const targetUrl =
+                req.environment === 'internal'
+                  ? 'https://copilot.tencent.com/login?state=cn123'
+                  : req.endpoint
+                    ? `${String(req.endpoint)}/login?state=ent123`
+                    : 'https://codebuddy.ai/login?state=intl123'
+              c.sendStdout({
+                type: 'control_request',
+                request_id: 'auth_url_1',
+                request: {
+                  subtype: 'auth_url_callback',
+                  authState: { state: 's1', authUrl: targetUrl }
+                }
+              })
+            } else if (req.subtype === 'logout') {
+              signedInAccount = null
+              c.sendStdout({
+                type: 'control_response',
+                response: {
+                  subtype: 'success',
+                  request_id: reqId,
+                  response: { success: true }
+                }
+              })
+            }
+          }
+        })
+        return child as unknown as ChildProcess
+      },
+      onAuthChanged: (eng) => authChanged.push(eng)
+    })
+
+    try {
+      // 1) Initial unauthenticated status probe
+      const [initial] = await svc.getStatus({ engines: ['workbuddy'] })
+      expect(initial.state).toBe('unauthenticated')
+      expect(initial.supportsOfficialLogin).toBe(true)
+
+      // 2) CN (internal) login -> URL callback -> auth_result_callback
+      const cnAttempt = await svc.startLogin({
+        engine: 'workbuddy',
+        method: 'browser',
+        workbuddyEnvironment: 'internal'
+      })
+      expect(cnAttempt.status).toBe('pending')
+      expect(cnAttempt.authUrl).toBe('https://copilot.tencent.com/login?state=cn123')
+
+      signedInAccount = {
+        uid: 'u_cn',
+        userNickname: '测试账号',
+        type: 'internal',
+        token: 'secret-never-shown'
+      }
+      activeLoginChild!.sendStdout({
+        type: 'control_request',
+        request_id: 'auth_result_1',
+        request: {
+          subtype: 'auth_result_callback',
+          success: true,
+          userinfo: signedInAccount
+        }
+      })
+
+      await vi.waitFor(() => {
+        expect(svc.getAttempt(cnAttempt.attemptId)?.status).toBe('completed')
+      })
+      expect(svc.getAttempt(cnAttempt.attemptId)?.message).toContain('国内版')
+      expect(svc.getAttempt(cnAttempt.attemptId)?.message).not.toContain('secret-never-shown')
+      expect(authChanged).toContain('workbuddy')
+
+      // 3) Re-probe sees authenticated CN account
+      const [authed] = await svc.getStatus({ engines: ['workbuddy'], forceRefresh: true })
+      expect(authed.state).toBe('authenticated')
+      expect(authed.accountLabel).toBe('测试账号')
+      expect(authed.authEnvironment).toBe('internal')
+
+      // 4) Global (external) login & cancellation sends control_cancel_request
+      const intlAttempt = await svc.startLogin({
+        engine: 'workbuddy',
+        method: 'browser',
+        workbuddyEnvironment: 'external'
+      })
+      expect(intlAttempt.status).toBe('pending')
+      expect(intlAttempt.authUrl).toBe('https://codebuddy.ai/login?state=intl123')
+      const cancelled = await svc.cancelLogin(intlAttempt.attemptId)
+      expect(cancelled?.status).toBe('cancelled')
+      expect(
+        receivedControls.some(
+          (m) => m.type === 'control_cancel_request' && m.request_id === 'auth_1'
+        )
+      ).toBe(true)
+
+      // 5) Enterprise selfhosted validates endpoint and passes endpoint without environment
+      await expect(
+        svc.startLogin({
+          engine: 'workbuddy',
+          method: 'browser',
+          workbuddyEnvironment: 'selfhosted',
+          workbuddyEndpoint: 'not-a-url'
+        })
+      ).rejects.toThrow(/企业专有域/)
+
+      const entAttempt = await svc.startLogin({
+        engine: 'workbuddy',
+        method: 'browser',
+        workbuddyEnvironment: 'selfhosted',
+        workbuddyEndpoint: 'https://cb.corp.example/'
+      })
+      expect(entAttempt.authUrl).toBe('https://cb.corp.example/login?state=ent123')
+      const entAuthReq = receivedControls.find(
+        (m) =>
+          m.type === 'control_request' &&
+          (m.request as Record<string, unknown>)?.endpoint === 'https://cb.corp.example'
+      )
+      expect(entAuthReq).toBeDefined()
+      expect((entAuthReq?.request as Record<string, unknown>)?.environment).toBeUndefined()
+      await svc.cancelLogin(entAttempt.attemptId)
+
+      // 6) Official logout clears session
+      const out = await svc.logout('workbuddy')
+      expect(out.ok).toBe(true)
+      const [afterLogout] = await svc.getStatus({ engines: ['workbuddy'], forceRefresh: true })
+      expect(afterLogout.state).toBe('unauthenticated')
     } finally {
       await svc.dispose()
     }
