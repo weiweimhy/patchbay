@@ -659,6 +659,10 @@ async function parseAgyTranscriptByStep(
 ): Promise<{ createdAtMs: number | null; byStep: Map<number, ScannedUsageEvent> }> {
   const byStep = new Map<number, ScannedUsageEvent>()
   let createdAtMs: number | null = null
+  const st = await safeStat(filePath)
+  if (!st || !st.isFile() || st.size > MAX_SINGLE_FILE_BYTES) {
+    return { createdAtMs, byStep }
+  }
   const stream = fs.createReadStream(filePath, { encoding: 'utf8' })
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity })
   let lineIdx = 0
@@ -1342,6 +1346,7 @@ export class LocalUsageScannerService {
   private readonly cacheFilePath: string | null
   private readonly convCache = new Map<string, CachedConvEntry>()
   private diskCacheLoaded = false
+  private diskCacheLoadPromise: Promise<void> | null = null
 
   constructor(options: LocalUsageScannerOptions = {}) {
     const defaults = defaultRoots()
@@ -1361,56 +1366,69 @@ export class LocalUsageScannerService {
     }
   }
 
-  private ensureDiskCacheLoaded(): void {
+  private async ensureDiskCacheLoadedAsync(): Promise<void> {
     if (this.diskCacheLoaded || !this.cacheFilePath) return
-    this.diskCacheLoaded = true
-    try {
-      if (!fs.existsSync(this.cacheFilePath)) return
-      const raw = fs.readFileSync(this.cacheFilePath, 'utf8')
-      const parsed = JSON.parse(raw) as DiskCachePayload
-      if (!parsed || parsed.version !== 1 || !parsed.entries || typeof parsed.entries !== 'object') {
-        return
-      }
-      for (const [key, entry] of Object.entries(parsed.entries)) {
-        if (!entry || typeof entry.fp !== 'string' || !Array.isArray(entry.e)) continue
-        const events: ScannedUsageEvent[] = entry.e.map((t) => ({
-          ts: t[0],
-          model: t[1],
-          displayName: t[2],
-          inputTokens: t[3],
-          outputTokens: t[4],
-          cachedReadTokens: t[5],
-          cachedWriteTokens: t[6],
-          reasoningTokens: t[7],
-          totalTokens: t[8],
-          messageId: t[9],
-          dedupKey: t[10],
-          ...(t[11] ? { codexSig: t[11] } : {})
-        }))
-        this.putCache(key, {
-          fingerprint: entry.fp,
-          createdAtMs: entry.c,
-          latestTurnMs: entry.l,
-          projectKey: entry.pk,
-          projectName: entry.pn,
-          projectPath: entry.pp,
-          codexParentId: entry.cp,
-          codexThreadId: entry.ct,
-          codexParentResolution: entry.cr,
-          hasDbSource: Boolean(entry.db),
-          events
-        })
-      }
-    } catch {
-      // Corrupt cache is safely discarded
+    if (this.diskCacheLoadPromise) {
+      await this.diskCacheLoadPromise
+      return
     }
+    const filePath = this.cacheFilePath
+    let loadTask: Promise<void> | null = null
+    loadTask = (async () => {
+      try {
+        const raw = await fs.promises.readFile(filePath, 'utf8')
+        const parsed = JSON.parse(raw) as DiskCachePayload
+        if (!parsed || parsed.version !== 1 || !parsed.entries || typeof parsed.entries !== 'object') {
+          return
+        }
+        for (const [key, entry] of Object.entries(parsed.entries)) {
+          if (!entry || typeof entry.fp !== 'string' || !Array.isArray(entry.e)) continue
+          const events: ScannedUsageEvent[] = entry.e.map((t) => ({
+            ts: t[0],
+            model: t[1],
+            displayName: t[2],
+            inputTokens: t[3],
+            outputTokens: t[4],
+            cachedReadTokens: t[5],
+            cachedWriteTokens: t[6],
+            reasoningTokens: t[7],
+            totalTokens: t[8],
+            messageId: t[9],
+            dedupKey: t[10],
+            ...(t[11] ? { codexSig: t[11] } : {})
+          }))
+          this.putCache(key, {
+            fingerprint: entry.fp,
+            createdAtMs: entry.c,
+            latestTurnMs: entry.l,
+            projectKey: entry.pk,
+            projectName: entry.pn,
+            projectPath: entry.pp,
+            codexParentId: entry.cp,
+            codexThreadId: entry.ct,
+            codexParentResolution: entry.cr,
+            hasDbSource: Boolean(entry.db),
+            events
+          })
+        }
+      } catch {
+        // Missing or corrupt cache is safely discarded
+      } finally {
+        this.diskCacheLoaded = true
+        if (this.diskCacheLoadPromise === loadTask) {
+          this.diskCacheLoadPromise = null
+        }
+      }
+    })()
+    this.diskCacheLoadPromise = loadTask
+    await loadTask
   }
 
-  private persistDiskCache(): void {
+  private async persistDiskCacheAsync(): Promise<void> {
     if (!this.cacheFilePath) return
     try {
       const dir = path.dirname(this.cacheFilePath)
-      fs.mkdirSync(dir, { recursive: true })
+      await fs.promises.mkdir(dir, { recursive: true })
       const entries: Record<string, DiskCacheEntry> = {}
       for (const [key, val] of this.convCache.entries()) {
         entries[key] = {
@@ -1457,9 +1475,9 @@ export class LocalUsageScannerService {
         }
       }
       const payload: DiskCachePayload = { version: 1, entries }
-      const tmpPath = `${this.cacheFilePath}.tmp-${process.pid}-${Date.now()}`
-      fs.writeFileSync(tmpPath, JSON.stringify(payload), 'utf8')
-      fs.renameSync(tmpPath, this.cacheFilePath)
+      const tmpPath = `${this.cacheFilePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      await fs.promises.writeFile(tmpPath, JSON.stringify(payload), 'utf8')
+      await fs.promises.rename(tmpPath, this.cacheFilePath)
     } catch {
       // Cache persistence is best-effort
     }
@@ -1471,7 +1489,7 @@ export class LocalUsageScannerService {
       this.convCache.clear()
       this.diskCacheLoaded = true
     } else {
-      this.ensureDiskCacheLoaded()
+      await this.ensureDiskCacheLoadedAsync()
     }
 
     const selectedSources: LocalUsageSourceId[] =
@@ -1562,7 +1580,7 @@ export class LocalUsageScannerService {
     }
 
     if (cacheDirty) {
-      this.persistDiskCache()
+      await this.persistDiskCacheAsync()
     }
 
     // Order Antigravity conversations in deterministic ancestry/age order before global message_id dedup
@@ -2247,6 +2265,11 @@ export class LocalUsageScannerService {
           hasDbSource: entry.hasDbSource,
           events: entry.events
         })
+
+        // Yield frequently while reading synchronous SQLite/Protobuf files so Electron main stays responsive.
+        if (dbInfo && !cached) {
+          await yieldEventLoop()
+        }
       }
 
       if (i + SCAN_BATCH_SIZE < sortedIds.length) {
@@ -2299,6 +2322,66 @@ export class LocalUsageScannerService {
     const records: ScannedConversationRecord[] = []
     let skippedFiles = 0
     let cacheDirty = false
+    const deferredFiles: Array<{
+      filePath: string
+      mtimeMs: number
+      cacheKey: string
+      fingerprint: string
+    }> = []
+
+    const pushCodexRecord = (filePath: string, entry: CachedConvEntry): void => {
+      records.push({
+        sourceId: 'codex-cli',
+        engine: 'codex',
+        conversationId: entry.codexThreadId ?? filePath,
+        projectKey: entry.projectKey || UNASSIGNED_WORKSPACE_KEY,
+        projectName: entry.projectName || UNASSIGNED_WORKSPACE_NAME,
+        projectPath: entry.projectPath || '',
+        parentConversationId: entry.codexParentId ?? '',
+        nestingDepth: entry.codexParentId ? 1 : 0,
+        createdAtMs: entry.createdAtMs,
+        latestTurnMs: entry.latestTurnMs,
+        hasDbSource: false,
+        events: entry.events,
+        codexParentId: entry.codexParentId,
+        codexThreadId: entry.codexThreadId,
+        codexParentResolution: entry.codexParentResolution
+      })
+    }
+
+    const loadCodexFileEntry = async (
+      filePath: string,
+      mtimeMs: number,
+      cacheKey: string,
+      fingerprint: string
+    ): Promise<CachedConvEntry | null> => {
+      const cached = this.convCache.get(cacheKey)
+      if (cached && cached.fingerprint === fingerprint) {
+        return cached
+      }
+      try {
+        const parsed = await parseCodexRolloutFile(filePath, mtimeMs)
+        const entry: CachedConvEntry = {
+          fingerprint,
+          createdAtMs: parsed.createdAtMs,
+          latestTurnMs: parsed.latestTurnMs,
+          projectKey: parsed.workspace.workspaceKey,
+          projectName: parsed.workspace.workspaceName,
+          projectPath: parsed.workspace.workspacePath,
+          codexParentId: parsed.parentId,
+          codexThreadId: parsed.threadId,
+          codexParentResolution: parsed.parentResolution,
+          hasDbSource: false,
+          events: parsed.events
+        }
+        this.putCache(cacheKey, entry)
+        cacheDirty = true
+        return entry
+      } catch {
+        skippedFiles += 1
+        return null
+      }
+    }
 
     for (let i = 0; i < files.length; i += SCAN_BATCH_SIZE) {
       const batch = files.slice(i, i + SCAN_BATCH_SIZE)
@@ -2319,57 +2402,80 @@ export class LocalUsageScannerService {
           (!cached || cached.fingerprint !== fingerprint) &&
           mtimeMs < fromTs - MTIME_SAFETY_MARGIN_MS
         ) {
+          deferredFiles.push({ filePath, mtimeMs, cacheKey, fingerprint })
           continue
         }
 
-        let entry: CachedConvEntry
-        if (cached && cached.fingerprint === fingerprint) {
-          entry = cached
-        } else {
-          try {
-            const parsed = await parseCodexRolloutFile(filePath, mtimeMs)
-            entry = {
-              fingerprint,
-              createdAtMs: parsed.createdAtMs,
-              latestTurnMs: parsed.latestTurnMs,
-              projectKey: parsed.workspace.workspaceKey,
-              projectName: parsed.workspace.workspaceName,
-              projectPath: parsed.workspace.workspacePath,
-              codexParentId: parsed.parentId,
-              codexThreadId: parsed.threadId,
-              codexParentResolution: parsed.parentResolution,
-              hasDbSource: false,
-              events: parsed.events
-            }
-            this.putCache(cacheKey, entry)
-            cacheDirty = true
-          } catch {
-            skippedFiles += 1
-            continue
-          }
-        }
-
-        records.push({
-          sourceId: 'codex-cli',
-          engine: 'codex',
-          conversationId: entry.codexThreadId ?? filePath,
-          projectKey: entry.projectKey || UNASSIGNED_WORKSPACE_KEY,
-          projectName: entry.projectName || UNASSIGNED_WORKSPACE_NAME,
-          projectPath: entry.projectPath || '',
-          parentConversationId: entry.codexParentId ?? '',
-          nestingDepth: entry.codexParentId ? 1 : 0,
-          createdAtMs: entry.createdAtMs,
-          latestTurnMs: entry.latestTurnMs,
-          hasDbSource: false,
-          events: entry.events,
-          codexParentId: entry.codexParentId,
-          codexThreadId: entry.codexThreadId,
-          codexParentResolution: entry.codexParentResolution
-        })
+        const entry = await loadCodexFileEntry(filePath, mtimeMs, cacheKey, fingerprint)
+        if (!entry) continue
+        pushCodexRecord(filePath, entry)
       }
 
       if (i + SCAN_BATCH_SIZE < files.length) {
         await yieldEventLoop()
+      }
+    }
+
+    // Preserve global fork prefix deduplication when date filtering skipped older parent rollouts:
+    // selectively hydrate deferred parent files referenced by recently active forked threads.
+    if (deferredFiles.length > 0 && records.length > 0) {
+      const loadedThreadIds = new Set<string>()
+      const pendingParentIds = new Set<string>()
+      for (const rec of records) {
+        if (rec.codexThreadId) loadedThreadIds.add(rec.codexThreadId)
+      }
+      for (const rec of records) {
+        if (rec.codexParentId && !loadedThreadIds.has(rec.codexParentId)) {
+          pendingParentIds.add(rec.codexParentId)
+        }
+      }
+
+      const consumedDeferred = new Set<string>()
+      while (pendingParentIds.size > 0) {
+        const wanted = [...pendingParentIds]
+        pendingParentIds.clear()
+
+        // Fast pass: match Codex rollout filenames that contain the parent thread UUID
+        const matchedByName = deferredFiles.filter(
+          (item) =>
+            !consumedDeferred.has(item.filePath) &&
+            wanted.some((pid) => item.filePath.includes(pid))
+        )
+        const candidates =
+          matchedByName.length > 0
+            ? matchedByName
+            : deferredFiles.filter((item) => !consumedDeferred.has(item.filePath))
+        if (candidates.length === 0) break
+
+        let resolvedAny = false
+        for (let idx = 0; idx < candidates.length; idx += 1) {
+          const item = candidates[idx]!
+          consumedDeferred.add(item.filePath)
+          const entry = await loadCodexFileEntry(
+            item.filePath,
+            item.mtimeMs,
+            item.cacheKey,
+            item.fingerprint
+          )
+          if (!entry) continue
+          pushCodexRecord(item.filePath, entry)
+          if (entry.codexThreadId) {
+            loadedThreadIds.add(entry.codexThreadId)
+            if (wanted.includes(entry.codexThreadId)) {
+              resolvedAny = true
+            }
+          }
+          if (entry.codexParentId && !loadedThreadIds.has(entry.codexParentId)) {
+            pendingParentIds.add(entry.codexParentId)
+          }
+          if (idx > 0 && idx % SCAN_BATCH_SIZE === 0) {
+            await yieldEventLoop()
+          }
+          if (wanted.every((pid) => loadedThreadIds.has(pid))) {
+            break
+          }
+        }
+        if (!resolvedAny) break
       }
     }
 

@@ -633,8 +633,11 @@ describe('AppUpdateLauncher Windows helper script & RemotePolicyGuard hostOnly e
         fs.mkdirSync(okVersionDir, { recursive: true })
         fs.mkdirSync(okInstallDir, { recursive: true })
 
-        const okTarget = path.join(okInstallDir, 'Patchbay.exe')
-        fs.writeFileSync(okTarget, 'OLD-BINARY-0.2.7', 'utf8')
+        // Use a real runnable .cmd target (instead of a bogus plain-text .exe) so Windows
+        // does not pop a modal "This app can't run on your PC" dialog during Start-Process relaunch.
+        const okTarget = path.join(okInstallDir, 'Patchbay-relaunch.cmd')
+        const okRelaunchMarker = path.join(okRoot, 'relaunched.txt')
+        fs.writeFileSync(okTarget, '@echo off\r\necho OLD-BINARY-0.2.7\r\n', 'utf8')
         const okArgsRecord = path.join(okRoot, 'nsis-args.txt')
         const okMockInstaller = path.join(okVersionDir, 'mock-setup.cmd')
         fs.writeFileSync(
@@ -642,7 +645,8 @@ describe('AppUpdateLauncher Windows helper script & RemotePolicyGuard hostOnly e
           [
             '@echo off',
             `echo %*> "${okArgsRecord}"`,
-            `echo NEW-BINARY-0.3.2-UPGRADED> "${okTarget}"`,
+            `echo @echo off> "${okTarget}"`,
+            `echo echo NEW-BINARY-0.3.2-UPGRADED^> "${okRelaunchMarker}">> "${okTarget}"`,
             'exit /b 0'
           ].join('\r\n'),
           'utf8'
@@ -664,6 +668,7 @@ describe('AppUpdateLauncher Windows helper script & RemotePolicyGuard hostOnly e
         const okDone = await waitForCondition(
           () =>
             fs.existsSync(okArgsRecord) &&
+            fs.existsSync(okRelaunchMarker) &&
             !fs.existsSync(okVersionDir) &&
             !fs.existsSync(okLaunched.scriptPath) &&
             !fs.existsSync(okLaunched.configPath)
@@ -672,7 +677,7 @@ describe('AppUpdateLauncher Windows helper script & RemotePolicyGuard hostOnly e
         expect(fs.readFileSync(okArgsRecord, 'utf8').trim()).toBe(
           `/S --updated /D=${okInstallDir}`
         )
-        expect(fs.readFileSync(okTarget, 'utf8')).toContain('NEW-BINARY-0.3.2-UPGRADED')
+        expect(fs.readFileSync(okRelaunchMarker, 'utf8')).toContain('NEW-BINARY-0.3.2-UPGRADED')
         const okLogText = fs.readFileSync(okLog, 'utf8')
         expect(okLogText).toContain('nsis.silent.done exitCode=0 upgraded=True')
 

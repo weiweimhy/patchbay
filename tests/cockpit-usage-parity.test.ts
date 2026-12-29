@@ -530,4 +530,99 @@ describe('Hourly / Continuous Bucketing & Monotone Spline Helpers', () => {
       resolveBucketDrillDateRange({ bucketKey: '2026-12-29 14:00', bucketStartTs: Date.now() }, 'hour')
     ).toBeNull()
   })
+
+  it('hydrates deferred older Codex parent rollouts in 7d view so forked children never double-count parent turns', async () => {
+    const tmp = makeTempDir('pb-codex-7d-fork-')
+    const codexSessions = path.join(tmp, 'codex-home', 'sessions')
+    fs.mkdirSync(path.join(codexSessions, '2026', '12', '10'), { recursive: true })
+    fs.mkdirSync(path.join(codexSessions, '2026', '12', '29'), { recursive: true })
+
+    const parentUuid = 'aaaaaaaa-1111-4111-8111-111111111111'
+    const childUuid = 'bbbbbbbb-2222-4222-8222-222222222222'
+    const parentFile = path.join(codexSessions, '2026', '12', '10', `rollout-2026-12-10-${parentUuid}.jsonl`)
+    const childFile = path.join(codexSessions, '2026', '12', '29', `rollout-2026-12-29-${childUuid}.jsonl`)
+
+    const parentTurnLine = JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-12-10T10:00:00Z',
+      payload: {
+        type: 'token_count',
+        info: {
+          total_token_usage: { input_tokens: 5000, cached_input_tokens: 1000, output_tokens: 500, reasoning_output_tokens: 0, total_tokens: 5500 },
+          last_token_usage: { input_tokens: 5000, cached_input_tokens: 1000, output_tokens: 500, reasoning_output_tokens: 0, total_tokens: 5500 }
+        }
+      }
+    })
+    const childNewTurnLine = JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-12-29T10:00:00Z',
+      payload: {
+        type: 'token_count',
+        info: {
+          total_token_usage: { input_tokens: 6000, cached_input_tokens: 1200, output_tokens: 700, reasoning_output_tokens: 0, total_tokens: 6700 },
+          last_token_usage: { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 200, reasoning_output_tokens: 0, total_tokens: 1200 }
+        }
+      }
+    })
+
+    fs.writeFileSync(
+      parentFile,
+      [
+        JSON.stringify({ type: 'session_meta', timestamp: '2026-12-10T09:59:00Z', payload: { id: parentUuid, cwd: 'D:\\repo' } }),
+        JSON.stringify({ type: 'turn_context', timestamp: '2026-12-10T09:59:01Z', payload: { model: 'gpt-5.3-codex' } }),
+        parentTurnLine
+      ].join('\n'),
+      'utf8'
+    )
+    // Backdate parent rollout mtime to 19 days before now so 7d filter defers it on first pass
+    const oldDate = new Date('2026-12-10T10:01:00Z')
+    fs.utimesSync(parentFile, oldDate, oldDate)
+
+    // Forked child replays parent's token_count snapshot with a fresh timestamp inside the 7d window + 1 new turn
+    const replayedParentInChild = JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-12-29T09:59:00Z',
+      payload: {
+        type: 'token_count',
+        info: {
+          total_token_usage: { input_tokens: 5000, cached_input_tokens: 1000, output_tokens: 500, reasoning_output_tokens: 0, total_tokens: 5500 },
+          last_token_usage: { input_tokens: 5000, cached_input_tokens: 1000, output_tokens: 500, reasoning_output_tokens: 0, total_tokens: 5500 }
+        }
+      }
+    })
+    fs.writeFileSync(
+      childFile,
+      [
+        JSON.stringify({
+          type: 'session_meta',
+          timestamp: '2026-12-29T09:58:00Z',
+          payload: { id: childUuid, forked_from_id: parentUuid, cwd: 'D:\\repo' }
+        }),
+        JSON.stringify({ type: 'turn_context', timestamp: '2026-12-29T09:58:01Z', payload: { model: 'gpt-5.3-codex' } }),
+        replayedParentInChild,
+        childNewTurnLine
+      ].join('\n'),
+      'utf8'
+    )
+    const recentDate = new Date('2026-12-29T10:01:00Z')
+    fs.utimesSync(childFile, recentDate, recentDate)
+
+    const scanner = new LocalUsageScannerService({
+      roots: {
+        'agy-cli': path.join(tmp, 'missing-agy-cli'),
+        'agy-desktop': path.join(tmp, 'missing-agy-desktop'),
+        'codex-cli': codexSessions
+      },
+      now: () => Date.parse('2026-12-29T12:00:00Z')
+    })
+
+    const sevenDayFromTs = Date.parse('2026-12-22T00:00:00Z')
+    const res7d = await scanner.scan({ fromTs: sevenDayFromTs, sources: ['codex-cli'] })
+    expect(res7d.totals.turnCount).toBe(1)
+    expect(res7d.totals.totalTokens).toBe(1200)
+
+    const resAll = await scanner.scan({ sources: ['codex-cli'] })
+    expect(resAll.totals.turnCount).toBe(2)
+    expect(resAll.totals.totalTokens).toBe(6700)
+  })
 })

@@ -176,6 +176,8 @@ describe('P7.1 SettingsStore backward compatibility & validation for desktop gua
     expect(sanitized.desktop).toEqual({
       closeBehavior: 'ask',
       trayEnabled: true,
+      launchAtLogin: false,
+      startHiddenToTray: false,
       notifications: {
         enabled: true,
         onApproval: false,
