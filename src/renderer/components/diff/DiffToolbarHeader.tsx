@@ -5,11 +5,13 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  CornerDownRight,
   ExternalLink,
   Eye,
   FoldVertical,
   FolderSearch,
   MessageSquarePlus,
+  MessagesSquare,
   RefreshCw,
   Search,
   WrapText
@@ -87,6 +89,8 @@ export interface DiffToolbarHeaderProps {
   hasExternalIdeHandler: boolean
   onOpenInExternalIde: (line?: number) => void
   onRefresh?: () => void
+  onQuickAddToChat?: () => void
+  onQuickAskInSideChat?: () => void
   // Row 2: baseline & hunk quick-jump
   onChangeBaselineSource?: (source: DiffBaselineSource) => void
   hunkStripRef: RefObject<HTMLDivElement | null>
@@ -154,6 +158,8 @@ export const DiffToolbarHeader: React.FC<DiffToolbarHeaderProps> = ({
   hasExternalIdeHandler,
   onOpenInExternalIde,
   onRefresh,
+  onQuickAddToChat,
+  onQuickAskInSideChat,
   onChangeBaselineSource,
   hunkStripRef,
   onScrollToHunk,
@@ -418,6 +424,30 @@ export const DiffToolbarHeader: React.FC<DiffToolbarHeaderProps> = ({
             </>
           )}
 
+          {!isDetachedWindow && onQuickAddToChat && (
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="将当前选区或文件上下文添加到对话"
+              aria-label="添加到对话"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onQuickAddToChat}
+            >
+              <CornerDownRight size={13} />
+            </button>
+          )}
+          {!isDetachedWindow && onQuickAskInSideChat && (
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="在侧边聊天针对当前选区或文件提问（不污染主会话上下文）"
+              aria-label="在侧边聊天提问"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onQuickAskInSideChat}
+            >
+              <MessagesSquare size={13} />
+            </button>
+          )}
           {onRevealInTree && (
             <button
               type="button"

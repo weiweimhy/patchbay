@@ -7,7 +7,24 @@ export const MAX_QUOTES_PER_COMPOSER = 5
 export const QUOTE_PREVIEW_MAX_CHARS = 160
 export const DEFAULT_QUOTE_FALLBACK_PROMPT = '请针对以上引用内容进一步说明。'
 
-export type ChatQuoteRole = 'user' | 'assistant' | 'system' | 'checkpoint'
+export type ChatQuoteRole = 'user' | 'assistant' | 'system' | 'checkpoint' | 'file'
+
+export type FileQuoteSourceKind = 'preview' | 'markdown' | 'csv' | 'diff' | 'rich' | 'image'
+
+export interface ChatQuoteFileContext {
+  relPath: string
+  absPath?: string | null
+  isExternal?: boolean
+  startLine?: number | null
+  endLine?: number | null
+  totalLines?: number | null
+  symbolHint?: string | null
+  surroundingLine?: string | null
+  isWholeFile?: boolean
+  isDirtyDraft?: boolean
+  sourceKind?: FileQuoteSourceKind
+  metaHint?: string | null
+}
 
 export interface ChatQuoteItem {
   id: string
@@ -15,6 +32,7 @@ export interface ChatQuoteItem {
   messageId: string | null
   role: ChatQuoteRole
   codeLang?: string | null
+  fileContext?: ChatQuoteFileContext | null
   createdAt: number
 }
 
@@ -126,7 +144,34 @@ export function buildQuotePreview(text: string, maxChars = QUOTE_PREVIEW_MAX_CHA
   return `${singleLine.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`
 }
 
-export function formatQuoteRoleLabel(quote: Pick<ChatQuoteItem, 'role' | 'codeLang'>): string {
+export function formatFileQuoteLocationLabel(
+  fileContext: Pick<ChatQuoteFileContext, 'relPath' | 'absPath' | 'isExternal' | 'startLine' | 'endLine'>,
+  opts?: { fullPath?: boolean }
+): string {
+  const rawPath = fileContext.isExternal
+    ? fileContext.absPath?.trim() || fileContext.relPath
+    : fileContext.relPath
+  const normalized = rawPath.replace(/\\/g, '/')
+  const base = opts?.fullPath ? normalized : normalized.split('/').pop() || normalized
+  const start =
+    typeof fileContext.startLine === 'number' && Number.isFinite(fileContext.startLine) && fileContext.startLine > 0
+      ? Math.floor(fileContext.startLine)
+      : null
+  const end =
+    typeof fileContext.endLine === 'number' && Number.isFinite(fileContext.endLine) && fileContext.endLine > 0
+      ? Math.floor(fileContext.endLine)
+      : null
+  if (!start) return base
+  if (end && end > start) return `${base}:L${start}-L${end}`
+  return `${base}:L${start}`
+}
+
+export function formatQuoteRoleLabel(
+  quote: Pick<ChatQuoteItem, 'role' | 'codeLang' | 'fileContext'>
+): string {
+  if (quote.fileContext) {
+    return formatFileQuoteLocationLabel(quote.fileContext)
+  }
   if (quote.codeLang) {
     return `代码 · ${quote.codeLang}`
   }
@@ -137,6 +182,8 @@ export function formatQuoteRoleLabel(quote: Pick<ChatQuoteItem, 'role' | 'codeLa
       return '引用自上下文'
     case 'checkpoint':
       return '引用自摘要'
+    case 'file':
+      return '引用自文件'
     default:
       return '引用自回复'
   }
@@ -147,6 +194,7 @@ export function createChatQuoteItem(input: {
   messageId?: string | null
   role?: ChatQuoteRole
   codeLang?: string | null
+  fileContext?: ChatQuoteFileContext | null
   id?: string
   createdAt?: number
 }): ChatQuoteItem | null {
@@ -160,10 +208,18 @@ export function createChatQuoteItem(input: {
     id,
     text: normalized,
     messageId: input.messageId ?? null,
-    role: input.role ?? 'assistant',
+    role: input.role ?? (input.fileContext ? 'file' : 'assistant'),
     codeLang: input.codeLang?.trim() || null,
+    ...(input.fileContext ? { fileContext: input.fileContext } : {}),
     createdAt
   }
+}
+
+function buildQuoteDedupKey(item: ChatQuoteItem): string {
+  const fc = item.fileContext
+  if (!fc) return `text:${item.text}`
+  const pathKey = fc.isExternal ? fc.absPath || fc.relPath : fc.relPath
+  return `file:${pathKey}:${fc.startLine ?? ''}:${fc.endLine ?? ''}:${fc.isWholeFile ? 'whole' : 'sel'}:${item.text}`
 }
 
 /**
@@ -175,20 +231,86 @@ export function upsertQuoteList(
   incoming: ChatQuoteItem,
   maxItems = MAX_QUOTES_PER_COMPOSER
 ): ChatQuoteItem[] {
-  const filtered = list.filter((item) => item.text !== incoming.text)
+  const incomingKey = buildQuoteDedupKey(incoming)
+  const filtered = list.filter((item) => buildQuoteDedupKey(item) !== incomingKey)
   const next = [...filtered, incoming]
   if (next.length <= maxItems) return next
   return next.slice(next.length - maxItems)
 }
 
+const AT_TOKEN_SAFE_PATH_RE = /^[^\s@`"'()[\]{}<>|]+$/
+
+function buildFileContextHeaderLine(fc: ChatQuoteFileContext): string {
+  const displayPath = (fc.isExternal ? fc.absPath?.trim() || fc.relPath : fc.relPath).replace(
+    /\\/g,
+    '/'
+  )
+  const start =
+    typeof fc.startLine === 'number' && Number.isFinite(fc.startLine) && fc.startLine > 0
+      ? Math.floor(fc.startLine)
+      : null
+  const end =
+    typeof fc.endLine === 'number' && Number.isFinite(fc.endLine) && fc.endLine > 0
+      ? Math.floor(fc.endLine)
+      : null
+
+  let locationToken: string
+  if (fc.isWholeFile) {
+    locationToken =
+      !fc.isExternal && AT_TOKEN_SAFE_PATH_RE.test(displayPath)
+        ? `@${displayPath}`
+        : `\`${displayPath}\``
+  } else if (start) {
+    const linePart = end && end > start ? `L${start}-L${end}` : `L${start}`
+    locationToken = `\`${displayPath}:${linePart}\``
+  } else {
+    locationToken = `\`${displayPath}\``
+  }
+
+  const metaParts: string[] = []
+  if (typeof fc.totalLines === 'number' && Number.isFinite(fc.totalLines) && fc.totalLines > 0) {
+    metaParts.push(`共 ${Math.floor(fc.totalLines)} 行`)
+  }
+  if (fc.isWholeFile && start) {
+    metaParts.push(`当前查看约 L${start}`)
+  }
+  if (fc.symbolHint?.trim()) {
+    metaParts.push(`作用域：\`${fc.symbolHint.trim().replace(/`/g, "'")}\``)
+  }
+  if (fc.sourceKind === 'diff') {
+    metaParts.push('Diff 审阅视图')
+  }
+  if (fc.isDirtyDraft) {
+    metaParts.push('含未保存编辑草稿')
+  }
+  if (fc.metaHint?.trim()) {
+    metaParts.push(fc.metaHint.trim())
+  }
+  if (fc.isExternal) {
+    metaParts.push('工作区外文件')
+  }
+
+  const suffix = metaParts.length > 0 ? `（${metaParts.join(' · ')}）` : ''
+  return `> 文件：${locationToken}${suffix}`
+}
+
 /**
  * Format a single ChatQuoteItem as clean GFM Markdown blockquote text.
- * Preserves adaptive fenced code blocks when the quote came from code.
+ * Preserves adaptive fenced code blocks when the quote came from code and
+ * includes structured file-location context when quoted from a workbench file.
  */
-export function formatQuoteAsMarkdown(quote: Pick<ChatQuoteItem, 'text' | 'codeLang'>): string {
-  const body = quote.text.trim()
-  if (!body) return ''
+export function formatQuoteAsMarkdown(
+  quote: Pick<ChatQuoteItem, 'text' | 'codeLang' | 'fileContext'>
+): string {
+  const fc = quote.fileContext ?? null
+  if (fc?.isWholeFile) {
+    return buildFileContextHeaderLine(fc)
+  }
 
+  const body = quote.text.trim()
+  if (!body) return fc ? buildFileContextHeaderLine(fc) : ''
+
+  let bodyBlock: string
   if (quote.codeLang) {
     const longestBackticks = (body.match(/`+/g) ?? []).reduce(
       (max, run) => Math.max(max, run.length),
@@ -197,16 +319,28 @@ export function formatQuoteAsMarkdown(quote: Pick<ChatQuoteItem, 'text' | 'codeL
     const fence = '`'.repeat(Math.max(3, longestBackticks + 1))
     const lang = quote.codeLang.replace(/[^\w.+-]/g, '')
     const fenced = `${fence}${lang}\n${body}\n${fence}`
-    return fenced
+    bodyBlock = fenced
+      .split('\n')
+      .map((line) => (line.length > 0 ? `> ${line}` : '>'))
+      .join('\n')
+  } else {
+    bodyBlock = body
       .split('\n')
       .map((line) => (line.length > 0 ? `> ${line}` : '>'))
       .join('\n')
   }
 
-  return body
-    .split('\n')
-    .map((line) => (line.length > 0 ? `> ${line}` : '>'))
-    .join('\n')
+  if (!fc) return bodyBlock
+
+  const lines: string[] = [buildFileContextHeaderLine(fc)]
+  if (fc.surroundingLine?.trim()) {
+    const safeLine = fc.surroundingLine.trim().replace(/`/g, "'")
+    const lineTag =
+      typeof fc.startLine === 'number' && fc.startLine > 0 ? `L${Math.floor(fc.startLine)}` : '当前行'
+    lines.push(`> 所在行（${lineTag}）：\`${safeLine}\``)
+  }
+  lines.push(bodyBlock)
+  return lines.join('\n')
 }
 
 /**
@@ -214,7 +348,7 @@ export function formatQuoteAsMarkdown(quote: Pick<ChatQuoteItem, 'text' | 'codeL
  * Markdown prompt sent to the model.
  */
 export function composePromptWithQuotes(
-  quotes: ReadonlyArray<Pick<ChatQuoteItem, 'text' | 'codeLang'>>,
+  quotes: ReadonlyArray<Pick<ChatQuoteItem, 'text' | 'codeLang' | 'fileContext'>>,
   userText: string,
   fallbackInstruction = DEFAULT_QUOTE_FALLBACK_PROMPT
 ): string {

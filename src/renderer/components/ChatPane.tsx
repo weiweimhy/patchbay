@@ -492,6 +492,14 @@ export const ChatPane: React.FC = () => {
   const { respondingApprovalIds, handleForceStopSession } = approvalFlow
   const { hasConversation, activeModelPendingNextTurn, handleChatCopy } = msgActions
   const { activeRateLimit } = shortcuts
+  const handleOpenSessionFilePreview = activeProject
+    ? (relPath: string, range?: { startLine?: number; endLine?: number }) => {
+        void openFilePreview(activeProject.id, relPath, {
+          ...range,
+          worktreePath: activeSession.worktreePath ?? null
+        }).catch((err) => showChatNotice('error', err instanceof Error ? err.message : String(err)))
+      }
+    : undefined
 
   return (
     <section className="panel chat-pane">
@@ -1560,14 +1568,7 @@ export const ChatPane: React.FC = () => {
             onOpenContextSettings={() => openSettingsTab('context')}
             onOpenGlobalUsage={() => openSettingsTab('usage')}
             onAnalyzeContextInSideChat={msgActions.handleAnalyzeContextInSideChat}
-            onOpenFilePreview={
-              activeProject
-                ? (relPath) =>
-                    void openFilePreview(activeProject.id, relPath, { worktreePath: activeSession.worktreePath ?? null }).catch((err) => {
-                      showChatNotice('error', err instanceof Error ? err.message : String(err))
-                    })
-                : undefined
-            }
+            onOpenFilePreview={handleOpenSessionFilePreview}
             onSlashCommand={msgActions.handleSlashCommand}
             focusSignal={focusSignal}
             editResendState={
@@ -1604,6 +1605,7 @@ export const ChatPane: React.FC = () => {
           mainProject={activeProject}
           mainMessages={messages}
           onAddQuoteToMainChat={msgActions.handleAddQuoteToMainChat}
+          onOpenFileQuote={handleOpenSessionFilePreview}
           onMarkdownLinkClick={streamingRender.handleMarkdownClick}
           onMarkdownDragStart={streamingRender.handleChatDragStart}
           onMarkdownContextMenu={(e) => void streamingRender.handleMarkdownContextMenu(e)}
@@ -1630,7 +1632,7 @@ export const ChatPane: React.FC = () => {
       )}
       {switchModalOpen && (
         <Suspense fallback={null}>
-          <SwitchEngineModal open={switchModalOpen} session={activeSession} targetEngineModels={msgActions.targetEngineModels} onClose={() => setSwitchModalOpen(false)} onSwitched={msgActions.handleEngineSwitched} onMarkdownLinkClick={streamingRender.handleMarkdownClick} onMarkdownContextMenu={(e) => void streamingRender.handleMarkdownContextMenu(e)} />
+          <SwitchEngineModal open={switchModalOpen} session={activeSession} targetEngineModelsByEngine={msgActions.targetEngineModelsByEngine} onClose={() => setSwitchModalOpen(false)} onSwitched={msgActions.handleEngineSwitched} onMarkdownLinkClick={streamingRender.handleMarkdownClick} onMarkdownContextMenu={(e) => void streamingRender.handleMarkdownContextMenu(e)} />
         </Suspense>
       )}
 

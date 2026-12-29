@@ -10,9 +10,11 @@ import type {
   FileDiffSummary,
   FileDiffView
 } from '@shared/types'
+import type { ContextMenuItem } from '../stores/contextMenuStore'
 import { confirmAction } from '../stores/dialogStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
+import type { ChatQuoteItem } from '../utils/chatSelectionHelpers'
 import {
   editorColorThemeFor,
   findTextMatchesInDoc,
@@ -49,6 +51,7 @@ import {
   type SvgDiffViewMode
 } from '../utils/diffReviewCommentsStore'
 import { filterOutTestFiles, countTestFiles } from '../utils/vcsUiHelpers'
+import { ChatSelectionToolbar } from './ChatSelectionToolbar'
 import { CodeMirrorFindBar, type CodeMirrorFindMode } from './CodeMirrorFindBar'
 import {
   createLineGutterCommentClickExtension,
@@ -70,6 +73,7 @@ import {
 import { DiffFallbackSurface } from './diff/DiffFallbackSurfaces'
 import { DiffFooterBar, DiffNoticeBanners } from './diff/DiffReviewChrome'
 import { DiffToolbarHeader } from './diff/DiffToolbarHeader'
+import { useDiffChatSelection } from './diff/useDiffChatSelection'
 
 interface CodeMirrorDiffViewProps {
   projectId?: string | null
@@ -105,11 +109,17 @@ interface CodeMirrorDiffViewProps {
   onRefresh?: () => Promise<void>
   onOpenInExternalIde?: (line?: number) => void
   onRevealInTree?: () => void
-  onHeaderContextMenu?: (e: React.MouseEvent, line?: number) => void
+  onHeaderContextMenu?: (
+    e: React.MouseEvent,
+    line?: number,
+    extraItems?: ContextMenuItem[]
+  ) => void
   allowRevert?: boolean
   revertDisabledReason?: string | null
   allowExternalIde?: boolean
   externalIdeDisabledReason?: string | null
+  onAddQuoteToChat?: (quote: ChatQuoteItem) => void
+  onAskInSideChat?: (quote: ChatQuoteItem) => void
 }
 
 export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
@@ -146,7 +156,9 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
   allowRevert = true,
   revertDisabledReason = null,
   allowExternalIde = true,
-  externalIdeDisabledReason = null
+  externalIdeDisabledReason = null,
+  onAddQuoteToChat,
+  onAskInSideChat
 }) => {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const hostRef = useRef<HTMLDivElement | null>(null)
@@ -1325,6 +1337,27 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
     )
   }, [visibleChangedFiles, relPath])
 
+  const {
+    selectionBar,
+    handleQuickAddDiffToChat,
+    handleQuickAskDiffInSideChat,
+    handleWrappedHeaderContextMenu
+  } = useDiffChatSelection({
+    isDetachedWindow,
+    shouldSkipEditor,
+    isCommentComposerOpen,
+    rootRef,
+    editorViewRef,
+    relPath,
+    baselineSource: view.baselineSource,
+    totalDocLines,
+    targetIdeLine,
+    normalizedDiskText,
+    onAddQuoteToChat,
+    onAskInSideChat,
+    onHeaderContextMenuRef
+  })
+
   return (
     <div ref={rootRef} className="diff-view-root" data-diff-view="1" tabIndex={-1}>
       <DiffToolbarHeader
@@ -1389,6 +1422,8 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         hasExternalIdeHandler={Boolean(onOpenInExternalIde)}
         onOpenInExternalIde={handleOpenInExternalIde}
         onRefresh={onRefresh ? () => void runAction(onRefresh) : undefined}
+        onQuickAddToChat={onAddQuoteToChat ? handleQuickAddDiffToChat : undefined}
+        onQuickAskInSideChat={onAskInSideChat ? handleQuickAskDiffInSideChat : undefined}
         onChangeBaselineSource={
           onChangeBaselineSource
             ? (source) => void runAction(() => onChangeBaselineSource(source))
@@ -1396,7 +1431,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         }
         hunkStripRef={hunkStripRef}
         onScrollToHunk={scrollToHunk}
-        onHeaderContextMenu={onHeaderContextMenu}
+        onHeaderContextMenu={onHeaderContextMenu ? handleWrappedHeaderContextMenu : undefined}
       />
 
       {/* Zero-dependency Read-Only Find (Ctrl+F) / Goto Line (Ctrl+G) Bar */}
@@ -1489,7 +1524,9 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
           onOpenInExternalIde={handleOpenInExternalIde}
           onRefresh={onRefresh ? () => void runAction(onRefresh) : undefined}
           onContextMenu={
-            onHeaderContextMenu ? (e) => onHeaderContextMenu(e, targetIdeLine) : undefined
+            onHeaderContextMenu
+              ? (e) => handleWrappedHeaderContextMenu(e, targetIdeLine)
+              : undefined
           }
         />
       ) : (
@@ -1506,7 +1543,7 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
                 lineNo = editorView.state.doc.lineAt(pos).number
               }
             }
-            onHeaderContextMenuRef.current(e, lineNo)
+            handleWrappedHeaderContextMenu(e, lineNo)
           }}
         />
       )}
@@ -1529,6 +1566,16 @@ export const CodeMirrorDiffView: React.FC<CodeMirrorDiffViewProps> = ({
         onRevertAll={handleRevertAll}
         onAcceptAll={() => void runAction(onAcceptAll)}
       />
+
+      {selectionBar.toolbar && (
+        <ChatSelectionToolbar
+          position={selectionBar.toolbar.position}
+          copied={selectionBar.copied}
+          onAddToChat={selectionBar.handleAddToChat}
+          onAskInSideChat={selectionBar.handleAskInSideChat}
+          onCopy={selectionBar.handleCopy}
+        />
+      )}
     </div>
   )
 }

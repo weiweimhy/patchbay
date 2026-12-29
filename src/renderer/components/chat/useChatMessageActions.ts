@@ -22,6 +22,7 @@ import type {
 } from '@shared/types'
 import type { StreamingTurnState } from '../../stores/chatStore'
 import { useChatStore } from '../../stores/chatStore'
+import { useComposerQuoteStore } from '../../utils/composerQuoteStore'
 import { confirmAction } from '../../stores/dialogStore'
 import { useLayoutStore } from '../../stores/layoutStore'
 import { pushToast } from '../../stores/toastStore'
@@ -48,7 +49,6 @@ import {
   computeSelectionToolbarPosition,
   createChatQuoteItem,
   normalizeSelectedChatText,
-  upsertQuoteList,
   type ChatQuoteItem,
   type ChatQuoteRole,
   type ToolbarPosition
@@ -287,10 +287,28 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
   const setWorkbenchActiveTab = useWorkbenchStore((s) => s.setActiveTab)
   const openSideChatWithQuote = useSideChatStore((s) => s.openWithQuote)
 
-  // Selection toolbar & per-session quotes
-  const [quotesBySession, setQuotesBySession] = useState<Record<string, ChatQuoteItem[]>>({})
-  const quotesBySessionRef = useRef<Record<string, ChatQuoteItem[]>>({})
-  quotesBySessionRef.current = quotesBySession
+  // Selection toolbar & per-session quotes (shared store so RightWorkbench can attach quotes directly)
+  const activeQuotesFromStore = useComposerQuoteStore((s) =>
+    activeSessionId ? s.bySession[activeSessionId] : undefined
+  )
+  const activeQuoteFocusNonce = useComposerQuoteStore((s) =>
+    activeSessionId ? s.focusNonceBySession[activeSessionId] ?? 0 : 0
+  )
+  const lastQuoteFocusNonceRef = useRef<{ sessionId: string | null; nonce: number }>({
+    sessionId: activeSessionId,
+    nonce: activeQuoteFocusNonce
+  })
+  useEffect(() => {
+    const prev = lastQuoteFocusNonceRef.current
+    if (prev.sessionId !== activeSessionId) {
+      lastQuoteFocusNonceRef.current = { sessionId: activeSessionId, nonce: activeQuoteFocusNonce }
+      return
+    }
+    if (activeQuoteFocusNonce > prev.nonce) {
+      lastQuoteFocusNonceRef.current = { sessionId: activeSessionId, nonce: activeQuoteFocusNonce }
+      bumpFocusSignal()
+    }
+  }, [activeSessionId, activeQuoteFocusNonce, bumpFocusSignal])
 
   // Per-session @referenced conversations (bound to real sessionIds)
   const [referencedSessionsBySession, setReferencedSessionsBySession] = useState<
@@ -313,10 +331,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     }
   }, [])
 
-  const activeQuotes = useMemo(
-    () => (activeSessionId ? quotesBySession[activeSessionId] ?? [] : []),
-    [activeSessionId, quotesBySession]
-  )
+  const activeQuotes = useMemo(() => activeQuotesFromStore ?? [], [activeQuotesFromStore])
 
   const activeReferencedSessions = useMemo(
     () => (activeSessionId ? referencedSessionsBySession[activeSessionId] ?? [] : []),
@@ -391,10 +406,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
   const handleAddQuoteToMainChat = useCallback(
     (quote: ChatQuoteItem) => {
       if (!activeSessionId) return
-      setQuotesBySession((prev) => ({
-        ...prev,
-        [activeSessionId]: upsertQuoteList(prev[activeSessionId] ?? [], quote)
-      }))
+      useComposerQuoteStore.getState().addQuote(activeSessionId, quote)
       bumpFocusSignal()
     },
     [activeSessionId, bumpFocusSignal]
@@ -403,25 +415,14 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
   const handleRemoveMainQuote = useCallback(
     (quoteId: string) => {
       if (!activeSessionId) return
-      setQuotesBySession((prev) => {
-        const cur = prev[activeSessionId]
-        if (!cur) return prev
-        const next = cur.filter((q) => q.id !== quoteId)
-        if (next.length === cur.length) return prev
-        return { ...prev, [activeSessionId]: next }
-      })
+      useComposerQuoteStore.getState().removeQuote(activeSessionId, quoteId)
     },
     [activeSessionId]
   )
 
   const handleClearMainQuotes = useCallback(() => {
     if (!activeSessionId) return
-    setQuotesBySession((prev) => {
-      if (!prev[activeSessionId]?.length) return prev
-      const next = { ...prev }
-      delete next[activeSessionId]
-      return next
-    })
+    useComposerQuoteStore.getState().clearQuotes(activeSessionId)
   }, [activeSessionId])
 
   const captureChatSelection = useCallback((): SelectionToolbarState | null => {
@@ -1044,11 +1045,20 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     void loadEngineModels(activeSession.engine, { refresh: true })
   }, [activeSession, loadEngineModels])
 
+  const targetEngineModelsByEngine = useMemo<Record<EngineId, ModelOption[]>>(
+    () => ({
+      agy: collectKnownModelsForEngine('agy', sessions, modelsBySession, modelsByEngine),
+      codex: collectKnownModelsForEngine('codex', sessions, modelsBySession, modelsByEngine),
+      workbuddy: collectKnownModelsForEngine('workbuddy', sessions, modelsBySession, modelsByEngine)
+    }),
+    [sessions, modelsBySession, modelsByEngine]
+  )
+
   const targetEngineModels = useMemo<ModelOption[]>(() => {
     if (!activeSession) return []
-    const targetEngine: EngineId = activeSession.engine === 'agy' ? 'codex' : 'agy'
-    return collectKnownModelsForEngine(targetEngine, sessions, modelsBySession, modelsByEngine)
-  }, [activeSession, sessions, modelsBySession, modelsByEngine])
+    const defaultTarget: EngineId = activeSession.engine === 'agy' ? 'codex' : 'agy'
+    return targetEngineModelsByEngine[defaultTarget]
+  }, [activeSession, targetEngineModelsByEngine])
 
   const activeCollaborationMode = useMemo(
     () =>
@@ -1178,7 +1188,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     const targetPreviewUrls = opts?.previewUrlsOverride ?? previewUrls
     const sessionQuotes =
       opts?.quotesOverride ??
-      (targetSession ? quotesBySessionRef.current[targetSession.id] ?? [] : [])
+      (targetSession ? useComposerQuoteStore.getState().bySession[targetSession.id] ?? [] : [])
     const sessionRefs =
       opts?.referencedSessionsOverride ??
       (targetSession ? referencedSessionsBySessionRef.current[targetSession.id] ?? [] : [])
@@ -1265,12 +1275,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     }
     setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
     if (submittedQuotes.length > 0) {
-      setQuotesBySession((prev) => {
-        if (!prev[sessionId]?.length) return prev
-        const next = { ...prev }
-        delete next[sessionId]
-        return next
-      })
+      useComposerQuoteStore.getState().clearQuotes(sessionId)
     }
     if (submittedRefs.length > 0) {
       setReferencedSessionsBySession((prev) => {
@@ -1307,10 +1312,8 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     if (!ok) {
       setPromptText((prev) => (prev === '' ? submittedRaw : prev), sessionId)
       if (submittedQuotes.length > 0) {
-        setQuotesBySession((prev) => ({
-          ...prev,
-          [sessionId]: [...submittedQuotes, ...(prev[sessionId] ?? [])]
-        }))
+        const existing = useComposerQuoteStore.getState().bySession[sessionId] ?? []
+        useComposerQuoteStore.getState().setQuotes(sessionId, [...submittedQuotes, ...existing])
       }
       if (submittedRefs.length > 0) {
         setReferencedSessionsBySession((prev) => {
@@ -1375,7 +1378,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
       if (!parsed) return false
 
       const submittedQuotes = [
-        ...(opts?.quotesOverride ?? quotesBySessionRef.current[sessionId] ?? [])
+        ...(opts?.quotesOverride ?? useComposerQuoteStore.getState().bySession[sessionId] ?? [])
       ]
       const chatState = useChatStore.getState()
       const targetIsSending = Boolean(chatState.sendingBySession[sessionId])
@@ -1395,12 +1398,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
       pushHistory(submittedRaw.trim(), sessionId)
       setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
       if (submittedQuotes.length > 0) {
-        setQuotesBySession((prev) => {
-          if (!prev[sessionId]?.length) return prev
-          const next = { ...prev }
-          delete next[sessionId]
-          return next
-        })
+        useComposerQuoteStore.getState().clearQuotes(sessionId)
       }
       if (attachmentsRef.current.length > 0 && activeSessionIdRef.current === sessionId) {
         pushToast({
@@ -1442,7 +1440,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     }
     const sessionId = activeSession.id
     if (editResendBySessionRef.current[sessionId]) return
-    const currentQuotes = quotesBySessionRef.current[sessionId] ?? []
+    const currentQuotes = useComposerQuoteStore.getState().bySession[sessionId] ?? []
     const currentRefs = referencedSessionsBySessionRef.current[sessionId] ?? []
     if (
       !promptTextRef.current.trim() &&
@@ -1526,7 +1524,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     }
     const submittedRaw = promptText
     const rawTrimmed = submittedRaw.trim()
-    const submittedQuotes = [...(quotesBySessionRef.current[sessionId] ?? [])]
+    const submittedQuotes = [...(useComposerQuoteStore.getState().bySession[sessionId] ?? [])]
     const submittedRefs = [...(referencedSessionsBySessionRef.current[sessionId] ?? [])]
     const currentAttachments = [...attachments]
     if (
@@ -1576,12 +1574,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     const clearComposerDraft = () => {
       setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
       if (submittedQuotes.length > 0) {
-        setQuotesBySession((prev) => {
-          if (!prev[sessionId]?.length) return prev
-          const next = { ...prev }
-          delete next[sessionId]
-          return next
-        })
+        useComposerQuoteStore.getState().clearQuotes(sessionId)
       }
       if (submittedRefs.length > 0) {
         setReferencedSessionsBySession((prev) => {
@@ -1679,10 +1672,8 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
         } else {
           setPromptText((prev) => (prev === '' ? submittedRaw : prev), sessionId)
           if (submittedQuotes.length > 0) {
-            setQuotesBySession((prev) => ({
-              ...prev,
-              [sessionId]: [...submittedQuotes, ...(prev[sessionId] ?? [])]
-            }))
+            const existing = useComposerQuoteStore.getState().bySession[sessionId] ?? []
+            useComposerQuoteStore.getState().setQuotes(sessionId, [...submittedQuotes, ...existing])
           }
           if (prevCollabMode.id !== SINGLE_AGENT_MODE.id) {
             setCollaborationModeBySession((prev) => ({ ...prev, [sessionId]: prevCollabMode.id }))
@@ -1903,7 +1894,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     }
     const submittedRaw = promptText
     const rawTrimmed = submittedRaw.trim()
-    const submittedQuotes = [...(quotesBySessionRef.current[sessionId] ?? [])]
+    const submittedQuotes = [...(useComposerQuoteStore.getState().bySession[sessionId] ?? [])]
     const submittedRefs = [...(referencedSessionsBySessionRef.current[sessionId] ?? [])]
     const currentAttachments = [...attachments]
     if (
@@ -1946,12 +1937,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
 
     setPromptText((prev) => (prev === submittedRaw ? '' : prev), sessionId)
     if (submittedQuotes.length > 0) {
-      setQuotesBySession((prev) => {
-        if (!prev[sessionId]?.length) return prev
-        const next = { ...prev }
-        delete next[sessionId]
-        return next
-      })
+      useComposerQuoteStore.getState().clearQuotes(sessionId)
     }
     if (submittedRefs.length > 0) {
       setReferencedSessionsBySession((prev) => {
@@ -2830,7 +2816,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
       }
       return changed ? next : prev
     }
-    setQuotesBySession(omitRemoved)
+    useComposerQuoteStore.getState().omitSessions(removedIds)
     setReferencedSessionsBySession((prev) => {
       const removedSet = new Set(removedIds)
       let changed = false
@@ -2937,6 +2923,7 @@ export function useChatMessageActions(params: UseChatMessageActionsParams) {
     availableModels,
     activeEngineModelsLoading,
     targetEngineModels,
+    targetEngineModelsByEngine,
     activeModelPendingNextTurn,
     activeServiceTier,
     activeReasoningSummary,

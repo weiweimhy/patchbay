@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Copy,
+  CornerDownRight,
   ExternalLink,
   FileDiff,
   FileWarning,
@@ -9,6 +10,7 @@ import {
   History,
   Image as ImageIcon,
   Maximize2,
+  MessagesSquare,
   RefreshCw,
   ZoomIn,
   ZoomOut
@@ -16,7 +18,9 @@ import {
 import type { FileContentResult, FileImagePreview } from '@shared/types'
 import { pushToast } from '../../stores/toastStore'
 import type { WorkbenchTab } from '../../stores/workbenchStore'
+import type { ChatQuoteItem } from '../../utils/chatSelectionHelpers'
 import { copyToClipboard } from '../../utils/clipboard'
+import { buildWholeFileQuote } from '../../utils/fileSelectionContext'
 import { formatByteSize } from '../../utils/workbenchHelpers'
 import type { OpenFileMenuFn } from './types'
 import { OPEN_IN_EXPLORER_LABEL } from './workbenchFileMenu'
@@ -337,6 +341,8 @@ export interface ImageFilePreviewProps {
   onRevealInTree: () => void
   onOpenDiff: () => void
   onOpenBlame: () => void
+  onAddQuoteToChat?: (quote: ChatQuoteItem) => void
+  onAskInSideChat?: (quote: ChatQuoteItem) => void
 }
 
 export const ImageFilePreview: React.FC<ImageFilePreviewProps> = ({
@@ -347,7 +353,9 @@ export const ImageFilePreview: React.FC<ImageFilePreviewProps> = ({
   onOpenLocalPath,
   onRevealInTree,
   onOpenDiff,
-  onOpenBlame
+  onOpenBlame,
+  onAddQuoteToChat,
+  onAskInSideChat
 }) => {
   const [refreshing, setRefreshing] = useState(false)
   const isExternalFile = Boolean(tab.isExternal || file.isExternal)
@@ -388,6 +396,40 @@ export const ImageFilePreview: React.FC<ImageFilePreviewProps> = ({
 
   if (!imagePreview) return null
 
+  const buildImageFileQuote = () =>
+    buildWholeFileQuote({
+      relPath: file.relPath,
+      absPath: file.absPath,
+      isExternal: isExternalFile,
+      sourceKind: 'image',
+      metaHint: `${formatImageFormatLabel(imagePreview.mimeType)} · ${formatByteSize(imagePreview.bytes)}`
+    })
+
+  const buildChatContextMenuItems = () => {
+    const items = []
+    if (onAddQuoteToChat) {
+      items.push({
+        id: 'image-add-to-chat',
+        label: '添加到对话',
+        onSelect: () => {
+          const quote = buildImageFileQuote()
+          if (quote) onAddQuoteToChat(quote)
+        }
+      })
+    }
+    if (onAskInSideChat) {
+      items.push({
+        id: 'image-ask-side-chat',
+        label: '在侧边聊天提问',
+        onSelect: () => {
+          const quote = buildImageFileQuote()
+          if (quote) onAskInSideChat(quote)
+        }
+      })
+    }
+    return items.length > 0 ? items : undefined
+  }
+
   return (
     <div className="preview-pane-root" data-testid="image-file-preview" tabIndex={-1}>
       <div
@@ -395,7 +437,8 @@ export const ImageFilePreview: React.FC<ImageFilePreviewProps> = ({
         onContextMenu={(e) => {
           onOpenFileMenu(e, file.relPath, {
             isExternal: isExternalFile,
-            absPath: file.absPath
+            absPath: file.absPath,
+            extraItems: buildChatContextMenuItems()
           })
         }}
       >
@@ -413,6 +456,34 @@ export const ImageFilePreview: React.FC<ImageFilePreviewProps> = ({
         </span>
 
         <div className="workbench-subbar-actions">
+          {onAddQuoteToChat && (
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="将此图片文件上下文添加到对话"
+              aria-label="添加到对话"
+              onClick={() => {
+                const quote = buildImageFileQuote()
+                if (quote) onAddQuoteToChat(quote)
+              }}
+            >
+              <CornerDownRight size={13} />
+            </button>
+          )}
+          {onAskInSideChat && (
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="在侧边聊天针对此文件提问（不污染主会话上下文）"
+              aria-label="在侧边聊天提问"
+              onClick={() => {
+                const quote = buildImageFileQuote()
+                if (quote) onAskInSideChat(quote)
+              }}
+            >
+              <MessagesSquare size={13} />
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn icon-btn-sm"
@@ -488,7 +559,8 @@ export const ImageFilePreview: React.FC<ImageFilePreviewProps> = ({
         onContextMenu={(e) => {
           onOpenFileMenu(e, file.relPath, {
             isExternal: isExternalFile,
-            absPath: file.absPath
+            absPath: file.absPath,
+            extraItems: buildChatContextMenuItems()
           })
         }}
       />

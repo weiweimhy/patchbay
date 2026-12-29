@@ -5,12 +5,14 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  CornerDownRight,
   ExternalLink,
   Eye,
   FileDiff,
   FolderOpen,
   FolderSearch,
   History,
+  MessagesSquare,
   RefreshCw,
   Search,
   Table2,
@@ -21,9 +23,12 @@ import { Decoration, type DecorationSet, EditorView, lineNumbers } from '@codemi
 import { minimalSetup } from 'codemirror'
 import type { FileContentResult } from '@shared/types'
 import { handleMarkdownLink } from '../../hooks/markdownLink'
+import { useFileSelectionToolbar } from '../../hooks/useFileSelectionToolbar'
 import { pushToast } from '../../stores/toastStore'
 import type { WorkbenchTab } from '../../stores/workbenchStore'
+import type { ChatQuoteItem } from '../../utils/chatSelectionHelpers'
 import { copyToClipboard } from '../../utils/clipboard'
+import { buildWholeFileQuote } from '../../utils/fileSelectionContext'
 import {
   editorColorThemeFor,
   findTextMatchesInDoc,
@@ -51,6 +56,7 @@ import {
   type CsvPreviewViewMode,
   type MarkdownPreviewViewMode
 } from '../../utils/workbenchHelpers'
+import { ChatSelectionToolbar } from '../ChatSelectionToolbar'
 import { CodeMirrorFindBar, type CodeMirrorFindMode } from '../CodeMirrorFindBar'
 import { ImagePreviewCanvas } from './ImageFilePreview'
 import { QuickEditHeaderControls, QuickEditStatusBanners } from './QuickEditToolbar'
@@ -152,6 +158,8 @@ export interface ReadOnlyCodePreviewProps {
   onAfterSave?: (file: FileContentResult, changed: boolean) => void
   onOpenDiff: () => void
   onOpenBlame: () => void
+  onAddQuoteToChat?: (quote: ChatQuoteItem) => void
+  onAskInSideChat?: (quote: ChatQuoteItem) => void
 }
 
 function getPreviewBrowserStorage(): Storage | null {
@@ -183,7 +191,9 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   canQuickEditRemote = false,
   onAfterSave,
   onOpenDiff,
-  onOpenBlame
+  onOpenBlame,
+  onAddQuoteToChat,
+  onAskInSideChat
 }) => {
   const quickEdit = useQuickEditController({
     projectId,
@@ -199,6 +209,7 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
   const rootRef = useRef<HTMLDivElement | null>(null)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const mdBodyRef = useRef<HTMLDivElement | null>(null)
+  const csvBodyRef = useRef<HTMLDivElement | null>(null)
   const editorViewRef = useRef<EditorView | null>(null)
   const editModeCompartmentRef = useRef<Compartment>(new Compartment())
   const languageCompartmentRef = useRef<Compartment>(new Compartment())
@@ -882,6 +893,94 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
 
   const displayLineCount = quickEdit.isEditing ? totalDocLines : file.lineCount
 
+  const selectionMode: 'cm' | 'dom' | 'none' = isSourceView
+    ? 'cm'
+    : isShowingMarkdownPreview || isShowingCsvTable
+      ? 'dom'
+      : 'none'
+  const selectionSourceKind = isShowingMarkdownPreview
+    ? 'markdown'
+    : isShowingCsvTable
+      ? 'csv'
+      : isShowingSvgPreview
+        ? 'image'
+        : 'preview'
+  const activeDomContentRef = isShowingMarkdownPreview ? mdBodyRef : csvBodyRef
+
+  const selectionBar = useFileSelectionToolbar({
+    enabled: !isDetachedWindow && Boolean(onAddQuoteToChat || onAskInSideChat),
+    mode: selectionMode,
+    containerRef: rootRef,
+    editorViewRef,
+    domContentRef: activeDomContentRef,
+    relPath: file.relPath,
+    absPath: file.absPath,
+    isExternal: isExternalFile,
+    totalLines: displayLineCount,
+    isDirtyDraft: quickEdit.isEditing && quickEdit.isDirty,
+    isEditing: quickEdit.isEditing,
+    sourceKind: selectionSourceKind,
+    resetKey: `${tab.id}:${selectionMode}:${selectionSourceKind}`,
+    onAddToChat: onAddQuoteToChat,
+    onAskInSideChat
+  })
+
+  const resolveQuoteForAction = (fallbackLine?: number) =>
+    selectionBar.captureSelectionQuote() ??
+    buildWholeFileQuote({
+      relPath: file.relPath,
+      absPath: file.absPath,
+      isExternal: isExternalFile,
+      totalLines: displayLineCount,
+      viewportLine: fallbackLine ?? getFirstVisibleLineNumber(editorViewRef.current),
+      docText: quickEdit.activeText,
+      isDirtyDraft: quickEdit.isEditing && quickEdit.isDirty,
+      sourceKind: selectionSourceKind
+    })
+
+  const buildChatContextMenuItems = (fallbackLine?: number) => {
+    if (isDetachedWindow) return []
+    const selectionQuote = selectionBar.captureSelectionQuote()
+    const targetQuote =
+      selectionQuote ??
+      buildWholeFileQuote({
+        relPath: file.relPath,
+        absPath: file.absPath,
+        isExternal: isExternalFile,
+        totalLines: displayLineCount,
+        viewportLine: fallbackLine ?? getFirstVisibleLineNumber(editorViewRef.current),
+        docText: quickEdit.activeText,
+        isDirtyDraft: quickEdit.isEditing && quickEdit.isDirty,
+        sourceKind: selectionSourceKind
+      })
+    if (!targetQuote) return []
+    const hint = selectionQuote ? '选中内容' : '当前文件'
+    const items = []
+    if (onAddQuoteToChat) {
+      items.push({
+        id: 'preview-add-to-chat',
+        label: '添加到对话',
+        hint,
+        onSelect: () => {
+          onAddQuoteToChat(targetQuote)
+          selectionBar.dismiss(true)
+        }
+      })
+    }
+    if (onAskInSideChat) {
+      items.push({
+        id: 'preview-ask-side-chat',
+        label: '在侧边聊天提问',
+        hint,
+        onSelect: () => {
+          onAskInSideChat(targetQuote)
+          selectionBar.dismiss(true)
+        }
+      })
+    }
+    return items
+  }
+
   return (
     <div
       ref={rootRef}
@@ -893,10 +992,13 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
       <div
         className="workbench-subbar"
         onContextMenu={(e) => {
+          const line = resolveIdeTargetLine()
+          const chatItems = buildChatContextMenuItems(line)
           onOpenFileMenu(e, file.relPath, {
-            line: resolveIdeTargetLine(),
+            line,
             isExternal: isExternalFile,
-            absPath: file.absPath
+            absPath: file.absPath,
+            extraItems: chatItems.length > 0 ? chatItems : undefined
           })
         }}
       >
@@ -1077,6 +1179,42 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
               </button>
             </>
           )}
+          {!isDetachedWindow && onAddQuoteToChat && (
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="将当前选区或文件上下文添加到对话"
+              aria-label="添加到对话"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const quote = resolveQuoteForAction()
+                if (quote) {
+                  onAddQuoteToChat(quote)
+                  selectionBar.dismiss(true)
+                }
+              }}
+            >
+              <CornerDownRight size={13} />
+            </button>
+          )}
+          {!isDetachedWindow && onAskInSideChat && (
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="在侧边聊天针对当前选区或文件提问（不污染主会话上下文）"
+              aria-label="在侧边聊天提问"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const quote = resolveQuoteForAction()
+                if (quote) {
+                  onAskInSideChat(quote)
+                  selectionBar.dismiss(true)
+                }
+              }}
+            >
+              <MessagesSquare size={13} />
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn icon-btn-sm"
@@ -1220,14 +1358,14 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
 
       {isShowingCsvTable && csvData && (
         <div
+          ref={csvBodyRef}
           className="preview-csv-root"
           onContextMenu={(e) => {
             const selectedText = window.getSelection?.()?.toString() ?? ''
-            onOpenFileMenu(e, file.relPath, {
-              line: 1,
-              isExternal: isExternalFile,
-              absPath: file.absPath,
-              extraItems: selectedText
+            const chatItems = buildChatContextMenuItems(1)
+            const extraItems = [
+              ...chatItems,
+              ...(selectedText
                 ? [
                     {
                       id: 'preview-copy-selection',
@@ -1245,7 +1383,13 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
                       }
                     }
                   ]
-                : undefined
+                : [])
+            ]
+            onOpenFileMenu(e, file.relPath, {
+              line: 1,
+              isExternal: isExternalFile,
+              absPath: file.absPath,
+              extraItems: extraItems.length > 0 ? extraItems : undefined
             })
           }}
         >
@@ -1343,11 +1487,11 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
           onClick={(e) => void handlePreviewMarkdownClick(e)}
           onContextMenu={(e) => {
             const selectedText = window.getSelection?.()?.toString() ?? ''
-            onOpenFileMenu(e, file.relPath, {
-              line: resolveIdeTargetLine(),
-              isExternal: isExternalFile,
-              absPath: file.absPath,
-              extraItems: selectedText
+            const line = resolveIdeTargetLine()
+            const chatItems = buildChatContextMenuItems(line)
+            const extraItems = [
+              ...chatItems,
+              ...(selectedText
                 ? [
                     {
                       id: 'preview-copy-selection',
@@ -1365,7 +1509,13 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
                       }
                     }
                   ]
-                : undefined
+                : [])
+            ]
+            onOpenFileMenu(e, file.relPath, {
+              line,
+              isExternal: isExternalFile,
+              absPath: file.absPath,
+              extraItems: extraItems.length > 0 ? extraItems : undefined
             })
           }}
         >
@@ -1384,10 +1534,13 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
           imagePreview={file.imagePreview}
           onOpenLocalPath={onOpenLocalPath}
           onContextMenu={(e) => {
+            const line = resolveIdeTargetLine()
+            const chatItems = buildChatContextMenuItems(line)
             onOpenFileMenu(e, file.relPath, {
-              line: resolveIdeTargetLine(),
+              line,
               isExternal: isExternalFile,
-              absPath: file.absPath
+              absPath: file.absPath,
+              extraItems: chatItems.length > 0 ? chatItems : undefined
             })
           }}
           extraFallbackActions={
@@ -1412,13 +1565,25 @@ export const ReadOnlyCodePreview: React.FC<ReadOnlyCodePreviewProps> = ({
               lineNo = editorView.state.doc.lineAt(pos).number
             }
           }
+          const chatItems = buildChatContextMenuItems(lineNo)
           onOpenFileMenuRef.current(e, file.relPath, {
             line: lineNo,
             isExternal: isExternalFile,
-            absPath: file.absPath
+            absPath: file.absPath,
+            extraItems: chatItems.length > 0 ? chatItems : undefined
           })
         }}
       />
+
+      {selectionBar.toolbar && (
+        <ChatSelectionToolbar
+          position={selectionBar.toolbar.position}
+          copied={selectionBar.copied}
+          onAddToChat={selectionBar.handleAddToChat}
+          onAskInSideChat={selectionBar.handleAskInSideChat}
+          onCopy={selectionBar.handleCopy}
+        />
+      )}
     </div>
   )
 }

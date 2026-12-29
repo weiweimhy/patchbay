@@ -232,6 +232,7 @@
 
 /* Read-only Code Preview & Shared In-File Find Bar */
 .preview-pane-root {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -521,6 +522,7 @@
 
 /* Diff View Toolbar, Hunk Strip, Navigation & Omitted Card */
 .diff-view-root {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;

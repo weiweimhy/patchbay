@@ -62,11 +62,9 @@ import {
 import { appendFileReferencesToDraft } from '../utils/composerHelpers'
 import { copyToClipboard } from '../utils/clipboard'
 import {
-  buildQuotePreview,
   composePromptWithQuotes,
   createChatQuoteItem,
   deriveSideChatTitle,
-  formatQuoteRoleLabel,
   isSideChatSession,
   QUICK_SIDE_CHAT_PROMPTS,
   SIDE_CHAT_SESSION_TAG,
@@ -85,6 +83,7 @@ import {
 } from '../utils/sideChatStore'
 import { AgentQuestionDock, AgentQuestionSummary } from './AgentQuestionDock'
 import { AgentStepsCard } from './AgentStepsCard'
+import { ComposerQuotesBar } from './composer/ComposerAttachmentBar'
 
 const EMPTY_MESSAGES: ChatMessage[] = []
 const EMPTY_APPROVALS: PendingApproval[] = []
@@ -507,6 +506,10 @@ export interface SideChatDrawerProps {
   mainProject: Project | null
   mainMessages: ChatMessage[]
   onAddQuoteToMainChat: (quote: ChatQuoteItem) => void
+  onOpenFileQuote?: (
+    relPath: string,
+    range?: { startLine?: number; endLine?: number }
+  ) => void
   onMarkdownLinkClick: (e: React.MouseEvent<HTMLDivElement>) => void
   onMarkdownDragStart?: (e: React.DragEvent<HTMLDivElement>) => void
   onMarkdownContextMenu?: (e: React.MouseEvent<HTMLDivElement>) => void
@@ -517,6 +520,7 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
   mainProject,
   mainMessages,
   onAddQuoteToMainChat,
+  onOpenFileQuote,
   onMarkdownLinkClick,
   onMarkdownDragStart,
   onMarkdownContextMenu
@@ -1685,42 +1689,13 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
           }
         }}
       >
-        {quotes.length > 0 && (
-          <div className="composer-quotes-bar is-compact" aria-label="侧边聊天引用内容">
-            <div className="composer-quotes-header">
-              <span className="composer-quotes-label">
-                <CornerDownRight size={11} />
-                <span>已引用 {quotes.length} 段</span>
-              </span>
-              {quotes.length > 1 && (
-                <button
-                  type="button"
-                  className="composer-quotes-clear"
-                  onClick={() => clearQuotes(mainSession.id)}
-                >
-                  清空
-                </button>
-              )}
-            </div>
-            <div className="composer-quotes-list">
-              {quotes.map((q) => (
-                <div key={q.id} className="composer-quote-card" title={q.text}>
-                  <span className="composer-quote-badge">{formatQuoteRoleLabel(q)}</span>
-                  <span className="composer-quote-preview">{buildQuotePreview(q.text, 120)}</span>
-                  <button
-                    type="button"
-                    className="composer-quote-remove"
-                    title="移除引用"
-                    aria-label="移除引用"
-                    onClick={() => removeQuote(mainSession.id, q.id)}
-                  >
-                    <X size={11} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+        <ComposerQuotesBar
+          compact
+          quotes={quotes}
+          onRemoveQuote={(quoteId) => removeQuote(mainSession.id, quoteId)}
+          onClearQuotes={() => clearQuotes(mainSession.id)}
+          onOpenFileQuote={onOpenFileQuote}
+        />
 
         <div className="side-chat-input-box">
           <textarea

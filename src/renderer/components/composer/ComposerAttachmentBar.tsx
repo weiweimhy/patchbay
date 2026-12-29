@@ -318,22 +318,43 @@ export function useComposerAttachmentLightbox(params: {
 
 export interface ComposerQuotesBarProps {
   quotes: ChatQuoteItem[]
+  compact?: boolean
   onRemoveQuote?: (quoteId: string) => void
   onClearQuotes?: () => void
+  onOpenFileQuote?: (
+    relPath: string,
+    range?: { startLine?: number; endLine?: number }
+  ) => void
 }
 
 export const ComposerQuotesBar: React.FC<ComposerQuotesBarProps> = ({
   quotes,
+  compact = false,
   onRemoveQuote,
-  onClearQuotes
+  onClearQuotes,
+  onOpenFileQuote
 }) => {
   if (quotes.length === 0) return null
+  const hasFileQuotes = quotes.some((q) => Boolean(q.fileContext))
+  const headerText = compact
+    ? `已引用 ${quotes.length} 段`
+    : quotes.length > 1
+      ? hasFileQuotes
+        ? `已引用 ${quotes.length} 段内容`
+        : `已引用 ${quotes.length} 段对话内容`
+      : hasFileQuotes
+        ? '已引用文件内容'
+        : '已引用对话内容'
+
   return (
-    <div className="composer-quotes-bar" aria-label="已引用的聊天内容">
+    <div
+      className={`composer-quotes-bar${compact ? ' is-compact' : ''}`}
+      aria-label={compact ? '侧边聊天引用内容' : '已引用的内容'}
+    >
       <div className="composer-quotes-header">
         <span className="composer-quotes-label">
           <CornerDownRight size={11} />
-          <span>{quotes.length > 1 ? `已引用 ${quotes.length} 段对话内容` : '已引用对话内容'}</span>
+          <span>{headerText}</span>
         </span>
         {quotes.length > 1 && onClearQuotes && (
           <button
@@ -342,28 +363,72 @@ export const ComposerQuotesBar: React.FC<ComposerQuotesBarProps> = ({
             title="清空全部引用"
             onClick={onClearQuotes}
           >
-            清空全部
+            {compact ? '清空' : '清空全部'}
           </button>
         )}
       </div>
       <div className="composer-quotes-list">
-        {quotes.map((q) => (
-          <div key={q.id} className="composer-quote-card" title={q.text}>
-            <span className="composer-quote-badge">{formatQuoteRoleLabel(q)}</span>
-            <span className="composer-quote-preview">{buildQuotePreview(q.text)}</span>
-            {onRemoveQuote && (
-              <button
-                type="button"
-                className="composer-quote-remove"
-                title="移除该引用"
-                aria-label="移除该引用"
-                onClick={() => onRemoveQuote(q.id)}
-              >
-                <X size={11} />
-              </button>
-            )}
-          </div>
-        ))}
+        {quotes.map((q) => {
+          const fc = q.fileContext ?? null
+          const badgeLabel = formatQuoteRoleLabel(q)
+          const canJumpToFile = Boolean(fc && !fc.isExternal && onOpenFileQuote)
+          const tooltipLines = [
+            fc
+              ? `${fc.isExternal ? fc.absPath || fc.relPath : fc.relPath}${
+                  fc.startLine
+                    ? `:L${fc.startLine}${fc.endLine && fc.endLine > fc.startLine ? `-L${fc.endLine}` : ''}`
+                    : ''
+                }${fc.symbolHint ? ` · ${fc.symbolHint}` : ''}`
+              : null,
+            q.text
+          ].filter(Boolean)
+          return (
+            <div key={q.id} className="composer-quote-card" title={tooltipLines.join('\n')}>
+              {canJumpToFile && fc ? (
+                <button
+                  type="button"
+                  className="composer-quote-badge is-file is-clickable"
+                  title={`点击在右侧定位 ${fc.relPath}${fc.startLine ? `:L${fc.startLine}` : ''}`}
+                  onClick={() =>
+                    onOpenFileQuote?.(
+                      fc.relPath,
+                      fc.startLine
+                        ? { startLine: fc.startLine, endLine: fc.endLine ?? fc.startLine }
+                        : undefined
+                    )
+                  }
+                >
+                  <FileCode2 size={10} />
+                  <span>{badgeLabel}</span>
+                </button>
+              ) : (
+                <span className={`composer-quote-badge${fc ? ' is-file' : ''}`}>
+                  {fc && <FileCode2 size={10} />}
+                  <span>{badgeLabel}</span>
+                </span>
+              )}
+              {fc?.symbolHint && !fc.isWholeFile && (
+                <span className="composer-quote-symbol" title={`所在作用域：${fc.symbolHint}`}>
+                  {fc.symbolHint}
+                </span>
+              )}
+              <span className="composer-quote-preview">
+                {buildQuotePreview(q.text, compact ? 120 : undefined)}
+              </span>
+              {onRemoveQuote && (
+                <button
+                  type="button"
+                  className="composer-quote-remove"
+                  title="移除该引用"
+                  aria-label="移除该引用"
+                  onClick={() => onRemoveQuote(q.id)}
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          )
+        })}
       </div>
     </div>
   )

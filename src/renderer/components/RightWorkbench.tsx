@@ -22,6 +22,7 @@ import {
 } from '@shared/shortcuts'
 import type { FileDiffSummary } from '@shared/types'
 import { canShowDetachedWindowAction } from '@shared/windowParams'
+import { useComposerQuoteStore } from '../utils/composerQuoteStore'
 import { useContextMenuStore } from '../stores/contextMenuStore'
 import { useLayoutStore } from '../stores/layoutStore'
 import { usePluginDockStore } from '../stores/pluginDockStore'
@@ -37,7 +38,12 @@ import {
 } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { hasLocalIpcBridge, transport } from '../transport/ElectronIpcTransport'
+import {
+  formatFileQuoteLocationLabel,
+  type ChatQuoteItem
+} from '../utils/chatSelectionHelpers'
 import { useDiffReviewCommentsStore } from '../utils/diffReviewCommentsStore'
+import { useSideChatStore } from '../utils/sideChatStore'
 import { formatExternalIdeMenuLabel } from '../utils/externalIdeHelpers'
 import { resolveEffectiveRightCollapsed } from '../utils/layoutClamp'
 import { countTestFiles, filterOutTestFiles } from '../utils/vcsUiHelpers'
@@ -461,6 +467,48 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
       ? projectScopedSessionId
       : null
   const worktreeIdeExtra = selectedWorktreePath ? { worktreePath: selectedWorktreePath } : {}
+
+  const handleAddFileQuoteToChat = (quote: ChatQuoteItem) => {
+    if (isDetachedWindow) return
+    if (!projectScopedSessionId) {
+      pushToast({
+        id: 'workbench-quote-no-session',
+        message: '当前项目暂无活跃会话，请先在左侧选择或新建会话',
+        tone: 'warn',
+        durationMs: 2800
+      })
+      return
+    }
+    useComposerQuoteStore.getState().addQuote(projectScopedSessionId, quote)
+    const loc = quote.fileContext ? formatFileQuoteLocationLabel(quote.fileContext) : '选中内容'
+    pushToast({
+      id: 'workbench-quote-added',
+      message: `已添加到对话：${loc}`,
+      tone: 'success',
+      durationMs: 2000
+    })
+  }
+
+  const handleAskFileQuoteInSideChat = (quote: ChatQuoteItem) => {
+    if (isDetachedWindow) return
+    if (!projectScopedSessionId) {
+      pushToast({
+        id: 'workbench-sidechat-no-session',
+        message: '当前项目暂无活跃会话，请先在左侧选择或新建会话',
+        tone: 'warn',
+        durationMs: 2800
+      })
+      return
+    }
+    useSideChatStore.getState().openWithQuote(projectScopedSessionId, quote)
+  }
+
+  const fileChatBridgeProps = !isDetachedWindow
+    ? {
+        onAddQuoteToChat: handleAddFileQuoteToChat,
+        onAskInSideChat: handleAskFileQuoteInSideChat
+      }
+    : {}
 
   const openFileIdeContextMenu: OpenFileMenuFn = (e, relPath, opts) => {
     e.preventDefault()
@@ -932,6 +980,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                   })
                 })
               }
+              {...fileChatBridgeProps}
             />
           )
         }
@@ -963,6 +1012,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                   })
                 })
               }
+              {...fileChatBridgeProps}
             />
           )
         }
@@ -1065,6 +1115,7 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                 })
               })
             }
+            {...fileChatBridgeProps}
           />
         </Suspense>
       )
@@ -1115,11 +1166,12 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
                 })
               }
               onRevealInTree={() => handleRevealFile(activeTab.relPath!)}
-              onHeaderContextMenu={(e, line) =>
-                openFileIdeContextMenu(e, activeTab.relPath!, { line: line ?? 1 })
+              onHeaderContextMenu={(e, line, extraItems) =>
+                openFileIdeContextMenu(e, activeTab.relPath!, { line: line ?? 1, extraItems })
               }
               allowExternalIde={caps.canOpenExternalIde}
               externalIdeDisabledReason={caps.externalIdeReason}
+              {...fileChatBridgeProps}
             />
           </Suspense>
         )
@@ -1227,13 +1279,14 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
               })
             }
             onRevealInTree={() => handleRevealFile(relPath)}
-            onHeaderContextMenu={(e, line) =>
-              openFileIdeContextMenu(e, relPath, { line: line ?? 1 })
+            onHeaderContextMenu={(e, line, extraItems) =>
+              openFileIdeContextMenu(e, relPath, { line: line ?? 1, extraItems })
             }
             allowRevert={caps.canDiscardOrRevert}
             revertDisabledReason={caps.discardReason}
             allowExternalIde={caps.canOpenExternalIde}
             externalIdeDisabledReason={caps.externalIdeReason}
+            {...fileChatBridgeProps}
           />
         </Suspense>
       )

@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Archive,
   Binary,
   Copy,
+  CornerDownRight,
   Download,
   ExternalLink,
   FileSpreadsheet,
@@ -14,15 +15,19 @@ import {
   FolderSearch,
   History,
   Loader2,
+  MessagesSquare,
   Music,
   Presentation,
   RefreshCw
 } from 'lucide-react'
 import type { FileContentResult, FileRichPreview } from '@shared/types'
+import { useFileSelectionToolbar } from '../../hooks/useFileSelectionToolbar'
 import { pushToast } from '../../stores/toastStore'
 import type { WorkbenchTab } from '../../stores/workbenchStore'
 import { transport } from '../../transport/ElectronIpcTransport'
+import type { ChatQuoteItem } from '../../utils/chatSelectionHelpers'
 import { copyToClipboard } from '../../utils/clipboard'
+import { buildWholeFileQuote } from '../../utils/fileSelectionContext'
 import {
   canUseRemoteFileTransfer,
   dataUrlToBlobUrl,
@@ -30,6 +35,7 @@ import {
   triggerRemoteFileDownload
 } from '../../utils/remoteFileTransfer'
 import { formatByteSize } from '../../utils/workbenchHelpers'
+import { ChatSelectionToolbar } from '../ChatSelectionToolbar'
 import type { OpenFileMenuFn } from './types'
 import { OPEN_IN_EXPLORER_LABEL } from './workbenchFileMenu'
 
@@ -506,6 +512,8 @@ export interface RichFilePreviewProps {
   onOpenLocalPath?: (absPath: string, opts?: { revealInFolder?: boolean }) => void
   onRevealInTree: () => void
   onOpenBlame: () => void
+  onAddQuoteToChat?: (quote: ChatQuoteItem) => void
+  onAskInSideChat?: (quote: ChatQuoteItem) => void
 }
 
 export const RichFilePreview: React.FC<RichFilePreviewProps> = ({
@@ -517,14 +525,91 @@ export const RichFilePreview: React.FC<RichFilePreviewProps> = ({
   onOpenFileMenu,
   onOpenLocalPath,
   onRevealInTree,
-  onOpenBlame
+  onOpenBlame,
+  onAddQuoteToChat,
+  onAskInSideChat
 }) => {
   const [refreshing, setRefreshing] = useState(false)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
   const isExternalFile = Boolean(tab.isExternal || file.isExternal)
   const displayPath = isExternalFile ? file.absPath || file.relPath : file.relPath
   const richPreview = file.richPreview
+  const richMetaHint = richPreview
+    ? `${getRichKindMeta(richPreview).label} · ${formatByteSize(richPreview.bytes)}`
+    : null
+  const isTextSelectableRich = Boolean(
+    richPreview &&
+      (richPreview.kind === 'office' ||
+        richPreview.kind === 'archive' ||
+        richPreview.kind === 'binary-hex')
+  )
+
+  const selectionBar = useFileSelectionToolbar({
+    enabled: Boolean(richPreview && isTextSelectableRich && (onAddQuoteToChat || onAskInSideChat)),
+    mode: isTextSelectableRich ? 'dom' : 'none',
+    containerRef: rootRef,
+    domContentRef: contentRef,
+    relPath: file.relPath,
+    absPath: file.absPath,
+    isExternal: isExternalFile,
+    sourceKind: 'rich',
+    metaHint: richMetaHint,
+    resetKey: tab.id,
+    onAddToChat: onAddQuoteToChat,
+    onAskInSideChat
+  })
 
   if (!richPreview) return null
+
+  const resolveQuoteForAction = () =>
+    selectionBar.captureSelectionQuote() ??
+    buildWholeFileQuote({
+      relPath: file.relPath,
+      absPath: file.absPath,
+      isExternal: isExternalFile,
+      sourceKind: 'rich',
+      metaHint: richMetaHint
+    })
+
+  const buildChatContextMenuItems = () => {
+    const selectionQuote = selectionBar.captureSelectionQuote()
+    const targetQuote =
+      selectionQuote ??
+      buildWholeFileQuote({
+        relPath: file.relPath,
+        absPath: file.absPath,
+        isExternal: isExternalFile,
+        sourceKind: 'rich',
+        metaHint: richMetaHint
+      })
+    if (!targetQuote) return undefined
+    const hint = selectionQuote ? '选中内容' : '当前文件'
+    const items = []
+    if (onAddQuoteToChat) {
+      items.push({
+        id: 'rich-add-to-chat',
+        label: '添加到对话',
+        hint,
+        onSelect: () => {
+          onAddQuoteToChat(targetQuote)
+          selectionBar.dismiss(true)
+        }
+      })
+    }
+    if (onAskInSideChat) {
+      items.push({
+        id: 'rich-ask-side-chat',
+        label: '在侧边聊天提问',
+        hint,
+        onSelect: () => {
+          onAskInSideChat(targetQuote)
+          selectionBar.dismiss(true)
+        }
+      })
+    }
+    return items.length > 0 ? items : undefined
+  }
 
   const handleCopyPath = () => {
     void copyToClipboard(displayPath).then((ok) => {
@@ -553,13 +638,14 @@ export const RichFilePreview: React.FC<RichFilePreviewProps> = ({
   }
 
   return (
-    <div className="preview-pane-root" data-testid="rich-file-preview" tabIndex={-1}>
+    <div ref={rootRef} className="preview-pane-root" data-testid="rich-file-preview" tabIndex={-1}>
       <div
         className="workbench-subbar"
         onContextMenu={(e) => {
           onOpenFileMenu(e, file.relPath, {
             isExternal: isExternalFile,
-            absPath: file.absPath
+            absPath: file.absPath,
+            extraItems: buildChatContextMenuItems()
           })
         }}
       >
@@ -577,6 +663,42 @@ export const RichFilePreview: React.FC<RichFilePreviewProps> = ({
         </span>
 
         <div className="workbench-subbar-actions">
+          {onAddQuoteToChat && (
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="将当前选区或文件上下文添加到对话"
+              aria-label="添加到对话"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const quote = resolveQuoteForAction()
+                if (quote) {
+                  onAddQuoteToChat(quote)
+                  selectionBar.dismiss(true)
+                }
+              }}
+            >
+              <CornerDownRight size={13} />
+            </button>
+          )}
+          {onAskInSideChat && (
+            <button
+              type="button"
+              className="icon-btn icon-btn-sm"
+              title="在侧边聊天针对当前选区或文件提问（不污染主会话上下文）"
+              aria-label="在侧边聊天提问"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const quote = resolveQuoteForAction()
+                if (quote) {
+                  onAskInSideChat(quote)
+                  selectionBar.dismiss(true)
+                }
+              }}
+            >
+              <MessagesSquare size={13} />
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn icon-btn-sm"
@@ -638,15 +760,37 @@ export const RichFilePreview: React.FC<RichFilePreviewProps> = ({
         </div>
       </div>
 
-      <RichPreviewSurface
-        projectId={projectId}
-        worktreePath={worktreePath}
-        relPath={file.relPath}
-        absPath={file.absPath}
-        isExternal={isExternalFile}
-        richPreview={richPreview}
-        onOpenLocalPath={onOpenLocalPath}
-      />
+      <div
+        ref={contentRef}
+        style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
+        onContextMenu={(e) => {
+          onOpenFileMenu(e, file.relPath, {
+            isExternal: isExternalFile,
+            absPath: file.absPath,
+            extraItems: buildChatContextMenuItems()
+          })
+        }}
+      >
+        <RichPreviewSurface
+          projectId={projectId}
+          worktreePath={worktreePath}
+          relPath={file.relPath}
+          absPath={file.absPath}
+          isExternal={isExternalFile}
+          richPreview={richPreview}
+          onOpenLocalPath={onOpenLocalPath}
+        />
+      </div>
+
+      {selectionBar.toolbar && (
+        <ChatSelectionToolbar
+          position={selectionBar.toolbar.position}
+          copied={selectionBar.copied}
+          onAddToChat={selectionBar.handleAddToChat}
+          onAskInSideChat={selectionBar.handleAskInSideChat}
+          onCopy={selectionBar.handleCopy}
+        />
+      )}
     </div>
   )
 }

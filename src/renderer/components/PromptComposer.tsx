@@ -141,7 +141,10 @@ export interface PromptComposerProps {
   onOpenContextSettings?: () => void
   onOpenGlobalUsage?: () => void
   onAnalyzeContextInSideChat?: () => void
-  onOpenFilePreview?: (relPath: string) => void
+  onOpenFilePreview?: (
+    relPath: string,
+    range?: { startLine?: number; endLine?: number }
+  ) => void
   onSlashCommand: (commandId: string) => void
   focusSignal?: number
   editResendState?: {
@@ -753,11 +756,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               onRemoveStashItem={onRemoveStashItem}
             />
 
-            {/* Quoted Chat Selection Cards (Codex-style "Add to chat") */}
+            {/* Quoted Selection Cards (Main Chat & Workbench Files) */}
             <ComposerQuotesBar
               quotes={quotes}
               onRemoveQuote={onRemoveQuote}
               onClearQuotes={onClearQuotes}
+              onOpenFileQuote={onOpenFilePreview}
             />
 
             {/* Staged Image Thumbnails, Referenced @session & @file Chips */}
