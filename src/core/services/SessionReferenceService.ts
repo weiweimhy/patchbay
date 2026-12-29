@@ -1,4 +1,4 @@
-import type { EngineId } from '@shared/events'
+import { formatEngineLabel, type EngineId } from '@shared/events'
 import { SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
 import type { ChatMessage, ChatSessionReference, FileDiffSummary, Project, Session } from '@shared/types'
 import type { PatchbayRepository } from '../db/repositories'
@@ -31,7 +31,7 @@ function escapeXmlAttr(value: string): string {
 }
 
 function engineLabel(engine: EngineId): string {
-  return engine === 'agy' ? 'AGY' : 'Codex'
+  return formatEngineLabel(engine)
 }
 
 function formatUtcTimestamp(ts: number): string {

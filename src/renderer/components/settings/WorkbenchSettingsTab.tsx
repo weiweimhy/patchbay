@@ -135,6 +135,7 @@ export const WorkbenchSettingsTab: React.FC = () => {
   useEffect(() => {
     setIdeTestResult(null)
     setSvnVerifyNotice(null)
+    setWbVerifyNotice(null)
   }, [resetRevision])
 
   // Expand Doctor section when jumped via Settings Search (consume once so collapsing stays respected)
@@ -156,6 +157,7 @@ export const WorkbenchSettingsTab: React.FC = () => {
     setIdePresets([])
     setProbingIde(false)
     setSvnVerifyNotice(null)
+    setWbVerifyNotice(null)
     setIdeTestResult(null)
   }, [hostSessionKey])
 
@@ -902,10 +904,10 @@ export const WorkbenchSettingsTab: React.FC = () => {
       <div className={sectionClass('section-cli-env')} data-settings-section="section-cli-env">
         <div className="settings-section-head">
           <div>
-            <h3 className="settings-section-title">本地 CLI 健康探针与 SVN 路径</h3>
+            <h3 className="settings-section-title">本地 CLI 健康探针与自定义路径</h3>
             <p className="settings-section-desc">
-              检查 Antigravity、Codex、Git 与 SVN 本机可执行环境状态，并支持手动指定{' '}
-              <code>svn.exe</code>。
+              检查 Antigravity、Codex、WorkBuddy、Git 与 SVN 本机可执行环境状态，并支持手动指定{' '}
+              <code>svn.exe</code> 或 WorkBuddy CLI 路径。
             </p>
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>

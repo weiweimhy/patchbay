@@ -281,6 +281,21 @@ function buildLaunchSpecForCandidate(
     argsPrefix = resolved.argsPrefix
     displayPath = resolved.resolvedPath || resolved.command
     scriptEntryForVariant = resolved.argsPrefix[0] ?? displayPath
+
+    // On POSIX, unify PATH-discovered Node shebang scripts with customPath so GUI Electron
+    // launches with minimal PATH still fall back to ELECTRON_RUN_AS_NODE=1 when `node` is absent.
+    if (
+      deps.platform !== 'win32' &&
+      argsPrefix.length === 0 &&
+      displayPath &&
+      hasNodeShebang(deps.readFileHead(displayPath, 128))
+    ) {
+      const nodeRt = resolveNodeRuntime(deps)
+      command = nodeRt.command
+      argsPrefix = [displayPath]
+      extraNodeEnv = nodeRt.env
+      scriptEntryForVariant = displayPath
+    }
   } else {
     // Normalize and absolutize every path candidate before stat/execution so spawning with
     // a different project cwd can never execute a same-named script inside an untrusted repo.

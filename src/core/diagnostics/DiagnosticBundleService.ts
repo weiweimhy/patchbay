@@ -125,14 +125,16 @@ function redactDoctorReportHostPaths(
     .map((p) => p.trim())
 
   const hasPathLikeChars = (value: string): boolean => /[\\/]/.test(value) || /^[a-zA-Z]:/.test(value)
+  const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const replaceAllPaths = (text: string, paths: string[]): string => {
     let out = text
     for (const raw of paths) {
       if (!raw) continue
       for (const variant of [raw, raw.replace(/\\/g, '/'), raw.replace(/\//g, '\\')]) {
-        if (variant && out.includes(variant)) {
-          out = out.split(variant).join('[configured]')
-        }
+        if (!variant) continue
+        const flags = process.platform === 'win32' || /^[a-zA-Z]:/.test(variant) ? 'gi' : 'g'
+        const re = new RegExp(escapeRegExp(variant), flags)
+        out = out.replace(re, '[configured]')
       }
     }
     return out

@@ -1236,15 +1236,17 @@ export class RemotePolicyGuard {
       .map((p) => p.trim())
 
     const hasPathLikeChars = (value: string): boolean => /[\\/]/.test(value) || /^[a-zA-Z]:/.test(value)
+    const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const stripConfiguredPaths = (text: string, extraPaths: string[]): string => {
       let out = text
       for (const raw of [...extraPaths, ...configuredPaths]) {
         if (!raw) continue
         const candidates = [raw, raw.replace(/\\/g, '/'), raw.replace(/\//g, '\\')]
         for (const candidate of candidates) {
-          if (candidate && out.includes(candidate)) {
-            out = out.split(candidate).join('[configured]')
-          }
+          if (!candidate) continue
+          const flags = process.platform === 'win32' || /^[a-zA-Z]:/.test(candidate) ? 'gi' : 'g'
+          const re = new RegExp(escapeRegExp(candidate), flags)
+          out = out.replace(re, '[configured]')
         }
       }
       return out

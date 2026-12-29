@@ -414,7 +414,8 @@ export function buildAtMentionItems(input: BuildAtMentionItemsInput): AtMentionI
           title,
           subtitle: subtitleParts.join(' · '),
           badge: engLabel,
-          badgeTone: s.engine === 'agy' ? 'info' : 'success',
+          badgeTone:
+            s.engine === 'agy' ? 'info' : s.engine === 'codex' ? 'success' : 'warn',
           insertText: '',
           sessionRef: {
             sessionId: s.id,

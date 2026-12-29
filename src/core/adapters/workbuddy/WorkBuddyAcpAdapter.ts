@@ -6,9 +6,7 @@ import {
   type EngineCommandOption,
   type ModelOption,
   type ToolMutationScope,
-  type UnifiedErrorCode,
-  type UnifiedMode,
-  type UnifiedUsage
+  type UnifiedMode
 } from '@shared/events'
 import { resolveAdapterModelAndEffort } from '@shared/modelSpec'
 import { classifyAgyToolCall, mergeToolMutationScopes } from '../../diff/toolMutationClassifier'
@@ -42,7 +40,6 @@ import {
   extractAgyStepsUpdate,
   extractAgyThoughtLevelConfig,
   extractAgyToolCallContentText,
-  extractPatchbayHostMcpCall,
   formatPatchbayHostMcpSummary,
   parseAgyAvailableModes,
   type AgyThoughtLevelConfig
@@ -53,6 +50,31 @@ import {
   resolveWorkBuddyCli,
   type WorkBuddyLaunchSpec
 } from './workbuddyCliLocator'
+import {
+  classifyWorkBuddyRpcError,
+  extractWorkBuddyHostMcpCall,
+  isWorkBuddyBenignBannerLine,
+  isWorkBuddyCancelledStopReason,
+  isWorkBuddyErrorStopReason,
+  normalizeWorkBuddyToolCall,
+  normalizeWorkBuddyUsage,
+  parseWorkBuddyAvailableModels,
+  pickStrictOneShotOptionId,
+  type ClassifiedWorkBuddyError
+} from './workbuddyPayloadParsers'
+
+export {
+  classifyWorkBuddyRpcError,
+  extractWorkBuddyHostMcpCall,
+  isWorkBuddyBenignBannerLine,
+  isWorkBuddyCancelledStopReason,
+  isWorkBuddyErrorStopReason,
+  normalizeWorkBuddyToolCall,
+  normalizeWorkBuddyUsage,
+  parseWorkBuddyAvailableModels,
+  pickStrictOneShotOptionId,
+  type ClassifiedWorkBuddyError
+}
 
 const MODE_PRIVILEGE_RANK: Record<UnifiedMode, number> = {
   'read-only': 0,
@@ -62,102 +84,6 @@ const MODE_PRIVILEGE_RANK: Record<UnifiedMode, number> = {
 }
 
 const DEFAULT_ABORT_GRACE_MS = 3_000
-
-const WORKBUDDY_BANNER_LINE_RE =
-  /^(?:CodeBuddy Code HTTP Server|Endpoint\s+https?:\/\/|Web UI\s+https?:\/\/|Auth\s+password|Password\s+|Config\s+|Agent\s+|Permission\s+|Press Ctrl\+C|Listening for channel messages|⚠\s+Authentication is DISABLED|Any local process can execute|through this server\.)/i
-
-const PERSISTENT_PERMISSION_TOKEN_RE =
-  /always|session|persist|remember|forever|(?:^|[^a-z])all(?:$|[^a-z])/
-const ALLOW_DIRECTION_TOKEN_RE = /(?:^|[^a-z])(allow|approve|permit|grant)(?:$|[^a-z])/
-const DENY_DIRECTION_TOKEN_RE = /(?:^|[^a-z])(deny|reject|refuse|block|decline)(?:$|[^a-z])/
-
-export function isWorkBuddyBenignBannerLine(line: string): boolean {
-  const trimmed = line.trim()
-  if (!trimmed) return true
-  return WORKBUDDY_BANNER_LINE_RE.test(trimmed)
-}
-
-function normalizePermissionText(value: unknown): string {
-  return String(value ?? '')
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .toLowerCase()
-}
-
-function classifyOptionDirection(opt: Record<string, unknown>): 'allow' | 'deny' | 'conflict' | 'none' {
-  const fields = [opt.kind, opt.optionId, opt.id, opt.name]
-    .map((v) => normalizePermissionText(v))
-    .filter((s) => s.trim().length > 0)
-  let hasAllow = false
-  let hasDeny = false
-  for (const text of fields) {
-    if (ALLOW_DIRECTION_TOKEN_RE.test(text)) hasAllow = true
-    if (DENY_DIRECTION_TOKEN_RE.test(text)) hasDeny = true
-  }
-  if (hasAllow && hasDeny) return 'conflict'
-  if (hasAllow) return 'allow'
-  if (hasDeny) return 'deny'
-  return 'none'
-}
-
-/**
- * Extracts a strictly one-shot permission option ID for the requested direction ('allow' | 'deny').
- * Validates EVERY identifier field (`kind`, `optionId`, `id`, `name`) so that:
- * - No persistent permission token (`always`, `session`, `persist`, `all`, ...) can pass;
- * - No directional mismatch (e.g. `{ kind: 'reject_once', optionId: 'allow_once' }`) can pass;
- * - No duplicate optionId with conflicting semantics across options can be selected.
- */
-function pickStrictOneShotOptionId(
-  options: readonly Record<string, unknown>[],
-  direction: 'allow' | 'deny'
-): string | null {
-  const kindRe =
-    direction === 'allow' ? /^(allow|approve)[_-]once$/i : /^(deny|reject)[_-]once$/i
-
-  // Detect duplicate optionIds that carry conflicting or differing semantics across entries
-  const seenDirectionById = new Map<string, string>()
-  const poisonedIds = new Set<string>()
-  for (const opt of options) {
-    const chosenId = toNonEmptyString(opt.optionId) ?? toNonEmptyString(opt.id)
-    if (!chosenId) continue
-    const sig = `${classifyOptionDirection(opt)}:${toNonEmptyString(opt.kind)?.toLowerCase() ?? ''}`
-    const prev = seenDirectionById.get(chosenId)
-    if (prev !== undefined && prev !== sig) {
-      poisonedIds.add(chosenId)
-    } else {
-      seenDirectionById.set(chosenId, sig)
-    }
-  }
-
-  for (const opt of options) {
-    const chosenId = toNonEmptyString(opt.optionId) ?? toNonEmptyString(opt.id)
-    if (!chosenId || poisonedIds.has(chosenId)) continue
-
-    const combinedSemantics = normalizePermissionText(
-      [opt.kind, opt.optionId, opt.id, opt.name].join(' ')
-    )
-    if (PERSISTENT_PERMISSION_TOKEN_RE.test(combinedSemantics)) {
-      continue
-    }
-    if (PERSISTENT_PERMISSION_TOKEN_RE.test(normalizePermissionText(chosenId))) {
-      continue
-    }
-
-    // All semantic fields must consistently match the target direction with zero conflict
-    if (classifyOptionDirection(opt) !== direction) {
-      continue
-    }
-
-    const kindStr = toNonEmptyString(opt.kind)
-    if (kindStr) {
-      if (!kindRe.test(kindStr)) continue
-      return chosenId
-    }
-    if (kindRe.test(chosenId)) {
-      return chosenId
-    }
-  }
-  return null
-}
 
 export interface WorkBuddyAcpAdapterOptions extends StdioAdapterOptions {
   resolveHostMcp?: (sessionId: string) => Promise<HostMcpEndpoint | null>
@@ -184,7 +110,7 @@ interface WorkBuddySessionRuntime {
   turboProcess: boolean
   externalSessionId: string
   mode: UnifiedMode
-  /** True only when the CLI explicitly confirmed `mode` (or a brand-new process was spawned under it). */
+  /** True when the CLI explicitly confirmed `mode` OR a brand-new `session/new` process was spawned under it. */
   modeConfirmed: boolean
   hostMcpAttached: boolean
   availableModes: string[]
@@ -207,209 +133,15 @@ interface WorkBuddySessionRuntime {
   approvals: Map<string, PendingWorkBuddyApproval>
 }
 
-export interface ClassifiedWorkBuddyError {
-  code: UnifiedErrorCode
-  message: string
-  recoverable: boolean
-}
-
-export function parseWorkBuddyAvailableModels(
-  sessionResult: Record<string, unknown>,
-  fallbackDefaultModelId?: string | null
-): ModelOption[] {
-  const modelsObj = asRecord(sessionResult.models)
-  const rawModels = Array.isArray(modelsObj.availableModels)
-    ? modelsObj.availableModels
-    : Array.isArray(sessionResult.availableModels)
-      ? sessionResult.availableModels
-      : []
-
-  const currentModelId =
-    toNonEmptyString(modelsObj.currentModelId) ??
-    extractAgyCurrentModelId(sessionResult) ??
-    fallbackDefaultModelId ??
-    null
-
-  const globalThoughtConfig = extractAgyThoughtLevelConfig(sessionResult)
-  const parsed: ModelOption[] = []
-  const seen = new Set<string>()
-
-  for (const item of rawModels) {
-    const rec = asRecord(item)
-    const id = toNonEmptyString(rec.modelId) ?? toNonEmptyString(rec.id)
-    if (!id || seen.has(id)) continue
-    seen.add(id)
-
-    const label = toNonEmptyString(rec.name) ?? id
-    const description = toNonEmptyString(rec.description) ?? undefined
-    const meta = asRecord(rec._meta)
-    const rawEfforts = Array.isArray(meta.effortOptions) ? meta.effortOptions : []
-    const effortValues = rawEfforts
-      .map((entry) => {
-        if (typeof entry === 'string') return entry.trim()
-        const entryRec = asRecord(entry)
-        return toNonEmptyString(entryRec.value) ?? toNonEmptyString(entryRec.id) ?? ''
-      })
-      .filter((v) => v.length > 0)
-
-    const supportsReasoning = meta.supportsReasoning !== false
-    const thoughtLevels =
-      supportsReasoning && effortValues.length > 0
-        ? effortValues
-        : supportsReasoning && globalThoughtConfig?.options.length
-          ? [...globalThoughtConfig.options]
-          : undefined
-
-    parsed.push({
-      id,
-      label,
-      ...(description ? { description } : {}),
-      isDefault: currentModelId ? id === currentModelId : parsed.length === 0,
-      ...(thoughtLevels && thoughtLevels.length > 0 ? { thoughtLevels } : {}),
-      ...(thoughtLevels && thoughtLevels.length > 0 && globalThoughtConfig?.currentValue
-        ? { defaultThoughtLevel: globalThoughtConfig.currentValue }
-        : {})
-    })
-  }
-
-  return parsed
-}
-
-export function normalizeWorkBuddyUsage(
-  rawUsage: unknown,
-  fallbackContext?: { used?: number; window?: number }
-): UnifiedUsage | undefined {
-  const usage = asRecord(rawUsage)
-  const num = (v: unknown): number =>
-    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0
-
-  const inputTokens = num(usage.inputTokens ?? usage.input_tokens ?? usage.promptTokens)
-  const outputTokens = num(usage.outputTokens ?? usage.output_tokens ?? usage.completionTokens)
-  const cachedReadTokens = num(
-    usage.cachedReadTokens ?? usage.cached_read_tokens ?? usage.cacheReadInputTokens
-  )
-  const cachedWriteTokens = num(
-    usage.cachedWriteTokens ?? usage.cached_write_tokens ?? usage.cacheCreationInputTokens
-  )
-  const reasoningTokens = num(
-    usage.thoughtTokens ?? usage.reasoningTokens ?? usage.reasoning_tokens
-  )
-  const rawTotal = num(usage.totalTokens ?? usage.total_tokens)
-  const totalTokens = rawTotal > 0 ? rawTotal : inputTokens + outputTokens + reasoningTokens
-
-  const contextUsed =
-    typeof usage.used === 'number' && Number.isFinite(usage.used) && usage.used >= 0
-      ? Math.floor(usage.used)
-      : fallbackContext?.used
-  const contextWindow =
-    typeof usage.size === 'number' && Number.isFinite(usage.size) && usage.size > 0
-      ? Math.floor(usage.size)
-      : fallbackContext?.window
-
-  const candidate: UnifiedUsage = {
-    engine: 'workbuddy',
-    inputTokens,
-    outputTokens,
-    cachedReadTokens,
-    cachedWriteTokens,
-    reasoningTokens,
-    totalTokens,
-    ...(contextUsed !== undefined ? { contextUsed } : {}),
-    ...(contextWindow !== undefined ? { contextWindow } : {})
-  }
-
-  if (hasBillableUsage(candidate)) {
-    return candidate
-  }
-  if (contextUsed !== undefined || contextWindow !== undefined) {
-    return {
-      engine: 'workbuddy',
-      inputTokens: 0,
-      outputTokens: 0,
-      cachedReadTokens: 0,
-      cachedWriteTokens: 0,
-      reasoningTokens: 0,
-      totalTokens: 0,
-      contextOnly: true,
-      ...(contextUsed !== undefined ? { contextUsed } : {}),
-      ...(contextWindow !== undefined ? { contextWindow } : {})
-    }
-  }
-  return undefined
-}
-
-export function classifyWorkBuddyRpcError(err: unknown): ClassifiedWorkBuddyError {
-  const rawMsg = err instanceof Error ? err.message : String(err)
-  const dataRec =
-    err && typeof err === 'object' && 'data' in err
-      ? asRecord((err as { data?: unknown }).data)
-      : {}
-  const details = toNonEmptyString(dataRec.details)
-  const category = toNonEmptyString(dataRec.category)?.toLowerCase() ?? ''
-  const combined = `${rawMsg} ${details ?? ''}`.trim()
-
-  if (
-    category === 'auth' ||
-    /authentication required|please use \/login|unauthorized|not logged in|invalid token/i.test(
-      combined
-    )
-  ) {
-    return {
-      code: 'unauthorized',
-      recoverable: true,
-      message:
-        'WorkBuddy CLI 未登录：请先安装独立版 CLI（npm install -g @tencent-ai/codebuddy-code）并在终端运行 codebuddy 完成登录，或在设置页检查 WorkBuddy CLI 路径。'
-    }
-  }
-  if (/rate.?limit|429|too many requests|quota/i.test(combined)) {
-    return {
-      code: 'rate-limit',
-      recoverable: true,
-      message: `WorkBuddy 触发速率或额度限制：${details ?? rawMsg}`
-    }
-  }
-  if (/context.*(length|limit|window)|token.*limit|too many tokens/i.test(combined)) {
-    return {
-      code: 'context-window',
-      recoverable: true,
-      message: `WorkBuddy 上下文窗口已达上限，请执行 /compact 压缩或开启新会话：${details ?? rawMsg}`
-    }
-  }
-  if (/session.*not found|unknown session|invalid session/i.test(combined)) {
-    return {
-      code: 'session-not-found',
-      recoverable: true,
-      message: `WorkBuddy 历史会话已失效，将自动创建新会话：${details ?? rawMsg}`
-    }
-  }
-  if (/model.*not found|unsupported model|unknown model/i.test(combined)) {
-    return {
-      code: 'model-not-found',
-      recoverable: true,
-      message: `WorkBuddy 模型不可用：${details ?? rawMsg}`
-    }
-  }
-  if (/overload|503|502|service unavailable/i.test(combined)) {
-    return {
-      code: 'server-overloaded',
-      recoverable: true,
-      message: `WorkBuddy 服务端暂时繁忙，请稍后重试：${details ?? rawMsg}`
-    }
-  }
-  return {
-    code: 'unknown',
-    recoverable: true,
-    message: details ?? rawMsg
-  }
-}
-
 export class WorkBuddyAcpAdapter implements IAgentAdapter {
   readonly engine = 'workbuddy' as const
   private readonly sessions = new Map<string, WorkBuddySessionRuntime>()
   private readonly clients = new Set<JsonRpcStdioClient>()
   private readonly startingClients = new Map<string, JsonRpcStdioClient>()
+  private readonly transientClients = new Map<string, Set<JsonRpcStdioClient>>()
   private readonly ensuringSessions = new Map<string, Promise<string>>()
   private readonly compactingSessions = new Set<string>()
+  private readonly compactingPromises = new Map<string, Promise<unknown>>()
   private readonly closedGenerations = new Map<string, number>()
   private readonly abortRequested = new Set<string>()
   private readonly promptSeq = new Map<string, number>()
@@ -608,6 +340,24 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     return initPromise
   }
 
+  private trackTransientClient(sessionId: string, client: JsonRpcStdioClient): void {
+    let set = this.transientClients.get(sessionId)
+    if (!set) {
+      set = new Set()
+      this.transientClients.set(sessionId, set)
+    }
+    set.add(client)
+  }
+
+  private untrackTransientClient(sessionId: string, client: JsonRpcStdioClient): void {
+    const set = this.transientClients.get(sessionId)
+    if (!set) return
+    set.delete(client)
+    if (set.size === 0) {
+      this.transientClients.delete(sessionId)
+    }
+  }
+
   private publishRuntime(
     runtime: WorkBuddySessionRuntime,
     callbacks: AgentAdapterCallbacks
@@ -616,6 +366,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     if (this.startingClients.get(runtime.sessionId) === runtime.client) {
       this.startingClients.delete(runtime.sessionId)
     }
+    this.untrackTransientClient(runtime.sessionId, runtime.client)
     this.idleReaper.touch(runtime.sessionId)
     this.idleReaper.sweep()
     callbacks.onExternalSessionId?.(runtime.sessionId, runtime.externalSessionId)
@@ -631,7 +382,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
   private async ensureSessionInternal(
     params: AgentStartSessionParams & { requireResume?: boolean },
     callbacks: AgentAdapterCallbacks,
-    internalOpts: { deferPublish: boolean; requireModeConfirmation: boolean }
+    internalOpts: { deferPublish: boolean; requireModeConfirmation: boolean; expectedGen?: number }
   ): Promise<{ runtime: WorkBuddySessionRuntime; externalSessionId: string }> {
     if (this.disposed) {
       throw new Error('WorkBuddyAcpAdapter is disposed')
@@ -640,7 +391,10 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
       throw new Error('恢复 WorkBuddy 会话时缺少有效的 externalSessionId')
     }
 
-    let expectedGen = this.closedGenerations.get(params.sessionId) ?? 0
+    let expectedGen =
+      internalOpts.expectedGen !== undefined
+        ? internalOpts.expectedGen
+        : (this.closedGenerations.get(params.sessionId) ?? 0)
     if (this.isStaleSession(params.sessionId, expectedGen)) {
       throw new Error('WorkBuddyAcpAdapter closed or disposed before session start')
     }
@@ -717,6 +471,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
           if (this.startingClients.get(params.sessionId) === client) {
             this.startingClients.delete(params.sessionId)
           }
+          this.untrackTransientClient(params.sessionId, client)
           const rt = runtimeHolder.current
           const active = rt?.hasActiveTurn
           const message = client.describeExit(code, signal)
@@ -751,6 +506,8 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     this.clients.add(client)
     if (!internalOpts.deferPublish) {
       this.startingClients.set(params.sessionId, client)
+    } else {
+      this.trackTransientClient(params.sessionId, client)
     }
 
     try {
@@ -903,7 +660,10 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
         throw new Error('WorkBuddy session closed or adapter disposed during session/new')
       }
 
-      const externalSessionId = toNonEmptyString(sessionResult.sessionId) ?? crypto.randomUUID()
+      const externalSessionId = toNonEmptyString(sessionResult.sessionId)
+      if (!externalSessionId) {
+        throw new Error('WorkBuddy CLI 未返回有效的 sessionId，无法建立 ACP 会话。')
+      }
       const activeModelId = extractAgyCurrentModelId(sessionResult)
       if (!requestedExtId && activeModelId) {
         this.discoveredDefaultModelId = activeModelId
@@ -948,17 +708,17 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
       }
 
       if (!modeApplied) {
-        // Brand-new session inherits CLI's startup `--permission-mode <mapped>` flag safely,
-        // whereas a resumed historical session (or explicit tightening rebuild) MUST NOT assume
-        // the old persisted session honored the stricter mode unless CLI confirms it.
+        // Brand-new `session/new` process was spawned with `--permission-mode <mapped>`,
+        // whereas a resumed historical `session/load` session MUST explicitly confirm mode
+        // when restricted (non-turbo) so an old high-privilege session is never inherited.
         const mustConfirm =
-          internalOpts.requireModeConfirmation || (loadedExistingSession && !wantTurbo)
+          loadedExistingSession && (!wantTurbo || internalOpts.requireModeConfirmation)
         if (mustConfirm) {
           throw new Error(
             `WorkBuddy CLI 拒绝确认受限权限模式 (${params.mode})，已中止会话以防沿用高权限状态。`
           )
         }
-        runtime.modeConfirmed = false
+        runtime.modeConfirmed = !loadedExistingSession
       } else {
         runtime.modeConfirmed = true
       }
@@ -977,6 +737,9 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
       }
 
       if (!internalOpts.deferPublish) {
+        if (this.isStaleSession(params.sessionId, expectedGen) || !client.isRunning()) {
+          throw new Error('WorkBuddy session closed or disposed before publishing runtime')
+        }
         this.publishRuntime(runtime, callbacks)
       }
 
@@ -985,6 +748,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
       if (this.startingClients.get(params.sessionId) === client) {
         this.startingClients.delete(params.sessionId)
       }
+      this.untrackTransientClient(params.sessionId, client)
       this.clients.delete(client)
       await client.kill().catch(() => {})
       throw err
@@ -1067,10 +831,8 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     // never leave a higher-privilege process running under a stricter requested mode.
     if (runtime.hasActiveTurn) {
       if (isTightening || runtime.turboProcess) {
-        const confirmed = await this.applyModeToRuntime(runtime, mode)
-        if (confirmed && !runtime.turboProcess) {
-          return runtime
-        }
+        // For turbo processes or already-failed dynamic tightening, terminate immediately
+        // without issuing a redundant RPC that could block for up to 15s.
         await this.closeSessionInternal(sessionId, true)
         throw new Error(
           `WorkBuddy 无法在运行中动态收紧权限至 ${mode}，已中止高权限子进程以确保安全。`
@@ -1083,32 +845,67 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
       return runtime
     }
 
-    const { cwd, externalSessionId, confirmedModel, confirmedThoughtLevel } = runtime
-    const cb = callbacks ?? runtime.callbacks
-    await this.closeSessionInternal(sessionId, true)
-
-    // For tightening rebuilds, require explicit mode confirmation from CLI when resuming,
-    // or fail closed instead of silently letting an unconfirmed process continue.
-    const { runtime: rebuilt } = await this.ensureSessionInternal(
-      {
-        sessionId,
-        cwd,
-        mode,
-        model: confirmedModel,
-        thoughtLevel: confirmedThoughtLevel,
-        externalSessionId
-      },
-      cb,
-      {
-        deferPublish: false,
-        requireModeConfirmation: isTightening || !wantTurbo
+    // Serialize rebuild through `ensuringSessions` and preserve generation across close+rebuild
+    // so concurrent closeSession/sendPrompt cannot race or resurrect a closed session.
+    const startGen = this.closedGenerations.get(sessionId) ?? 0
+    while (true) {
+      const inFlight = this.ensuringSessions.get(sessionId)
+      if (!inFlight) break
+      await inFlight.catch(() => {})
+      if (this.isStaleSession(sessionId, startGen)) {
+        throw new Error('WorkBuddy session closed or adapter disposed while awaiting mode rebuild')
       }
-    )
-    if (!rebuilt.client.isRunning() || rebuilt.mode !== mode || !rebuilt.modeConfirmed) {
+    }
+
+    const latestRuntime = this.sessions.get(sessionId)
+    if (!latestRuntime || !latestRuntime.client.isRunning()) {
+      throw new Error('WorkBuddy session is not running')
+    }
+    const { cwd, externalSessionId, confirmedModel, confirmedThoughtLevel } = latestRuntime
+    const cb = callbacks ?? latestRuntime.callbacks
+
+    let rebuiltRuntime: WorkBuddySessionRuntime | null = null
+    const rebuildPromise = (async (): Promise<string> => {
+      const expectedGenAfterClose = (this.closedGenerations.get(sessionId) ?? 0) + 1
       await this.closeSessionInternal(sessionId, true)
+      if (this.isStaleSession(sessionId, expectedGenAfterClose)) {
+        throw new Error('WorkBuddy session closed or adapter disposed during mode rebuild')
+      }
+
+      const { runtime: rebuilt } = await this.ensureSessionInternal(
+        {
+          sessionId,
+          cwd,
+          mode,
+          model: confirmedModel,
+          thoughtLevel: confirmedThoughtLevel,
+          externalSessionId
+        },
+        cb,
+        {
+          deferPublish: false,
+          requireModeConfirmation: isTightening || !wantTurbo,
+          expectedGen: expectedGenAfterClose
+        }
+      )
+      if (!rebuilt.client.isRunning() || rebuilt.mode !== mode || !rebuilt.modeConfirmed) {
+        await this.closeSessionInternal(sessionId, true)
+        throw new Error(`WorkBuddy 无法确认受限权限模式 (${mode})，已中止并拒绝继续执行。`)
+      }
+      rebuiltRuntime = rebuilt
+      return rebuilt.externalSessionId
+    })().finally(() => {
+      if (this.ensuringSessions.get(sessionId) === rebuildPromise) {
+        this.ensuringSessions.delete(sessionId)
+      }
+    })
+
+    this.ensuringSessions.set(sessionId, rebuildPromise)
+    await rebuildPromise
+    if (!rebuiltRuntime) {
       throw new Error(`WorkBuddy 无法确认受限权限模式 (${mode})，已中止并拒绝继续执行。`)
     }
-    return rebuilt
+    return rebuiltRuntime
   }
 
   private async applyModelToRuntime(
@@ -1184,6 +981,22 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     const mySeq = (this.promptSeq.get(params.sessionId) ?? 0) + 1
     this.promptSeq.set(params.sessionId, mySeq)
 
+    // Wait for any in-flight compaction on this session so two session/prompt RPCs never overlap
+    const activeCompact = this.compactingPromises.get(params.sessionId)
+    if (activeCompact) {
+      await activeCompact.catch(() => {})
+      if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
+        return
+      }
+    }
+
+    // Defense-in-depth: when forceApproval is active, NEVER launch or reuse a turbo/bypassPermissions
+    // CLI process where the underlying CLI might execute tools without emitting permission requests.
+    const forceApprovalRequested =
+      params.forceApproval === true || this.options.isApprovalForced?.(params.sessionId) === true
+    const effectiveMode: UnifiedMode =
+      forceApprovalRequested && params.mode === 'turbo' ? 'approve-edits' : params.mode
+
     // Strict single-turn isolation: if a prior turn is still stuck on an existing runtime,
     // terminate that process before starting the new turn so stale callbacks/events cannot bleed in.
     const existingBefore = this.sessions.get(params.sessionId)
@@ -1198,7 +1011,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
       {
         sessionId: params.sessionId,
         cwd: params.cwd,
-        mode: params.mode,
+        mode: effectiveMode,
         model: params.model,
         thoughtLevel: params.thoughtLevel,
         externalSessionId: params.externalSessionId
@@ -1222,7 +1035,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
         {
           sessionId: params.sessionId,
           cwd: params.cwd,
-          mode: params.mode,
+          mode: effectiveMode,
           model: params.model,
           thoughtLevel: params.thoughtLevel,
           externalSessionId: params.externalSessionId
@@ -1236,8 +1049,8 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
       }
     }
 
-    if (runtime.mode !== params.mode || runtime.turboProcess !== (params.mode === 'turbo')) {
-      runtime = await this.ensureRuntimeModeEnforced(params.sessionId, params.mode, callbacks)
+    if (runtime.mode !== effectiveMode || runtime.turboProcess !== (effectiveMode === 'turbo')) {
+      runtime = await this.ensureRuntimeModeEnforced(params.sessionId, effectiveMode, callbacks)
       if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
         return
       }
@@ -1337,6 +1150,24 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
         used: runtime.latestContextUsed,
         window: runtime.latestContextWindow
       })
+
+      if (isWorkBuddyErrorStopReason(stopReason)) {
+        const errorDetail =
+          toNonEmptyString(result.error) ??
+          toNonEmptyString(result.message) ??
+          `WorkBuddy 回合返回错误停止状态 (stopReason=${stopReason})`
+        if (!runtime.terminalErrorEmitted) {
+          runtime.terminalErrorEmitted = true
+          callbacks.onEvent(params.sessionId, {
+            type: 'error',
+            code: 'unknown',
+            fatal: true,
+            recoverable: true,
+            message: errorDetail
+          })
+        }
+        return
+      }
 
       callbacks.onEvent(params.sessionId, {
         type: 'turn.completed',
@@ -1540,7 +1371,8 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
               ? 'error'
               : 'running'
 
-        const rawInput = update.rawInput ?? update.input ?? update.arguments
+        const normalizedUpdate = normalizeWorkBuddyToolCall(update)
+        const rawInput = normalizedUpdate.rawInput
         const argsPreview =
           rawInput !== undefined
             ? clampBoundedText(
@@ -1548,20 +1380,24 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
                 TOOL_ARGS_CORE_MAX_CHARS
               )
             : ''
-        const outputText = extractAgyToolCallContentText(update)
+        const outputText = extractAgyToolCallContentText(update.content)
         const outputPreview = outputText
           ? clampBoundedText(outputText, TOOL_OUTPUT_CORE_MAX_CHARS)
           : undefined
 
         const prevMutation = runtime.toolMutations.get(callId)
-        const nextMutation = classifyAgyToolCall(update, { hasExisting: prevMutation !== undefined })
+        const nextMutation = classifyAgyToolCall(normalizedUpdate, {
+          hasExisting: prevMutation !== undefined
+        })
         const mergedMutation = mergeToolMutationScopes(prevMutation, nextMutation)
         setBoundedMapEntry(runtime.toolMutations, callId, mergedMutation)
         if (mergedMutation.kind === 'paths' && mergedMutation.paths.length > 0) {
           runtime.callbacks.onTurnDiffPaths?.(runtime.sessionId, mergedMutation.paths)
         }
 
-        const hostCall = runtime.hostMcpAttached ? extractPatchbayHostMcpCall(update) : null
+        const hostCall = runtime.hostMcpAttached
+          ? extractWorkBuddyHostMcpCall(normalizedUpdate)
+          : null
         const displayName = hostCall
           ? formatPatchbayHostMcpSummary(hostCall.toolName, hostCall.arguments)
           : rawTitle
@@ -1588,15 +1424,29 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     rpcId: string | number,
     rawParams: unknown
   ): void {
+    // Compaction & checkpoint injection must NEVER execute tools or stall on orphaned candidate approvals.
+    if (this.compactingSessions.has(runtime.sessionId)) {
+      runtime.client.respond(rpcId, { outcome: { outcome: 'cancelled' } })
+      runtime.callbacks.onEvent(runtime.sessionId, {
+        type: 'warning',
+        message: '上下文压缩阶段已自动拦截 WorkBuddy 工具权限请求。'
+      })
+      return
+    }
+
     // Reject late or stray permission requests when the turn was cancelled/aborted
-    const isCompacting = this.compactingSessions.has(runtime.sessionId)
-    if (!isCompacting && !this.isRuntimeTurnLive(runtime)) {
+    if (!this.isRuntimeTurnLive(runtime)) {
       runtime.client.respond(rpcId, { outcome: { outcome: 'cancelled' } })
       return
     }
 
     const params = asRecord(rawParams)
     const toolCall = asRecord(params.toolCall ?? params)
+    const normalizedToolCall = normalizeWorkBuddyToolCall(toolCall)
+    const normalizedParams: Record<string, unknown> = {
+      ...params,
+      toolCall: normalizedToolCall
+    }
     const options = Array.isArray(params.options) ? params.options.map(asRecord) : []
 
     // Strictly select verified one-shot options across ALL fields (direction-consistent, non-persistent)
@@ -1604,18 +1454,13 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     const denyOptionId = pickStrictOneShotOptionId(options, 'deny')
 
     const forceApprovalActive = this.isApprovalForced(runtime)
-    const hostCall = runtime.hostMcpAttached ? extractPatchbayHostMcpCall(toolCall) : null
+    const hostCall = runtime.hostMcpAttached
+      ? extractWorkBuddyHostMcpCall(normalizedToolCall)
+      : null
     const isHostReadOnly = hostCall ? PATCHBAY_HOST_MCP_READ_ONLY_TOOLS.has(hostCall.toolName) : false
     const isHostMutating = hostCall ? PATCHBAY_HOST_MCP_MUTATING_TOOLS.has(hostCall.toolName) : false
 
-    const diffPreviews = extractAgyApprovalDiffPreviews(params)
-    const normalizedToolCall: Record<string, unknown> =
-      toolCall.rawInput !== undefined
-        ? toolCall
-        : {
-            ...toolCall,
-            rawInput: toolCall.input ?? toolCall.arguments ?? toolCall.args
-          }
+    const diffPreviews = extractAgyApprovalDiffPreviews(normalizedParams)
     const evalTargets = hostCall
       ? { paths: [] as string[], truncated: false }
       : extractAgyApprovalTargets(normalizedToolCall, diffPreviews)
@@ -1826,118 +1671,139 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     this.compactingSessions.add(sessionId)
     const startGen = this.closedGenerations.get(sessionId) ?? 0
 
-    try {
-      const compactRes = asRecord(
-        await runtime.client.request(
-          'session/prompt',
-          {
-            sessionId: runtime.externalSessionId,
-            prompt: [{ type: 'text', text: `/compact ${checkpointMarkdown.slice(0, 600)}` }]
-          },
-          60_000
-        )
-      )
-      const compactStop = (
-        toNonEmptyString(compactRes.stopReason) ??
-        toNonEmptyString(compactRes.stop_reason) ??
-        ''
-      ).toLowerCase()
-      if (compactStop === 'cancelled' || compactStop === 'canceled') {
-        throw new Error('WorkBuddy /compact was cancelled')
-      }
-      const compactUsage = normalizeWorkBuddyUsage(compactRes.usage, {
-        used: runtime.latestContextUsed,
-        window: runtime.latestContextWindow
-      })
-      if (hasBillableUsage(compactUsage)) {
-        callbacks.onEvent(sessionId, {
-          type: 'usage.updated',
-          usage: {
-            ...compactUsage,
-            completeness: 'exact',
-            scope: 'compact'
-          }
-        })
-      }
-      return { method: 'workbuddy:/compact' }
-    } catch (err) {
-      if (
-        this.disposed ||
-        (this.closedGenerations.get(sessionId) ?? 0) !== startGen ||
-        this.sessions.get(sessionId) !== runtime
-      ) {
-        throw err
-      }
-
-      // Transactional fallback: build candidate runtime WITHOUT publishing or emitting externalSessionId
-      // until checkpoint injection succeeds with a non-cancelled stopReason.
-      const { cwd, mode, confirmedModel, confirmedThoughtLevel } = runtime
-      const { runtime: candidateRuntime, externalSessionId: newExtId } =
-        await this.ensureSessionInternal(
-          {
-            sessionId,
-            cwd,
-            mode,
-            model: confirmedModel,
-            thoughtLevel: confirmedThoughtLevel,
-            externalSessionId: null
-          },
-          callbacks,
-          { deferPublish: true, requireModeConfirmation: false }
-        )
-
+    const runCompact = async (): Promise<{ method: string; newExternalSessionId?: string }> => {
       try {
-        const injectRes = asRecord(
-          await candidateRuntime.client.request(
+        // Never execute `/compact` inside an unsandboxed bypassPermissions (turbo) process
+        // where the CLI might invoke tools without emitting permission requests.
+        if (runtime.turboProcess) {
+          throw new Error('Skip native /compact on turbo process; use restricted clean-session handoff')
+        }
+
+        const compactRes = asRecord(
+          await runtime.client.request(
             'session/prompt',
             {
-              sessionId: newExtId,
-              prompt: [
-                {
-                  type: 'text',
-                  text: `以下是上一阶段上下文压缩后的 Checkpoint 交接摘要，请仅记住上下文并回复“已接收检查点”，不要修改任何文件：\n\n${checkpointMarkdown}`
-                }
-              ]
+              sessionId: runtime.externalSessionId,
+              prompt: [{ type: 'text', text: `/compact ${checkpointMarkdown.slice(0, 600)}` }]
             },
             60_000
           )
         )
-        const stopReason = (
-          toNonEmptyString(injectRes.stopReason) ??
-          toNonEmptyString(injectRes.stop_reason) ??
+        const compactStop =
+          toNonEmptyString(compactRes.stopReason) ??
+          toNonEmptyString(compactRes.stop_reason) ??
           'end_turn'
-        ).toLowerCase()
-        if (stopReason === 'cancelled' || stopReason === 'canceled' || stopReason === 'error') {
-          throw new Error(`WorkBuddy checkpoint injection aborted (stopReason=${stopReason})`)
+        if (isWorkBuddyCancelledStopReason(compactStop) || isWorkBuddyErrorStopReason(compactStop)) {
+          throw new Error(`WorkBuddy /compact failed (stopReason=${compactStop})`)
+        }
+        const compactUsage = normalizeWorkBuddyUsage(compactRes.usage, {
+          used: runtime.latestContextUsed,
+          window: runtime.latestContextWindow
+        })
+        if (hasBillableUsage(compactUsage)) {
+          callbacks.onEvent(sessionId, {
+            type: 'usage.updated',
+            usage: {
+              ...compactUsage,
+              completeness: 'exact',
+              scope: 'compact'
+            }
+          })
+        }
+        return { method: 'workbuddy:/compact' }
+      } catch (err) {
+        if (
+          this.isStaleSession(sessionId, startGen) ||
+          this.sessions.get(sessionId) !== runtime
+        ) {
+          throw err
+        }
+
+        // Transactional fallback: build candidate runtime under a restricted non-turbo mode
+        // WITHOUT publishing or emitting externalSessionId until checkpoint injection succeeds.
+        const { cwd, mode, confirmedModel, confirmedThoughtLevel } = runtime
+        const safeCompactMode: UnifiedMode = mode === 'turbo' ? 'read-only' : mode
+        const { runtime: candidateRuntime, externalSessionId: newExtId } =
+          await this.ensureSessionInternal(
+            {
+              sessionId,
+              cwd,
+              mode: safeCompactMode,
+              model: confirmedModel,
+              thoughtLevel: confirmedThoughtLevel,
+              externalSessionId: null
+            },
+            callbacks,
+            { deferPublish: true, requireModeConfirmation: false, expectedGen: startGen }
+          )
+
+        try {
+          const injectRes = asRecord(
+            await candidateRuntime.client.request(
+              'session/prompt',
+              {
+                sessionId: newExtId,
+                prompt: [
+                  {
+                    type: 'text',
+                    text: `以下是上一阶段上下文压缩后的 Checkpoint 交接摘要，请仅记住上下文并回复“已接收检查点”，不要修改任何文件：\n\n${checkpointMarkdown}`
+                  }
+                ]
+              },
+              60_000
+            )
+          )
+          const stopReason =
+            toNonEmptyString(injectRes.stopReason) ??
+            toNonEmptyString(injectRes.stop_reason) ??
+            'end_turn'
+          if (isWorkBuddyCancelledStopReason(stopReason) || isWorkBuddyErrorStopReason(stopReason)) {
+            throw new Error(`WorkBuddy checkpoint injection aborted (stopReason=${stopReason})`)
+          }
+          if (this.isStaleSession(sessionId, startGen) || !candidateRuntime.client.isRunning()) {
+            throw new Error('WorkBuddy session closed or exited during checkpoint injection')
+          }
+        } catch (injectErr) {
+          // Roll back candidate runtime completely; preserve original runtime/pointer untouched
+          this.untrackTransientClient(sessionId, candidateRuntime.client)
+          this.clients.delete(candidateRuntime.client)
+          await candidateRuntime.client.kill().catch(() => {})
+          throw injectErr
+        }
+
+        // Commit: retire old runtime, re-verify session was not closed/disposed across await, then publish
+        if (this.sessions.get(sessionId) === runtime) {
+          this.retireRuntime(runtime)
+          this.clients.delete(runtime.client)
+          await runtime.client.kill().catch(() => {})
         }
         if (this.isStaleSession(sessionId, startGen) || !candidateRuntime.client.isRunning()) {
-          throw new Error('WorkBuddy session closed or exited during checkpoint injection')
+          this.untrackTransientClient(sessionId, candidateRuntime.client)
+          this.clients.delete(candidateRuntime.client)
+          await candidateRuntime.client.kill().catch(() => {})
+          throw new Error('WorkBuddy session closed or disposed before committing compact handoff')
         }
-      } catch (injectErr) {
-        // Roll back candidate runtime completely; preserve original runtime/pointer untouched
-        this.clients.delete(candidateRuntime.client)
-        await candidateRuntime.client.kill().catch(() => {})
-        throw injectErr
-      }
+        this.publishRuntime(candidateRuntime, callbacks)
 
-      // Commit: retire old runtime and publish the verified continuation runtime
-      if (this.sessions.get(sessionId) === runtime) {
-        this.retireRuntime(runtime)
-        this.clients.delete(runtime.client)
-        await runtime.client.kill().catch(() => {})
-      }
-      this.publishRuntime(candidateRuntime, callbacks)
-
-      return {
-        method: 'workbuddy:clean-session-handoff',
-        newExternalSessionId: newExtId
-      }
-    } finally {
-      this.compactingSessions.delete(sessionId)
-      if (!this.disposed && this.sessions.has(sessionId)) {
-        this.idleReaper.sweep(sessionId)
+        return {
+          method: 'workbuddy:clean-session-handoff',
+          newExternalSessionId: newExtId
+        }
+      } finally {
+        this.compactingSessions.delete(sessionId)
+        if (!this.disposed && this.sessions.has(sessionId)) {
+          this.idleReaper.sweep(sessionId)
+        }
       }
     }
+
+    const compactPromise = runCompact().finally(() => {
+      if (this.compactingPromises.get(sessionId) === compactPromise) {
+        this.compactingPromises.delete(sessionId)
+      }
+    })
+    this.compactingPromises.set(sessionId, compactPromise)
+    return compactPromise
   }
 
   getTrackedSessionIds(): string[] {
@@ -1945,6 +1811,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
       ...new Set<string>([
         ...this.sessions.keys(),
         ...this.startingClients.keys(),
+        ...this.transientClients.keys(),
         ...this.ensuringSessions.keys()
       ])
     ]
@@ -1971,6 +1838,16 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
       await starting.kill().catch(() => {})
     }
 
+    const transients = this.transientClients.get(sessionId)
+    if (transients) {
+      this.transientClients.delete(sessionId)
+      const list = Array.from(transients)
+      for (const c of list) {
+        this.clients.delete(c)
+      }
+      await Promise.allSettled(list.map((c) => c.kill()))
+    }
+
     const runtime = this.sessions.get(sessionId)
     try {
       if (!runtime) {
@@ -1990,6 +1867,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
       sid === keepSessionId ||
       this.sessions.has(sid) ||
       this.startingClients.has(sid) ||
+      this.transientClients.has(sid) ||
       this.ensuringSessions.has(sid) ||
       this.compactingSessions.has(sid)
     pruneInactiveMapEntries(this.closedGenerations, isProtected)
@@ -2002,6 +1880,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     const sessionIds = new Set<string>([
       ...this.sessions.keys(),
       ...this.startingClients.keys(),
+      ...this.transientClients.keys(),
       ...this.ensuringSessions.keys()
     ])
     await Promise.allSettled([...sessionIds].map((sid) => this.closeSession(sid)))
@@ -2013,6 +1892,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     for (const sid of new Set([
       ...this.sessions.keys(),
       ...this.startingClients.keys(),
+      ...this.transientClients.keys(),
       ...this.ensuringSessions.keys()
     ])) {
       this.closedGenerations.set(sid, (this.closedGenerations.get(sid) ?? 0) + 1)
@@ -2023,6 +1903,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     const allClients = Array.from(this.clients)
     this.sessions.clear()
     this.startingClients.clear()
+    this.transientClients.clear()
     this.clients.clear()
     await Promise.allSettled(allClients.map((client) => client.kill()))
   }
@@ -2033,11 +1914,13 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     for (const sid of new Set([
       ...this.sessions.keys(),
       ...this.startingClients.keys(),
+      ...this.transientClients.keys(),
       ...this.ensuringSessions.keys()
     ])) {
       this.closedGenerations.set(sid, (this.closedGenerations.get(sid) ?? 0) + 1)
     }
     this.startingClients.clear()
+    this.transientClients.clear()
     for (const rt of this.sessions.values()) {
       this.clearAbortTimer(rt)
       this.retireRuntime(rt)

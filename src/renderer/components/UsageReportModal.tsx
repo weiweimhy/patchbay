@@ -16,6 +16,7 @@ import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../utils/clipboard'
+import { getEngineShortLabel, getEngineUpperBadgeText } from '../utils/engineLabels'
 import {
   buildStackedBarSegments,
   buildTokenBreakdownSegments,
@@ -1111,9 +1112,15 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                   <div className="usage-quota-head">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <span className={`badge ${snap.engine}`}>
-                        {snap.engine === 'agy' ? 'AGY' : 'CODEX'}
+                        {getEngineUpperBadgeText(snap.engine)}
                       </span>
-                      <strong>{snap.engine === 'agy' ? 'Antigravity 配额 / Tier' : 'Codex RateLimits'}</strong>
+                      <strong>
+                        {snap.engine === 'agy'
+                          ? 'Antigravity 配额 / Tier'
+                          : snap.engine === 'codex'
+                            ? 'Codex RateLimits'
+                            : 'WorkBuddy 配额'}
+                      </strong>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       {spendReached && <span className="badge danger">已达消费限额</span>}
@@ -1133,8 +1140,8 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                           type="button"
                           className="icon-btn usage-quota-refresh-btn"
                           disabled={cardRefreshing || reloadingQuotaEngine !== null}
-                          title={`释放 ${snap.engine === 'agy' ? 'AGY' : 'Codex'} 空闲引擎进程并刷新账号与配额（外部切号后使用，不中断运行中会话）`}
-                          aria-label={`热重载 ${snap.engine === 'agy' ? 'AGY' : 'Codex'} 空闲引擎并刷新配额`}
+                          title={`释放 ${getEngineShortLabel(snap.engine)} 空闲引擎进程并刷新账号与配额（外部切号后使用，不中断运行中会话）`}
+                          aria-label={`热重载 ${getEngineShortLabel(snap.engine)} 空闲引擎并刷新配额`}
                           onClick={() => void handleReloadQuotaEngine(snap.engine)}
                         >
                           <RotateCcw
@@ -1149,10 +1156,10 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                         disabled={cardRefreshing}
                         title={
                           cardRefreshing
-                            ? `正在刷新 ${snap.engine === 'agy' ? 'AGY' : 'Codex'} 配额...`
-                            : `刷新 ${snap.engine === 'agy' ? 'AGY' : 'Codex'} 配额`
+                            ? `正在刷新 ${getEngineShortLabel(snap.engine)} 配额...`
+                            : `刷新 ${getEngineShortLabel(snap.engine)} 配额`
                         }
-                        aria-label={`刷新 ${snap.engine === 'agy' ? 'AGY' : 'Codex'} 配额`}
+                        aria-label={`刷新 ${getEngineShortLabel(snap.engine)} 配额`}
                         onClick={() => void loadQuotas(true, [snap.engine])}
                       >
                         <RefreshCw size={12} className={cardRefreshing ? 'spin' : undefined} />

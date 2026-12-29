@@ -17,6 +17,7 @@ import type {
   PromptTemplate,
   Session
 } from '@shared/types'
+import { useChatStore } from '../../stores/chatStore'
 import { confirmAction } from '../../stores/dialogStore'
 import { useLayoutStore } from '../../stores/layoutStore'
 import { useRemoteCapabilities, useRemoteHostStore } from '../../stores/remoteHostStore'
@@ -867,14 +868,42 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
       })
       setDraftField('overridesText', JSON.stringify(overridesRes.overrides, null, 2))
       setOverrideRows(overridesRecordToRows(overridesRes.overrides))
+      const wbPathChanged =
+        (settings.workbuddyPath ?? '').trim() !== draft.workbuddyPath.trim()
+      if (wbPathChanged) {
+        const wbSessionIds = new Set(
+          useWorkspaceStore
+            .getState()
+            .sessions.filter((s) => s.engine === 'workbuddy')
+            .map((s) => s.id)
+        )
+        useChatStore.setState((state) => {
+          const nextByEngine = { ...state.modelsByEngine }
+          delete nextByEngine.workbuddy
+          const nextBySession = { ...state.modelsBySession }
+          for (const sid of wbSessionIds) {
+            delete nextBySession[sid]
+          }
+          return {
+            modelsByEngine: nextByEngine,
+            modelsBySession: nextBySession
+          }
+        })
+      }
       const probesToRun: Array<Promise<void>> = []
       if (dirtyAreas.svnChanged) {
         probesToRun.push(
-          refreshProbe().catch((err) => {
-            if (mountedRef.current) {
-              setError(err instanceof Error ? err.message : String(err))
-            }
-          })
+          refreshProbe()
+            .then(() => {
+              if (wbPathChanged && useWorkspaceStore.getState().probe?.workbuddy?.available) {
+                void useChatStore.getState().loadEngineModels('workbuddy', { refresh: true })
+              }
+            })
+            .catch((err) => {
+              if (mountedRef.current) {
+                setError(err instanceof Error ? err.message : String(err))
+              }
+            })
         )
       }
       if (dirtyAreas.ideChanged && tabRefreshersRef.current.refreshIdePresets) {

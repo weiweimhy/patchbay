@@ -32,6 +32,7 @@ import type {
 } from '@shared/types'
 import { AgyAcpAdapter } from '../adapters/agy/AgyAcpAdapter'
 import { CodexAppServerAdapter } from '../adapters/codex/CodexAppServerAdapter'
+import { WorkBuddyAcpAdapter } from '../adapters/workbuddy/WorkBuddyAcpAdapter'
 import type { AgentAdapterCallbacks, IAgentAdapter } from '../adapters/types'
 import { type AutoCompactService, evaluateAutoCompact } from '../compact/AutoCompactService'
 import type { SettingsStore } from '../config/SettingsStore'
@@ -1235,7 +1236,9 @@ export class TurnExecutionService {
       if (cancelled()) return
       const turnAdapter = this.deps.adapters[session.engine]
       const requireToolEvidence =
-        turnAdapter instanceof AgyAcpAdapter || turnAdapter instanceof CodexAppServerAdapter
+        turnAdapter instanceof AgyAcpAdapter ||
+        turnAdapter instanceof CodexAppServerAdapter ||
+        turnAdapter instanceof WorkBuddyAcpAdapter
       await this.deps.turnBaselines.begin(session.id, effectiveProject, cancelled, {
         requireToolEvidence,
         turnToken: turnBuffer.baselineToken

@@ -481,6 +481,14 @@ export class SubagentInspectorService {
         updatedAt: now
       }
     }
+    if (input.engine === 'workbuddy') {
+      return {
+        sessionId: input.sessionId,
+        engine: input.engine,
+        subagents: [],
+        updatedAt: now
+      }
+    }
 
     const subagents = this.inspectCodexSubagents(input, now)
     return {

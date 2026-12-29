@@ -239,6 +239,7 @@ export class PatchbayCore {
   private readonly appVersion: string
   private readonly modelsBySession = new Map<string, ModelOption[]>()
   private readonly modelsByEngine = new Map<EngineId, ModelOption[]>()
+  private workbuddyConfigEpoch = 0
   private readonly rateLimitBySession = new Map<string, RateLimitInfo>()
   private readonly engineQuotas = new Map<EngineId, EngineQuotaSnapshot>([
     ['agy', { engine: 'agy', rateLimit: null, updatedAt: null, sourceSessionId: null }],
@@ -859,7 +860,11 @@ export class PatchbayCore {
     const forceRefresh = options?.refresh === true
     const existing = this.modelsByEngine.get(engine)
     if (!forceRefresh && existing && existing.length > 0) return existing
+    const wbEpochAtStart = engine === 'workbuddy' ? this.workbuddyConfigEpoch : 0
     const discovered = await this.modelDiscovery.discover(engine, { refresh: forceRefresh })
+    if (engine === 'workbuddy' && wbEpochAtStart !== this.workbuddyConfigEpoch) {
+      return this.modelsByEngine.get('workbuddy') ?? []
+    }
     if (discovered.length > 0) {
       const merged = mergeModelOptionsWithThoughtLevels(existing, discovered)
       this.modelsByEngine.set(engine, merged)
@@ -882,8 +887,17 @@ export class PatchbayCore {
     const prevWorkBuddyPath = this.settings.get().workbuddyPath ?? null
     const updated = this.settings.update(patch)
     if ((updated.workbuddyPath ?? null) !== prevWorkBuddyPath) {
+      this.workbuddyConfigEpoch += 1
       this.modelsByEngine.delete('workbuddy')
       this.modelDiscovery.invalidate('workbuddy')
+      if (!this.dbClosed) {
+        for (const session of this.repo.listSessions()) {
+          if (session.engine === 'workbuddy') {
+            this.modelsBySession.delete(session.id)
+          }
+        }
+      }
+      this.engineAuth?.clearCache?.('workbuddy')
     }
     this.turnWatchdog.syncConfig()
     if (patch.remoteGateway !== undefined) {

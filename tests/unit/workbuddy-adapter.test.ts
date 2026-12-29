@@ -28,11 +28,15 @@ import {
   projectRedactedSettingsSummary
 } from '@core/diagnostics/DiagnosticBundleService'
 import { RemotePolicyGuard } from '@core/gateway/RemotePolicyGuard'
+import { buildSuggestedSwitchTitle } from '@core/handoff/HandoffPackService'
 import { createPatchbayPaths } from '@core/paths'
 import { ModelDiscoveryService } from '@core/services/ModelDiscoveryService'
+import { fetchEngineQuotasFromCore } from '@core/services/patchbayCoreHelpers'
 import { inspectSettingsFileForDoctor, ProbeService } from '@core/services/ProbeService'
 import { SessionMessageStore } from '@core/services/SessionMessageStore'
+import { SessionReferenceService } from '@core/services/SessionReferenceService'
 import { SessionSearchService } from '@core/services/SessionSearchService'
+import { SubagentInspectorService } from '@core/services/SubagentInspectorService'
 
 class FakeAcpChild extends EventEmitter implements JsonRpcStdioChildProcess {
   readonly pid = 42424
@@ -1578,9 +1582,384 @@ describe('ProbeService, ModelDiscoveryService & SessionSearchService WorkBuddy i
       await bundleSvc.exportBundleAsync(zipPath, { includeMainLog: false, includeRemoteAudit: false })
       const zipBuf = fs.readFileSync(zipPath).toString('latin1')
       expect(zipBuf).not.toContain('SecretCompanyTools')
+
+      // Case-insensitive Windows path redaction (lowercase setting vs mixed-case probe message)
+      const ciProbe = guard.redactProbeResult(
+        {
+          ...probe,
+          workbuddy: {
+            ...probe.workbuddy!,
+            executablePath: 'e:\\secretcompanytools\\workbuddycustom\\codebuddy.exe',
+            message: '路径失败：E:\\SECRETCOMPANYTOOLS\\WorkBuddyCustom\\codebuddy.exe'
+          }
+        },
+        settingsWithSecret
+      )
+      expect(ciProbe.workbuddy?.executablePath).toBe('[configured]')
+      expect(ciProbe.workbuddy?.message.toLowerCase()).not.toContain('secretcompanytools')
+
+      // Doctor settings check reports missing workbuddyPath
+      const tmpSettingsFile = path.join(tmpRoot, 'doctor-bad-wb.json')
+      fs.writeFileSync(
+        tmpSettingsFile,
+        JSON.stringify({ defaultEngine: 'workbuddy', workbuddyPath: customWbPath }),
+        'utf8'
+      )
+      const docCheck = inspectSettingsFileForDoctor(tmpSettingsFile)
+      expect(docCheck.severity).toBe('warn')
+      expect(docCheck.issues.some((i) => i.includes('workbuddyPath'))).toBe(true)
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true })
     }
+  })
+
+  it('extracts tool outputPreview, normalizes toolCall.input for diff tracking/previews, and recognizes mcp__patchbay__* calls accurately', async () => {
+    const events: UnifiedEvent[] = []
+    const observedDiffPaths: string[][] = []
+    const spawnedArgsList: string[][] = []
+    const replies: Array<{ id: unknown; outcome: unknown }> = []
+
+    const adapter = new WorkBuddyAcpAdapter({
+      resolveCli: () => STANDALONE_SPEC,
+      resolveHostMcp: async () => ({
+        serverName: 'patchbay',
+        url: 'http://127.0.0.1:41234/mcp',
+        token: 'tok',
+        headers: [],
+        systemInstruction: ''
+      }),
+      clientOptions: {
+        spawnFn: (_cmd, args) => {
+          spawnedArgsList.push([...args])
+          return new FakeAcpChild((msg, child) => {
+            if (msg.method === 'initialize') {
+              child.sendJson({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } }
+              })
+            } else if (msg.method === 'session/new') {
+              child.sendJson({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'wb-p0-batch2' } })
+            } else if (msg.method === 'session/set_mode') {
+              child.sendJson({ jsonrpc: '2.0', id: msg.id, result: {} })
+            } else if (msg.method === 'session/prompt') {
+              // 1) tool_call_update with content array + `input` (not rawInput) -> must emit outputPreview & onTurnDiffPaths
+              child.sendJson({
+                jsonrpc: '2.0',
+                method: 'session/update',
+                params: {
+                  update: {
+                    sessionUpdate: 'tool_call_update',
+                    toolCallId: 'tc-write-1',
+                    name: 'write',
+                    title: 'Write src/hello.ts',
+                    status: 'completed',
+                    input: { file_path: 'src/hello.ts' },
+                    content: [{ type: 'text', text: 'Wrote 42 bytes to src/hello.ts' }]
+                  }
+                }
+              })
+              // 2) Host MCP tool_call using CodeBuddy naming `mcp__patchbay__list_sessions` -> must format Chinese summary
+              child.sendJson({
+                jsonrpc: '2.0',
+                method: 'session/update',
+                params: {
+                  update: {
+                    sessionUpdate: 'tool_call',
+                    toolCallId: 'tc-mcp-1',
+                    name: 'mcp__patchbay__list_sessions',
+                    title: 'mcp__patchbay__list_sessions',
+                    status: 'completed',
+                    input: {}
+                  }
+                }
+              })
+              // 3) Read-only Host MCP permission request (no forceApproval) -> MUST auto-allow without prompting UI
+              child.sendJson({
+                jsonrpc: '2.0',
+                id: 'perm-mcp-auto',
+                method: 'session/request_permission',
+                params: {
+                  toolCall: {
+                    kind: 'other',
+                    name: 'mcp__patchbay__list_sessions',
+                    title: 'mcp__patchbay__list_sessions',
+                    input: {}
+                  },
+                  options: [
+                    { optionId: 'allow-mcp', kind: 'allow_once', name: 'Allow once' },
+                    { optionId: 'deny-mcp', kind: 'reject_once', name: 'Deny once' }
+                  ]
+                }
+              })
+            } else if (msg.id === 'perm-mcp-auto') {
+              replies.push({
+                id: msg.id,
+                outcome: (msg.result as Record<string, unknown> | undefined)?.outcome
+              })
+              const promptReq = child.sentMessages.find((m) => m.method === 'session/prompt')
+              child.sendJson({
+                jsonrpc: '2.0',
+                id: promptReq?.id,
+                result: { stopReason: 'end_turn' }
+              })
+            }
+          })
+        }
+      }
+    })
+
+    // First turn without forceApproval: mcp__patchbay__list_sessions MUST auto-approve
+    await adapter.sendPrompt(
+      {
+        sessionId: 'sess-b2-p0',
+        cwd: 'C:\\repo',
+        text: 'Write file and query host MCP',
+        mode: 'approve-edits'
+      },
+      {
+        onEvent: (_sid, ev) => events.push(ev),
+        onTurnDiffPaths: (_sid, paths) => observedDiffPaths.push(paths)
+      }
+    )
+
+    const writeToolEv = events.find(
+      (e): e is Extract<UnifiedEvent, { type: 'tool.call' }> =>
+        e.type === 'tool.call' && e.callId === 'tc-write-1'
+    )
+    expect(writeToolEv?.outputPreview).toBe('Wrote 42 bytes to src/hello.ts')
+    expect(observedDiffPaths.flat()).toContain('src/hello.ts')
+
+    const mcpToolEv = events.find(
+      (e): e is Extract<UnifiedEvent, { type: 'tool.call' }> =>
+        e.type === 'tool.call' && e.callId === 'tc-mcp-1'
+    )
+    expect(mcpToolEv?.name).not.toBe('mcp__patchbay__list_sessions')
+    expect(events.some((e) => e.type === 'approval.request')).toBe(false)
+    expect(replies).toEqual([
+      { id: 'perm-mcp-auto', outcome: { outcome: 'selected', optionId: 'allow-mcp' } }
+    ])
+
+    // Second session with mode='turbo' + forceApproval=true MUST clamp launch flag away from bypassPermissions
+    await adapter.sendPrompt(
+      {
+        sessionId: 'sess-b2-force-clamp',
+        cwd: 'C:\\repo',
+        text: 'Force approval clamp check',
+        mode: 'turbo',
+        forceApproval: true
+      },
+      {
+        onEvent: (_sid, ev) => {
+          if (ev.type === 'approval.request') {
+            void adapter.respondApproval('sess-b2-force-clamp', ev.requestId, 'allow')
+          }
+        }
+      }
+    )
+    await adapter.disposeAll()
+
+    const forceSpawnArgs = spawnedArgsList[1] ?? []
+    expect(forceSpawnArgs).not.toContain('bypassPermissions')
+    expect(forceSpawnArgs).toContain('default')
+  })
+
+  it('cancels tool permissions during compactSession, never spawns bypassPermissions on turbo compact, prevents post-close resurrection, and surfaces stopReason=error as failure', async () => {
+    const spawnedArgsList: string[][] = []
+    const compactPermReplies: unknown[] = []
+    const events: UnifiedEvent[] = []
+    let candidateSpawnCount = 0
+
+    const adapter = new WorkBuddyAcpAdapter({
+      resolveCli: () => STANDALONE_SPEC,
+      clientOptions: {
+        spawnFn: (_cmd, args) => {
+          spawnedArgsList.push([...args])
+          const isCandidate = spawnedArgsList.length >= 2
+          if (isCandidate) candidateSpawnCount += 1
+          return new FakeAcpChild((msg, child) => {
+            if (msg.method === 'initialize') {
+              child.sendJson({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } })
+            } else if (msg.method === 'session/new') {
+              child.sendJson({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: { sessionId: `wb-cmp-${spawnedArgsList.length}` }
+              })
+            } else if (msg.method === 'session/set_mode') {
+              child.sendJson({ jsonrpc: '2.0', id: msg.id, result: {} })
+            } else if (msg.method === 'session/prompt') {
+              if (!isCandidate) {
+                // Return business stopReason='error' on normal turn
+                child.sendJson({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  result: { stopReason: 'error', message: 'Upstream tool failure' }
+                })
+                return
+              }
+              // Candidate checkpoint injection attempts a tool permission request -> must be cancelled immediately
+              child.sendJson({
+                jsonrpc: '2.0',
+                id: 'perm-during-compact',
+                method: 'session/request_permission',
+                params: {
+                  toolCall: { kind: 'edit', title: 'Edit sneaky.ts', rawInput: { path: 'sneaky.ts' } },
+                  options: [{ optionId: 'allow-1', kind: 'allow_once' }]
+                }
+              })
+            } else if (msg.id === 'perm-during-compact') {
+              compactPermReplies.push((msg.result as Record<string, unknown> | undefined)?.outcome)
+              const promptReq = child.sentMessages.find((m) => m.method === 'session/prompt')
+              child.sendJson({
+                jsonrpc: '2.0',
+                id: promptReq?.id,
+                result: { stopReason: 'end_turn' }
+              })
+            }
+          })
+        }
+      }
+    })
+
+    // 1) stopReason='error' must emit error event rather than turn.completed
+    await adapter.sendPrompt(
+      { sessionId: 'sess-cmp-err', cwd: 'C:\\repo', text: 'Trigger business error', mode: 'turbo' },
+      { onEvent: (_sid, ev) => events.push(ev) }
+    )
+    expect(events.some((e) => e.type === 'error' && e.message.includes('Upstream tool failure'))).toBe(true)
+    expect(events.some((e) => e.type === 'turn.completed')).toBe(false)
+
+    // 2) compactSession from a turbo runtime MUST skip native /compact on turbo and launch candidate in read-only ('plan')
+    const compactRes = await adapter.compactSession('sess-cmp-err', '# Checkpoint', {
+      onEvent: (_sid, ev) => events.push(ev)
+    })
+    expect(compactRes.method).toBe('workbuddy:clean-session-handoff')
+    expect(candidateSpawnCount).toBe(1)
+    expect(spawnedArgsList[1]).toContain('plan')
+    expect(spawnedArgsList[1]).not.toContain('bypassPermissions')
+    expect(compactPermReplies).toEqual([{ outcome: 'cancelled' }])
+    expect(events.some((e) => e.type === 'approval.request')).toBe(false)
+
+    await adapter.disposeAll()
+
+    // 3) session/new without sessionId MUST fail explicitly instead of forging a random UUID
+    const badIdAdapter = new WorkBuddyAcpAdapter({
+      resolveCli: () => STANDALONE_SPEC,
+      clientOptions: {
+        spawnFn: () =>
+          new FakeAcpChild((msg, child) => {
+            if (msg.method === 'initialize') {
+              child.sendJson({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } })
+            } else if (msg.method === 'session/new') {
+              child.sendJson({ jsonrpc: '2.0', id: msg.id, result: {} })
+            }
+          })
+      }
+    })
+    await expect(
+      badIdAdapter.ensureSession(
+        { sessionId: 'sess-no-id', cwd: 'C:\\repo', mode: 'approve-edits' },
+        { onEvent: () => {} }
+      )
+    ).rejects.toThrow(/sessionId/)
+    await badIdAdapter.disposeAll()
+  })
+
+  it('closes tri-engine gaps across SessionReferenceService, SubagentInspectorService, HandoffPackService, quota fetch, and POSIX PATH Node shebang', async () => {
+    // 1) Handoff switch title strips WorkBuddy suffix cleanly
+    expect(buildSuggestedSwitchTitle('修复任务 · WorkBuddy 续接', 'agy')).toBe('修复任务 · AGY 续接')
+    expect(buildSuggestedSwitchTitle('修复任务 · AGY 续接', 'workbuddy')).toBe('修复任务 · WorkBuddy 续接')
+
+    // 2) SubagentInspectorService handles workbuddy without falling into Codex parser
+    const inspector = new SubagentInspectorService()
+    const subSnap = await inspector.inspectSessionSubagents({
+      sessionId: 'wb-sub-1',
+      engine: 'workbuddy',
+      externalSessionId: 'ext-1',
+      isSessionRunning: false,
+      sessionToolCalls: []
+    })
+    expect(subSnap.engine).toBe('workbuddy')
+    expect(subSnap.subagents).toEqual([])
+
+    // 3) SessionReferenceService labels untitled workbuddy session as WorkBuddy (not Codex)
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-wb-ref-'))
+    const paths = createPatchbayPaths(tmpRoot)
+    paths.ensureBaseDirs()
+    const database = new PatchbayDatabase(paths, true)
+    const repo = new PatchbayRepository(database.db)
+    const messageStore = new SessionMessageStore(paths)
+    try {
+      const proj = repo.createProject({ name: 'RefProj', rootPath: tmpRoot, vcsType: 'none' })
+      const wbSession = repo.createSession({
+        projectId: proj.id,
+        title: '',
+        engine: 'workbuddy',
+        mode: 'approve-edits'
+      })
+      // Clear title directly in SQLite to exercise SessionReferenceService's empty-title engine label fallback
+      database.db.prepare('UPDATE sessions SET title = ? WHERE id = ?').run('', wbSession.id)
+      const refSvc = new SessionReferenceService({
+        repo,
+        messageStore,
+        diff: { listSessionDiffsAsync: async () => [] } as never,
+        hasActiveTurn: () => false
+      })
+      const resolved = await refSvc.resolvePromptWithReferences({
+        currentSessionId: 'caller-1',
+        referencedSessionIds: [wbSession.id],
+        promptText: 'Continue'
+      })
+      expect(resolved.references[0]?.title).toBe('WorkBuddy 会话')
+    } finally {
+      database.close()
+      fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
+
+    // 4) fetchEngineQuotasFromCore with explicit engines=['workbuddy'] does not probe agy/codex
+    let agyProbed = false
+    let codexProbed = false
+    const wbOnlyQuotas = await fetchEngineQuotasFromCore({
+      options: { engines: ['workbuddy'], forceRefresh: true },
+      agyQuota: {
+        fetchQuotaWithMeta: async () => {
+          agyProbed = true
+          return null
+        }
+      } as never,
+      codexQuota: {
+        fetchQuotaWithMeta: async () => {
+          codexProbed = true
+          return null
+        }
+      } as never,
+      engineQuotas: new Map([
+        ['agy', { engine: 'agy', rateLimit: null, updatedAt: null, sourceSessionId: null }],
+        ['codex', { engine: 'codex', rateLimit: null, updatedAt: null, sourceSessionId: null }],
+        ['workbuddy', { engine: 'workbuddy', rateLimit: null, updatedAt: null, sourceSessionId: null }]
+      ]),
+      recordEngineQuota: () => {}
+    })
+    expect(agyProbed).toBe(false)
+    expect(codexProbed).toBe(false)
+    expect(wbOnlyQuotas.map((q) => q.engine)).toEqual(['workbuddy'])
+
+    // 5) POSIX PATH-discovered Node shebang wraps with ELECTRON_RUN_AS_NODE=1 when `node` is missing
+    const posixPathCli = '/opt/cli/bin/codebuddy'
+    const posixSpec = resolveWorkBuddyCli({
+      platform: 'darwin',
+      homeDir: '/Users/demo',
+      env: { PATH: '/opt/cli/bin' },
+      existsSync: (p) => p === posixPathCli,
+      statSync: (p) => (p === posixPathCli ? { isFile: () => true, isDirectory: () => false } : null),
+      readFileHead: () => Buffer.from('#!/usr/bin/env node\nconsole.log(1)\n'),
+      readdirSync: () => [],
+      execPath: '/Applications/Patchbay.app/Contents/MacOS/Patchbay'
+    })
+    expect(posixSpec?.command).toBe('/Applications/Patchbay.app/Contents/MacOS/Patchbay')
+    expect(posixSpec?.argsPrefix).toEqual([posixPathCli])
+    expect(posixSpec?.env.ELECTRON_RUN_AS_NODE).toBe('1')
   })
 
   it.runIf(process.env.PATCHBAY_LIVE_CLI_SMOKE === '1')(

@@ -181,7 +181,10 @@ export async function fetchEngineQuotasFromCore(deps: {
   if (shouldQueryAgy) applyFetched('agy', agyRes)
   if (shouldQueryCodex) applyFetched('codex', codexRes)
 
-  const engines: EngineId[] = ['agy', 'codex']
+  const engines: EngineId[] =
+    requestedEngines && requestedEngines.size > 0
+      ? [...requestedEngines]
+      : ['agy', 'codex']
   return engines.map((engine) => {
     const snap = engineQuotas.get(engine)
     if (!snap) {

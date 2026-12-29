@@ -273,6 +273,14 @@ export function inspectSettingsFileForDoctor(settingsPath: string): DoctorSettin
     issues.push('svnPath 指向的可执行文件不存在')
   }
 
+  if (
+    typeof parsed.workbuddyPath === 'string' &&
+    parsed.workbuddyPath.trim() &&
+    !fs.existsSync(parsed.workbuddyPath.trim())
+  ) {
+    issues.push('workbuddyPath 指向的可执行文件或目录不存在')
+  }
+
   if (isPlainRecord(parsed.externalIde)) {
     const exe = parsed.externalIde.executablePath
     if (typeof exe === 'string' && exe.trim() && !fs.existsSync(exe.trim())) {

@@ -78,7 +78,7 @@ export function buildSuggestedForkTitle(sourceTitle: string): string {
 export function buildSuggestedSwitchTitle(sourceTitle: string, targetEngine: EngineId): string {
   const stripped = sourceTitle
     .trim()
-    .replace(/\s*·\s*(?:AGY|Codex)\s*续接$/i, '')
+    .replace(/\s*·\s*(?:AGY|Codex|WorkBuddy)\s*续接$/i, '')
     .trim()
   const base = stripped || '未命名会话'
   return `${base} · ${engineLabel(targetEngine)} 续接`
