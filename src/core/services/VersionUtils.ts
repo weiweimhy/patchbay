@@ -112,6 +112,42 @@ export function isVersionNewer(
   return cmp === 1
 }
 
+export const DEFAULT_GITHUB_REPO_OWNER = 'weiweimhy'
+export const DEFAULT_GITHUB_REPO_NAME = 'patchbay'
+
+const ALLOWED_GITHUB_DOWNLOAD_HOSTS = new Set([
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com'
+])
+
+export function sanitizeGitHubReleaseUrl(
+  rawUrl: unknown,
+  repoOwner: string,
+  repoName: string
+): string | null {
+  if (typeof rawUrl !== 'string') return null
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:') return null
+    if (parsed.username || parsed.password) return null
+    if (parsed.port) return null
+    const host = parsed.hostname.toLowerCase()
+    if (!ALLOWED_GITHUB_DOWNLOAD_HOSTS.has(host)) return null
+    if (host === 'github.com') {
+      const expectedPrefix = `/${repoOwner}/${repoName}/`.toLowerCase()
+      if (!parsed.pathname.toLowerCase().startsWith(expectedPrefix)) {
+        return null
+      }
+    }
+    return parsed.toString()
+  } catch {
+    return null
+  }
+}
+
 export function evaluateCliCompatibility(
   available: boolean,
   detectedVersion: string | null,

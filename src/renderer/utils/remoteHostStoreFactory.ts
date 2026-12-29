@@ -49,6 +49,8 @@ export interface RemoteHostStoreDeps {
   resetWorkspaceStores: () => void
   bootstrapWorkspace: () => Promise<void>
   refreshWorkspace: () => Promise<void>
+  /** Optional guard invoked before switching host/transport and resetting workspace stores (e.g. Quick Edit dirty drafts). */
+  beforeSwitchHostGuard?: (contextLabel?: string) => Promise<boolean>
   storage?: RemoteStorageLike | null
   initialConnectTimeoutMs?: number
   syncBannerAutoHideMs?: number
@@ -272,6 +274,13 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
           return false
         }
 
+        if (deps.beforeSwitchHostGuard) {
+          const allowed = await deps.beforeSwitchHostGuard(`切换到远程主机「${profile.alias}」`)
+          if (!allowed) {
+            return false
+          }
+        }
+
         const gen = ++switchGen
         set({
           busy: true,
@@ -470,6 +479,10 @@ export function createRemoteHostStore(deps: RemoteHostStoreDeps) {
 
       async switchToLocal(notice) {
         if (!deps.hasLocalIpc()) return
+        if (deps.beforeSwitchHostGuard) {
+          const allowed = await deps.beforeSwitchHostGuard('切回本机桌面工作台')
+          if (!allowed) return
+        }
         const gen = ++switchGen
         detachActiveWs()
         deps.setActiveTransport(deps.localTransport, 'local-ipc')

@@ -13,22 +13,23 @@ import {
   type AppInstallEnvironment,
   type UpdateDownloadFetchFn
 } from './AppUpdateInstallerService'
-import { compareSemver, isVersionNewer, normalizeSemverString, parseSemver } from './VersionUtils'
+import {
+  compareSemver,
+  DEFAULT_GITHUB_REPO_NAME,
+  DEFAULT_GITHUB_REPO_OWNER,
+  isVersionNewer,
+  normalizeSemverString,
+  parseSemver,
+  sanitizeGitHubReleaseUrl
+} from './VersionUtils'
 
-export const DEFAULT_GITHUB_REPO_OWNER = 'weiweimhy'
-export const DEFAULT_GITHUB_REPO_NAME = 'patchbay'
+export { DEFAULT_GITHUB_REPO_NAME, DEFAULT_GITHUB_REPO_OWNER, sanitizeGitHubReleaseUrl }
 export const DEFAULT_AUTO_CHECK_COOLDOWN_MS = 2 * 60 * 60 * 1000 // 2 hours
 export const DEFAULT_ERROR_RETRY_COOLDOWN_MS = 10 * 60 * 1000 // 10 minutes
 export const DEFAULT_UPDATE_TIMEOUT_MS = 8_000
 const MAX_RESPONSE_BYTES = 512 * 1024
 const MAX_RELEASE_NOTES_CHARS = 8_000
 const MAX_ASSETS = 16
-
-const ALLOWED_DOWNLOAD_HOSTS = new Set([
-  'github.com',
-  'objects.githubusercontent.com',
-  'release-assets.githubusercontent.com'
-])
 
 export type UpdateFetchCacheMode =
   | 'default'
@@ -112,33 +113,6 @@ function classifyAssetKind(name: string): AppUpdateAssetKind {
     return 'checksums'
   }
   return 'other'
-}
-
-export function sanitizeGitHubReleaseUrl(
-  rawUrl: unknown,
-  repoOwner: string,
-  repoName: string
-): string | null {
-  if (typeof rawUrl !== 'string') return null
-  const trimmed = rawUrl.trim()
-  if (!trimmed) return null
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.protocol !== 'https:') return null
-    if (parsed.username || parsed.password) return null
-    if (parsed.port) return null
-    const host = parsed.hostname.toLowerCase()
-    if (!ALLOWED_DOWNLOAD_HOSTS.has(host)) return null
-    if (host === 'github.com') {
-      const expectedPrefix = `/${repoOwner}/${repoName}/`.toLowerCase()
-      if (!parsed.pathname.toLowerCase().startsWith(expectedPrefix)) {
-        return null
-      }
-    }
-    return parsed.toString()
-  } catch {
-    return null
-  }
 }
 
 function sanitizeReleaseNotes(raw: unknown): string | null {

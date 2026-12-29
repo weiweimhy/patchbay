@@ -28,7 +28,6 @@ import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
-import { transport } from '../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../utils/clipboard'
 import { quickEditLifecycle } from '../stores/quickEditLifecycle'
 import {
@@ -354,16 +353,14 @@ export const WorktreeManagerModal: React.FC<WorktreeManagerModalProps> = ({
         const termTitle = wt.isMain
           ? `${project.name}`
           : `${project.name} (${wt.branch ?? 'worktree'})`
-        const created = await transport.createTerminal(
-          project.id,
-          termTitle,
-          wt.isMain ? null : wt.path
-        )
         const wb = useWorkbenchStore.getState()
         selectProject(project.id)
         wb.ensureProject(project.id)
         wb.setSelectedWorktree(project.id, wt.isMain ? null : wt.path)
-        await wb.refreshTerminals(project.id)
+        const created = await wb.createTerminal(project.id, {
+          title: termTitle,
+          worktreePath: wt.isMain ? null : wt.path
+        })
         wb.setActiveTerminal(project.id, created.terminalId)
         wb.setActiveTab(project.id, 'builtin:terminal')
         useLayoutStore.getState().ensureRightVisible()

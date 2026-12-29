@@ -369,18 +369,36 @@ function mapFsIoError(err: unknown, contextLabel: string): WriteProjectFileResul
  * - Handle-level `fstat` identity check + full-byte `expectedSha256` optimistic lock (no `force` bypass).
  * - Lossless UTF-8 / UTF-8 BOM & LF / CRLF preservation with rollback / `WRITE_INDETERMINATE` reporting.
  */
+export interface QuickEditFileSavedEvent {
+  projectId: string
+  worktreePath: string | null
+  relPath: string
+  sha256?: string
+  mtimeMs: number
+  sourceTag?: string
+}
+
 export class QuickEditService {
   private readonly fileLock: WorkspaceFileLock
   private readonly fsOps: QuickEditFsOps
+  private readonly fileSavedListeners = new Set<(event: QuickEditFileSavedEvent) => void>()
 
   constructor(options: QuickEditServiceOptions) {
     this.fileLock = options.fileLock
     this.fsOps = { ...DEFAULT_FS_OPS, ...options.fsOps }
   }
 
+  subscribeFileSaved(listener: (event: QuickEditFileSavedEvent) => void): () => void {
+    this.fileSavedListeners.add(listener)
+    return () => {
+      this.fileSavedListeners.delete(listener)
+    }
+  }
+
   async writeProjectFile(
     input: WriteProjectFileInput,
-    resolver: QuickEditProjectResolver
+    resolver: QuickEditProjectResolver,
+    opts?: { sourceTag?: string }
   ): Promise<WriteProjectFileResult> {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       return fail('INVALID_INPUT', '写入参数无效')
@@ -442,7 +460,30 @@ export class QuickEditService {
         : fail('FILE_NOT_FOUND', '项目根目录不存在')
     }
 
-    return this.writeFile(effectiveRoot, input.relPath, input.expectedSha256, input.content)
+    const result = await this.writeFile(
+      effectiveRoot,
+      input.relPath,
+      input.expectedSha256,
+      input.content
+    )
+    if (result.ok && result.changed && this.fileSavedListeners.size > 0) {
+      const event: QuickEditFileSavedEvent = {
+        projectId: input.projectId,
+        worktreePath: requestedWorktree,
+        relPath: result.file.relPath,
+        ...(result.file.sha256 ? { sha256: result.file.sha256 } : {}),
+        mtimeMs: result.file.mtimeMs,
+        ...(opts?.sourceTag ? { sourceTag: opts.sourceTag } : {})
+      }
+      for (const listener of this.fileSavedListeners) {
+        try {
+          listener(event)
+        } catch {
+          // Never break save completion on listener failure
+        }
+      }
+    }
+    return result
   }
 
   async writeFile(

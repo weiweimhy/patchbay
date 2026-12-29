@@ -242,6 +242,7 @@ export class SessionLifecycleService {
   private readonly deletingSessions = new Set<string>()
   private readonly switchingEngineSessions = new Set<string>()
   private readonly removingWorktrees = new Set<string>()
+  private readonly bindingWorktreeCounts = new Map<string, number>()
   private readonly snoozedUntilBySession = new Map<string, number | null>()
   private readonly pinnedSkillBySession = new Map<string, PinnedSkillBinding | null>()
   private snoozeWakeTimer: NodeJS.Timeout | null = null
@@ -1183,6 +1184,9 @@ export class SessionLifecycleService {
     if (this.deps.isRunbookUsingWorktree?.(target.path)) {
       throw new Error('该 Worktree 正在被活跃 Runbook 使用（含门禁检查），请先中止 Runbook 后再删除')
     }
+    if ((this.bindingWorktreeCounts.get(canonicalKey) ?? 0) > 0) {
+      throw new Error('该 Worktree 正在绑定新会话，请稍候完成后再删除')
+    }
 
     this.removingWorktrees.add(canonicalKey)
     try {
@@ -1217,6 +1221,9 @@ export class SessionLifecycleService {
       }
       if (this.deps.isRunbookUsingWorktree?.(target.path)) {
         throw new Error('该 Worktree 在清理期间正被活跃 Runbook 使用，已中止删除')
+      }
+      if ((this.bindingWorktreeCounts.get(canonicalKey) ?? 0) > 0) {
+        throw new Error('该 Worktree 在清理期间正在绑定新会话，已中止删除')
       }
 
       // 2. Close Patchbay PTY terminals across all projects whose cwd is equal to or inside this worktree
@@ -1328,6 +1335,20 @@ export class SessionLifecycleService {
     return session as CreateSessionReturn<T>
   }
 
+  private acquireWorktreeBindingReservation(worktreePath: string | null | undefined): () => void {
+    const key = worktreePath?.trim() ? normalizeWorktreePathKey(worktreePath) : ''
+    if (!key) return () => {}
+    this.bindingWorktreeCounts.set(key, (this.bindingWorktreeCounts.get(key) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const next = (this.bindingWorktreeCounts.get(key) ?? 1) - 1
+      if (next <= 0) this.bindingWorktreeCounts.delete(key)
+      else this.bindingWorktreeCounts.set(key, next)
+    }
+  }
+
   private async createSessionWithWorktree(
     project: Project,
     input: CreateSessionInput,
@@ -1337,43 +1358,54 @@ export class SessionLifecycleService {
     mode: UnifiedMode
   ): Promise<Session> {
     this.deps.assertNotClosing()
-    const binding = await this.resolveWorktreeBinding(project, worktreeInput, input.title)
-    let createdSessionId: string | null = null
+    const releaseInputReservation =
+      worktreeInput.mode === 'existing'
+        ? this.acquireWorktreeBindingReservation(worktreeInput.worktreePath)
+        : () => {}
+    let releaseResolvedReservation: () => void = () => {}
     try {
-      this.deps.assertNotClosing()
-      if (this.deletingProjects.has(project.id)) throw new Error('项目正在删除')
-      if (this.relocatingProjects.has(project.id)) throw new Error('项目路径正在修改，请稍候')
-      if (
-        binding.worktreePath &&
-        (this.isWorktreeRemoving(binding.worktreePath) || this.isWorktreeRemoving(binding.effectiveRoot))
-      ) {
-        throw new Error('目标 Worktree 正在删除中，请稍候重试')
-      }
-      const { worktree: _ignoredWorktree, ...repoInput } = input
-      const session = this.deps.repo.createSession({
-        ...repoInput,
-        engine,
-        model,
-        mode,
-        worktreePath: binding.worktreePath,
-        worktreeBranch: binding.worktreeBranch,
-        worktreeBaseRef: binding.worktreeBaseRef
-      })
-      createdSessionId = session.id
-      this.deps.messageStore.writeMeta(session)
-      return session
-    } catch (err) {
-      if (createdSessionId) {
-        try {
-          this.deps.repo.deleteSession(createdSessionId)
-        } catch {
-          // ignore rollback cleanup failure
+      const binding = await this.resolveWorktreeBinding(project, worktreeInput, input.title)
+      releaseResolvedReservation = this.acquireWorktreeBindingReservation(binding.worktreePath)
+      let createdSessionId: string | null = null
+      try {
+        this.deps.assertNotClosing()
+        if (this.deletingProjects.has(project.id)) throw new Error('项目正在删除')
+        if (this.relocatingProjects.has(project.id)) throw new Error('项目路径正在修改，请稍候')
+        if (
+          binding.worktreePath &&
+          (this.isWorktreeRemoving(binding.worktreePath) || this.isWorktreeRemoving(binding.effectiveRoot))
+        ) {
+          throw new Error('目标 Worktree 正在删除中，请稍候重试')
         }
+        const { worktree: _ignoredWorktree, ...repoInput } = input
+        const session = this.deps.repo.createSession({
+          ...repoInput,
+          engine,
+          model,
+          mode,
+          worktreePath: binding.worktreePath,
+          worktreeBranch: binding.worktreeBranch,
+          worktreeBaseRef: binding.worktreeBaseRef
+        })
+        createdSessionId = session.id
+        this.deps.messageStore.writeMeta(session)
+        return session
+      } catch (err) {
+        if (createdSessionId) {
+          try {
+            this.deps.repo.deleteSession(createdSessionId)
+          } catch {
+            // ignore rollback cleanup failure
+          }
+        }
+        if (binding.createdWorktree) {
+          await this.rollbackCreatedWorktree(project, binding.createdWorktree)
+        }
+        throw err
       }
-      if (binding.createdWorktree) {
-        await this.rollbackCreatedWorktree(project, binding.createdWorktree)
-      }
-      throw err
+    } finally {
+      releaseResolvedReservation()
+      releaseInputReservation()
     }
   }
 
@@ -1695,120 +1727,133 @@ export class SessionLifecycleService {
       throw new Error(`不支持的目标引擎: ${String(targetEngine)}`)
     }
 
-    let binding: ResolvedWorktreeBinding
-    if (input.worktree) {
-      binding = await this.resolveWorktreeBinding(
-        project,
-        input.worktree,
-        input.title ?? sourceSession.title
-      )
-    } else if (sourceSession.worktreePath?.trim()) {
-      if (this.isWorktreeRemoving(sourceSession.worktreePath)) {
-        throw new Error('源会话绑定的 Worktree 正在删除中，请稍候重试')
-      }
-      const effectiveRoot = await this.deps.resolveSessionWorkRoot(sourceSession, project)
-      if (
-        this.isWorktreeRemoving(sourceSession.worktreePath) ||
-        this.isWorktreeRemoving(effectiveRoot)
-      ) {
-        throw new Error('源会话绑定的 Worktree 正在删除中，请稍候重试')
-      }
-      if (!fs.existsSync(effectiveRoot)) {
-        throw new WorktreeError('WORKTREE_NOT_FOUND', `Worktree 目录已缺失：${effectiveRoot}`)
-      }
-      binding = {
-        worktreePath: sourceSession.worktreePath,
-        worktreeBranch: sourceSession.worktreeBranch ?? null,
-        worktreeBaseRef: sourceSession.worktreeBaseRef ?? null,
-        effectiveRoot
-      }
-    } else {
-      binding = {
-        worktreePath: null,
-        worktreeBranch: null,
-        worktreeBaseRef: null,
-        effectiveRoot: path.resolve(project.rootPath)
-      }
-    }
-
-    const effectiveProject =
-      binding.effectiveRoot === project.rootPath
-        ? project
-        : { ...project, rootPath: binding.effectiveRoot }
-    const worktreeMeta: SessionWorktreeMetadata = {
-      worktreePath: binding.worktreePath,
-      worktreeBranch: binding.worktreeBranch,
-      worktreeBaseRef: binding.worktreeBaseRef,
-      effectiveRoot: binding.effectiveRoot
-    }
-
+    const releaseInputReservation =
+      input.worktree?.mode === 'existing'
+        ? this.acquireWorktreeBindingReservation(input.worktree.worktreePath)
+        : !input.worktree && sourceSession.worktreePath?.trim()
+          ? this.acquireWorktreeBindingReservation(sourceSession.worktreePath)
+          : () => {}
+    let releaseResolvedReservation: () => void = () => {}
     try {
-      const adapter = this.deps.adapters[sourceSession.engine]
-      const canTryNative =
-        targetEngine === sourceSession.engine &&
-        Boolean(sourceSession.externalSessionId) &&
-        typeof adapter.forkExternalSession === 'function'
-
-      if (canTryNative) {
-        const newSessionId = crypto.randomUUID()
-        const isLatestMessage = targetIdx === sourceMessages.length - 1
-        const targetMessage = sourceMessages[targetIdx]!
-        const targetTurnId =
-          targetMessage.role === 'assistant' &&
-          typeof targetMessage.turnId === 'string' &&
-          targetMessage.turnId.trim()
-            ? targetMessage.turnId.trim()
-            : null
-        const sourceMeta = this.deps.messageStore.readMeta(sourceSession.id)
-        let nativeFork: AgentForkSessionResult | null = null
-        try {
-          nativeFork = await adapter.forkExternalSession!(
-            {
-              sourceSessionId: sourceSession.id,
-              targetSessionId: newSessionId,
-              cwd: binding.effectiveRoot,
-              mode: input.mode ?? sourceSession.mode,
-              model: sourceSession.model,
-              thoughtLevel: sourceMeta?.thoughtLevel ?? null,
-              serviceTier: normalizeSessionServiceTier(sourceMeta?.serviceTier),
-              reasoningSummary: normalizeSessionReasoningSummary(sourceMeta?.reasoningSummary),
-              sourceExternalSessionId: sourceSession.externalSessionId!,
-              isLatestMessage,
-              lastTurnId: targetTurnId
-            },
-            this.deps.turnExecution.createAdapterCallbacks(effectiveProject)
-          )
-        } catch (err) {
-          this.deps.hostMcp.revokeSessionEndpoint(newSessionId)
-          if (this.deps.isDbClosed()) throw err
-          // Fall through to HandoffPackService Markdown handoff fork
+      let binding: ResolvedWorktreeBinding
+      if (input.worktree) {
+        binding = await this.resolveWorktreeBinding(
+          project,
+          input.worktree,
+          input.title ?? sourceSession.title
+        )
+      } else if (sourceSession.worktreePath?.trim()) {
+        if (this.isWorktreeRemoving(sourceSession.worktreePath)) {
+          throw new Error('源会话绑定的 Worktree 正在删除中，请稍候重试')
         }
-        if (nativeFork?.externalSessionId) {
+        const effectiveRoot = await this.deps.resolveSessionWorkRoot(sourceSession, project)
+        if (
+          this.isWorktreeRemoving(sourceSession.worktreePath) ||
+          this.isWorktreeRemoving(effectiveRoot)
+        ) {
+          throw new Error('源会话绑定的 Worktree 正在删除中，请稍候重试')
+        }
+        if (!fs.existsSync(effectiveRoot)) {
+          throw new WorktreeError('WORKTREE_NOT_FOUND', `Worktree 目录已缺失：${effectiveRoot}`)
+        }
+        binding = {
+          worktreePath: sourceSession.worktreePath,
+          worktreeBranch: sourceSession.worktreeBranch ?? null,
+          worktreeBaseRef: sourceSession.worktreeBaseRef ?? null,
+          effectiveRoot
+        }
+      } else {
+        binding = {
+          worktreePath: null,
+          worktreeBranch: null,
+          worktreeBaseRef: null,
+          effectiveRoot: path.resolve(project.rootPath)
+        }
+      }
+      releaseResolvedReservation = this.acquireWorktreeBindingReservation(binding.worktreePath)
+
+      const effectiveProject =
+        binding.effectiveRoot === project.rootPath
+          ? project
+          : { ...project, rootPath: binding.effectiveRoot }
+      const worktreeMeta: SessionWorktreeMetadata = {
+        worktreePath: binding.worktreePath,
+        worktreeBranch: binding.worktreeBranch,
+        worktreeBaseRef: binding.worktreeBaseRef,
+        effectiveRoot: binding.effectiveRoot
+      }
+
+      try {
+        const adapter = this.deps.adapters[sourceSession.engine]
+        const canTryNative =
+          targetEngine === sourceSession.engine &&
+          Boolean(sourceSession.externalSessionId) &&
+          typeof adapter.forkExternalSession === 'function'
+
+        if (canTryNative) {
+          const newSessionId = crypto.randomUUID()
+          const isLatestMessage = targetIdx === sourceMessages.length - 1
+          const targetMessage = sourceMessages[targetIdx]!
+          const targetTurnId =
+            targetMessage.role === 'assistant' &&
+            typeof targetMessage.turnId === 'string' &&
+            targetMessage.turnId.trim()
+              ? targetMessage.turnId.trim()
+              : null
+          const sourceMeta = this.deps.messageStore.readMeta(sourceSession.id)
+          let nativeFork: AgentForkSessionResult | null = null
           try {
-            this.deps.assertNotClosing()
-            return this.deps.handoffPack.createNativeForkedSession({
-              input,
-              newSessionId,
-              externalSessionId: nativeFork.externalSessionId,
-              worktreeBinding: worktreeMeta
-            })
+            nativeFork = await adapter.forkExternalSession!(
+              {
+                sourceSessionId: sourceSession.id,
+                targetSessionId: newSessionId,
+                cwd: binding.effectiveRoot,
+                mode: input.mode ?? sourceSession.mode,
+                model: sourceSession.model,
+                thoughtLevel: sourceMeta?.thoughtLevel ?? null,
+                serviceTier: normalizeSessionServiceTier(sourceMeta?.serviceTier),
+                reasoningSummary: normalizeSessionReasoningSummary(sourceMeta?.reasoningSummary),
+                sourceExternalSessionId: sourceSession.externalSessionId!,
+                isLatestMessage,
+                lastTurnId: targetTurnId
+              },
+              this.deps.turnExecution.createAdapterCallbacks(effectiveProject)
+            )
           } catch (err) {
-            await adapter.closeSession(newSessionId).catch(() => {})
             this.deps.hostMcp.revokeSessionEndpoint(newSessionId)
-            throw err
+            if (this.deps.isDbClosed()) throw err
+            // Fall through to HandoffPackService Markdown handoff fork
           }
+          if (nativeFork?.externalSessionId) {
+            try {
+              this.deps.assertNotClosing()
+              return this.deps.handoffPack.createNativeForkedSession({
+                input,
+                newSessionId,
+                externalSessionId: nativeFork.externalSessionId,
+                worktreeBinding: worktreeMeta
+              })
+            } catch (err) {
+              await adapter.closeSession(newSessionId).catch(() => {})
+              this.deps.hostMcp.revokeSessionEndpoint(newSessionId)
+              throw err
+            }
+          }
+          this.deps.assertNotClosing()
+          this.deps.hostMcp.revokeSessionEndpoint(newSessionId)
         }
-        this.deps.assertNotClosing()
-        this.deps.hostMcp.revokeSessionEndpoint(newSessionId)
-      }
 
-      this.deps.assertNotClosing()
-      return this.deps.handoffPack.forkSessionFromMessage(input, worktreeMeta)
-    } catch (err) {
-      if (binding.createdWorktree) {
-        await this.rollbackCreatedWorktree(project, binding.createdWorktree)
+        this.deps.assertNotClosing()
+        return this.deps.handoffPack.forkSessionFromMessage(input, worktreeMeta)
+      } catch (err) {
+        if (binding.createdWorktree) {
+          await this.rollbackCreatedWorktree(project, binding.createdWorktree)
+        }
+        throw err
       }
-      throw err
+    } finally {
+      releaseResolvedReservation()
+      releaseInputReservation()
     }
   }
 

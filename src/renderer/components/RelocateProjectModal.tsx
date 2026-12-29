@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, FolderOpen, FolderSync, Info, X } from 'lucide-react'
 import type { Project, RelocateProjectResult, Session } from '@shared/types'
 import { useChatStore } from '../stores/chatStore'
+import { quickEditLifecycle } from '../stores/quickEditLifecycle'
 import { useRemoteCapabilities } from '../stores/remoteHostStore'
 import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
@@ -128,6 +129,13 @@ export const RelocateProjectModal: React.FC<RelocateProjectModalProps> = ({
     if (!project || submitting || busySessions.length > 0) return
     if (!trimmedNext || !isValidAbsoluteInput) {
       setError('请输入目标目录的绝对路径（如 D:\\workspace\\my-app 或 /path/to/repo）。')
+      return
+    }
+    const guardOutcome = await quickEditLifecycle.requestRelocateProjectGuard(
+      project.id,
+      project.name
+    )
+    if (!guardOutcome.proceed || !mountedRef.current) {
       return
     }
     setSubmitting(true)

@@ -1153,6 +1153,10 @@ export class SessionFtsIndexService {
 
   flushDirtySessionsAsync(): Promise<number> {
     if (this.disposed || this.dirtyVersionBySession.size === 0) return Promise.resolve(0)
+    // Defer debounced flushes while a background reconcile/rebuild is active so the two paths
+    // never bump `sessionOpVersionBySession` against each other into `superseded` thrashing.
+    // `runReconcileInternal` schedules a follow-up dirty flush immediately upon completion.
+    if (this.rebuilding) return Promise.resolve(0)
     if (this.activeFlushPromise) {
       return this.activeFlushPromise
     }
@@ -1603,6 +1607,9 @@ export class SessionFtsIndexService {
         }
         if (taskRef && this.activeReconcilePromise === taskRef) {
           this.activeReconcilePromise = null
+        }
+        if (!this.disposed && !this.rebuilding && this.dirtyVersionBySession.size > 0) {
+          this.scheduleDirtyFlushTimer(0)
         }
       }
     })()

@@ -224,7 +224,7 @@ export async function executeBackupRestoreFromCore(deps: {
     throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
   }
   await deps.waitBackgroundIdle()
-  if (deps.hasActiveRunbooks()) {
+  if (deps.hasActiveWork() || deps.hasActiveRunbooks()) {
     throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
   }
   const preRestoreSessions = deps.listSessions()

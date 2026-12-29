@@ -20,12 +20,14 @@ import { clearComposerCatalogCache } from '../hooks/useComposerCatalog'
 import { clearSessionAttachmentPreviewCache } from '../utils/attachmentPreviewCache'
 import { setActiveHostStorageNamespace } from '../utils/composerHelpers'
 import { useGlobalSearchStore } from '../utils/globalSearchStore'
+import { useSubagentPanelStore } from '../utils/subagentPanelStore'
 import { useChatStore } from './chatStore'
 import { useContextMenuStore } from './contextMenuStore'
 import { useDialogStore } from './dialogStore'
 import { usePluginDockStore } from './pluginDockStore'
 import { useWorkbenchStore } from './workbenchStore'
 import { useHandoffStore } from './handoffStore'
+import { quickEditLifecycle } from './quickEditLifecycle'
 import { useWorkspaceStore } from './workspaceStore'
 
 export type { RemoteHostStoreState }
@@ -40,6 +42,7 @@ export function resetAllWorkspaceStores(): void {
   useContextMenuStore.getState().dismissIdeToast()
   useDialogStore.getState().reset()
   useGlobalSearchStore.getState().resetTransient()
+  useSubagentPanelStore.getState().reset()
   clearComposerCatalogCache()
   clearSessionAttachmentPreviewCache()
 }
@@ -52,6 +55,10 @@ export const useRemoteHostStore = createRemoteHostStore({
   exchangePairing: input => exchangePairingCode(input, hasLocalIpcBridge() ? pairDesktopGateway : undefined),
   createWsTransport: (opts) => new WebSocketTransport({ ...opts, webSocketFactory: (hasLocalIpcBridge() ? createDesktopGatewaySocket : undefined) }),
   resetWorkspaceStores: resetAllWorkspaceStores,
+  beforeSwitchHostGuard: async (contextLabel) => {
+    const outcome = await quickEditLifecycle.requestSwitchHostGuard(contextLabel)
+    return outcome.proceed
+  },
   bootstrapWorkspace: async () => {
     await useWorkspaceStore.getState().bootstrap()
     await usePluginDockStore.getState().bootstrap()

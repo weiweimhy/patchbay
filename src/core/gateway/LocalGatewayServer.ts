@@ -132,6 +132,7 @@ interface GatewayOptions {
   authTimeoutMs?: number
   diagnostics?: DiagnosticLogger
   remoteFiles?: RemoteFileHandlers
+  isRestoringBackup?: () => boolean
   onStatusChanged?: (status: RemoteGatewayStatus) => void
   onDeviceSecurityEvent?: (event: RemoteDeviceSecurityEvent) => void
 }
@@ -968,6 +969,16 @@ export class LocalGatewayServer {
   private async rpc(conn: Connection, frame: Extract<GatewayClientFrame, {type: 'rpc.req'}>): Promise<void> {
     const { core, policyGuard } = this.options
     const { method, id } = frame
+    if (this.options.isRestoringBackup?.()) {
+      send(conn.ws, {
+        type: 'rpc.res',
+        id,
+        ok: false,
+        code: 'RPC_FAILED',
+        error: '主机正在执行数据还原，请稍候重试'
+      })
+      return
+    }
     const start = Date.now()
     const rawInput = object(frame.args[0]) ? frame.args[0] : {}
     let inheritedMode

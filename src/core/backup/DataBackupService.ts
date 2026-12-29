@@ -343,7 +343,10 @@ export class DataBackupService {
     })
   }
 
-  restoreFromArchive(source: RestoreBackupSource): Promise<RestoreBackupResult> {
+  restoreFromArchive(
+    source: RestoreBackupSource,
+    hooks?: { onBeforeApply?: () => Promise<void> | void }
+  ): Promise<RestoreBackupResult> {
     return this.enqueue(async () => {
       const archivePath = this.resolveRestoreSourcePath(source)
       const verified = await this.readAndVerifyArchive(archivePath)
@@ -361,14 +364,26 @@ export class DataBackupService {
           preRestoreBackup = await this.createBackupInternal('pre-restore')
           await this.prunePreRestoreBackups()
         } catch {
-          // If the currently running DB is already corrupt and cannot online-backup, preserve raw file best-effort
+          // If the currently running DB is already corrupt and cannot online-backup, preserve raw file
+          // AND any live SQLite WAL/SHM sidecars best-effort so recent WAL transactions are not lost.
           if (!this.database.inMemory && (await pathExists(this.paths.dbPath))) {
+            try {
+              this.database.db.pragma('wal_checkpoint(PASSIVE)')
+            } catch {
+              // ignore checkpoint failure on corrupt DB
+            }
             const rawEmergency = path.join(
               this.paths.backupsDir,
               `pre-restore-raw-${formatDateSlug(this.now())}-${this.now()}.db`
             )
             try {
               await fs.promises.copyFile(this.paths.dbPath, rawEmergency)
+              for (const suffix of ['-wal', '-shm'] as const) {
+                const sidecarSrc = `${this.paths.dbPath}${suffix}`
+                if (await pathExists(sidecarSrc)) {
+                  await fs.promises.copyFile(sidecarSrc, `${rawEmergency}${suffix}`).catch(() => {})
+                }
+              }
             } catch (rawErr) {
               this.diagnostics?.warn('backup.pre-restore-raw.error', {
                 rawEmergency,
@@ -376,6 +391,10 @@ export class DataBackupService {
               })
             }
           }
+        }
+
+        if (hooks?.onBeforeApply) {
+          await hooks.onBeforeApply()
         }
 
         // Step 2: Apply restore atomically into live database handle (or stage sanitized DB for next restart if live DB is broken)

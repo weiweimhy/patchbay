@@ -451,7 +451,7 @@ export class EngineAuthService {
     this.runner =
       options.runner ?? ((cmd, args, timeoutMs) => this.runTrackedCommand(cmd, args, timeoutMs))
     this.hasCustomSpawn = typeof options.spawnFn === 'function'
-    this.spawnFn =
+    const rawSpawnFn: EngineAuthSpawnFn =
       options.spawnFn ??
       ((command, args, opts) =>
         spawn(command, args, {
@@ -460,6 +460,15 @@ export class EngineAuthService {
           ...(opts.env ? { env: opts.env } : {}),
           stdio: ['pipe', 'pipe', 'pipe']
         }))
+    this.spawnFn = (command, args, opts) => {
+      const child = rawSpawnFn(command, args, opts)
+      // Always absorb async EPIPE / broken-pipe stream errors on child.stdin so a dying CLI
+      // process can never trigger an uncaughtException and terminate the Electron main process.
+      child.stdin?.on('error', () => {
+        /* ignore EPIPE on exiting child stdin */
+      })
+      return child
+    }
     this.codexClientOptions = options.codexClientOptions
     this.getWorkBuddyCliPath = options.getWorkBuddyCliPath
     this.resolveWorkBuddyCliFn = options.resolveWorkBuddyCliFn
@@ -913,7 +922,17 @@ export class EngineAuthService {
     handle.snapshot.awaitingCodeInput = false
     handle.snapshot.message = '已提交授权码，正在等待 Antigravity CLI 校验登录结果…'
     handle.snapshot.updatedAt = this.now()
-    handle.child.stdin.write(`${cleanCode}\n`)
+    try {
+      handle.child.stdin.write(`${cleanCode}\n`)
+    } catch (err) {
+      const safeErr = sanitizeAuthMessage(
+        err instanceof Error ? err.message : String(err),
+        '提交授权码失败：登录进程输入通道已关闭，请重新发起登录。',
+        cleanCode
+      )
+      await this.finalizeAttempt(handle, 'failed', { error: safeErr })
+      throw new Error(safeErr)
+    }
     return cloneAttempt(handle.snapshot)
   }
 

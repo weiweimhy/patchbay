@@ -288,6 +288,7 @@ export class PatchbayCore {
       staticDir: options?.gatewayStaticDir,
       authTimeoutMs: options?.gatewayAuthTimeoutMs,
       diagnostics: this.diagnostics,
+      isRestoringBackup: () => this.restoringBackup,
       remoteFiles: {
         listDirectory: async (projectId, relDir = '', worktreePath) =>
           this.files.listDirectory(await this.resolveProjectRootById(projectId, worktreePath), relDir, PatchbayCore.REMOTE_FILE_ACCESS),
@@ -483,6 +484,7 @@ export class PatchbayCore {
       clearSessionSnoozeIfActive: (sessionId, emitEvent) =>
         this.sessionLifecycle.clearSessionSnoozeIfActive(sessionId, emitEvent),
       hasActiveTurn: (sessionId) => this.turnExecution.hasActiveTurn(sessionId),
+      waitForPendingModeUpdate: (sessionId) => this.turnExecution.waitForPendingModeUpdate(sessionId),
       getTurnSecurityContext: (sessionId) => this.turnExecution.getTurnSecurityContext(sessionId),
       resolveSessionWorkRootSync: this.worktreeRoots.resolveSessionWorkRootSync
     })
@@ -898,94 +900,33 @@ export class PatchbayCore {
     return this.sessionLifecycle.getWorkspace()
   }
 
-  createProjectGroup(input: { name: string; color?: string }): ProjectGroup {
-    return this.repo.createProjectGroup(input)
-  }
-
-  updateProjectGroup(
-    id: string,
-    patch: Partial<Pick<ProjectGroup, 'name' | 'color' | 'sortOrder' | 'collapsed'>>
-  ): ProjectGroup {
-    return this.repo.updateProjectGroup(id, patch)
-  }
-
-  deleteProjectGroup(id: string): void {
-    this.sessionLifecycle.deleteProjectGroup(id)
-  }
-
-  reorderProjectGroups(orderedIds: string[]): void {
-    this.repo.reorderProjectGroups(orderedIds)
-  }
-
-  createProject(input: CreateProjectInput): Project {
-    return this.sessionLifecycle.createProject(input)
-  }
-
-  updateProject(id: string, patch: UpdateProjectPatch): Project {
-    return this.sessionLifecycle.updateProject(id, patch)
-  }
-
-  async relocateProject(id: string, nextRootPath: string, options?: RelocateProjectOptions): Promise<RelocateProjectResult> {
-    return this.sessionLifecycle.relocateProject(id, nextRootPath, options)
-  }
-
-  async deleteProject(id: string): Promise<void> {
-    return this.sessionLifecycle.deleteProject(id)
-  }
-
-  reorderProjects(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void {
-    this.repo.reorderProjects(items)
-  }
+  createProjectGroup(input: { name: string; color?: string }): ProjectGroup { this.assertNotRestoringBackup(); return this.repo.createProjectGroup(input) }
+  updateProjectGroup(id: string, patch: Partial<Pick<ProjectGroup, 'name' | 'color' | 'sortOrder' | 'collapsed'>>): ProjectGroup { this.assertNotRestoringBackup(); return this.repo.updateProjectGroup(id, patch) }
+  deleteProjectGroup(id: string): void { this.assertNotRestoringBackup(); this.sessionLifecycle.deleteProjectGroup(id) }
+  reorderProjectGroups(orderedIds: string[]): void { this.assertNotRestoringBackup(); this.repo.reorderProjectGroups(orderedIds) }
+  createProject(input: CreateProjectInput): Project { this.assertNotRestoringBackup(); return this.sessionLifecycle.createProject(input) }
+  updateProject(id: string, patch: UpdateProjectPatch): Project { this.assertNotRestoringBackup(); return this.sessionLifecycle.updateProject(id, patch) }
+  async relocateProject(id: string, nextRootPath: string, options?: RelocateProjectOptions): Promise<RelocateProjectResult> { this.assertNotRestoringBackup(); return this.sessionLifecycle.relocateProject(id, nextRootPath, options) }
+  async deleteProject(id: string): Promise<void> { this.assertNotRestoringBackup(); return this.sessionLifecycle.deleteProject(id) }
+  reorderProjects(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void { this.assertNotRestoringBackup(); this.repo.reorderProjects(items) }
 
   listWorktrees(projectId: string, options?: { includeStatus?: boolean }): Promise<WorktreeInfo[]> { return this.sessionLifecycle.listWorktrees(projectId, options) }
-  createWorktree(projectId: string, input?: CreateWorktreeInput): Promise<WorktreeInfo> { return this.sessionLifecycle.createWorktree(projectId, input) }
-  removeWorktree(projectId: string, input: RemoveWorktreeInput): Promise<RemoveWorktreeResult> { return this.sessionLifecycle.removeWorktree(projectId, input) }
-  pruneWorktrees(projectId: string): Promise<PruneWorktreesResult> { return this.sessionLifecycle.pruneWorktrees(projectId) }
+  createWorktree(projectId: string, input?: CreateWorktreeInput): Promise<WorktreeInfo> { this.assertNotRestoringBackup(); return this.sessionLifecycle.createWorktree(projectId, input) }
+  removeWorktree(projectId: string, input: RemoveWorktreeInput): Promise<RemoveWorktreeResult> { this.assertNotRestoringBackup(); return this.sessionLifecycle.removeWorktree(projectId, input) }
+  pruneWorktrees(projectId: string): Promise<PruneWorktreesResult> { this.assertNotRestoringBackup(); return this.sessionLifecycle.pruneWorktrees(projectId) }
 
   // ---------------- Sessions & Single-Layer Session Groups ----------------
 
-  createSessionGroup(input: { projectId: string; name: string }): SessionGroup {
-    return this.repo.createSessionGroup(input)
-  }
-
-  updateSessionGroup(
-    id: string,
-    patch: Partial<Pick<SessionGroup, 'name' | 'sortOrder' | 'collapsed' | 'archivedAt'>>
-  ): SessionGroup {
-    return this.sessionLifecycle.updateSessionGroup(id, patch)
-  }
-
-  deleteSessionGroup(id: string): void {
-    this.sessionLifecycle.deleteSessionGroup(id)
-  }
-
-  reorderSessionGroups(projectId: string, orderedIds: string[]): void {
-    this.repo.reorderSessionGroups(projectId, orderedIds)
-  }
-
-  createSession<T extends CreateSessionInput>(input: T): CreateSessionReturn<T> {
-    return this.sessionLifecycle.createSession(input)
-  }
-
-  async switchEmptySessionEngine(sessionId: string, targetEngine: EngineId): Promise<Session> {
-    return this.sessionLifecycle.switchEmptySessionEngine(sessionId, targetEngine)
-  }
-
-  updateSession(id: string, patch: UpdateSessionPatch): Session {
-    return this.sessionLifecycle.updateSession(id, patch)
-  }
-
-  reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void {
-    this.repo.reorderSessions(items)
-  }
-
-  async batchSessions(action: SessionBatchAction): Promise<void> {
-    return this.sessionLifecycle.batchSessions(action)
-  }
-
-  async deleteSession(id: string): Promise<void> {
-    return this.sessionLifecycle.deleteSession(id)
-  }
+  createSessionGroup(input: { projectId: string; name: string }): SessionGroup { this.assertNotRestoringBackup(); return this.repo.createSessionGroup(input) }
+  updateSessionGroup(id: string, patch: Partial<Pick<SessionGroup, 'name' | 'sortOrder' | 'collapsed' | 'archivedAt'>>): SessionGroup { this.assertNotRestoringBackup(); return this.sessionLifecycle.updateSessionGroup(id, patch) }
+  deleteSessionGroup(id: string): void { this.assertNotRestoringBackup(); this.sessionLifecycle.deleteSessionGroup(id) }
+  reorderSessionGroups(projectId: string, orderedIds: string[]): void { this.assertNotRestoringBackup(); this.repo.reorderSessionGroups(projectId, orderedIds) }
+  createSession<T extends CreateSessionInput>(input: T): CreateSessionReturn<T> { this.assertNotRestoringBackup(); return this.sessionLifecycle.createSession(input) }
+  async switchEmptySessionEngine(sessionId: string, targetEngine: EngineId): Promise<Session> { this.assertNotRestoringBackup(); return this.sessionLifecycle.switchEmptySessionEngine(sessionId, targetEngine) }
+  updateSession(id: string, patch: UpdateSessionPatch): Session { this.assertNotRestoringBackup(); return this.sessionLifecycle.updateSession(id, patch) }
+  reorderSessions(items: Array<{ id: string; groupId: string | null; sortOrder: number }>): void { this.assertNotRestoringBackup(); this.repo.reorderSessions(items) }
+  async batchSessions(action: SessionBatchAction): Promise<void> { this.assertNotRestoringBackup(); return this.sessionLifecycle.batchSessions(action) }
+  async deleteSession(id: string): Promise<void> { this.assertNotRestoringBackup(); return this.sessionLifecycle.deleteSession(id) }
 
   // ---------------- Agent Conversation, Approvals, Usage, Auto-Compact ----------------
 
@@ -1060,6 +1001,7 @@ export class PatchbayCore {
     mode: UnifiedMode,
     opts?: { isRemoteTriggered?: boolean }
   ): Promise<Session> {
+    this.assertNotRestoringBackup()
     return this.turnExecution.setSessionMode(sessionId, mode, opts)
   }
 
@@ -1073,14 +1015,17 @@ export class PatchbayCore {
   }
 
   async steerSession(input: SteerTurnInput): Promise<SteerTurnResult> {
+    this.assertNotRestoringBackup()
     return this.turnExecution.steerSession(input)
   }
 
   async sendPrompt(input: SendPromptInput, opts?: SendPromptOptions): Promise<void> {
+    this.assertNotRestoringBackup()
     return this.turnExecution.sendPrompt(input, opts)
   }
 
   startPromptAsync(input: SendPromptInput, opts?: SendPromptOptions): Promise<void> {
+    this.assertNotRestoringBackup()
     return this.turnExecution.startPromptAsync(input, opts)
   }
 
@@ -1089,6 +1034,7 @@ export class PatchbayCore {
     requestId: string
     decision: 'allow' | 'deny'
   }): Promise<void> {
+    this.assertNotRestoringBackup()
     return this.approvalPolicy.respondApproval(input)
   }
 
@@ -1096,6 +1042,7 @@ export class PatchbayCore {
     input: Parameters<PatchbayCore['respondApproval']>[0],
     deviceId: string
   ): Promise<void> {
+    this.assertNotRestoringBackup()
     return this.approvalPolicy.respondApprovalFromRemote(input, deviceId)
   }
 
@@ -1104,6 +1051,7 @@ export class PatchbayCore {
     requestId: string
     answers: Record<string, string[]>
   }): Promise<void> {
+    this.assertNotRestoringBackup()
     return this.approvalPolicy.respondUserInput(input)
   }
 
@@ -1189,8 +1137,11 @@ export class PatchbayCore {
   async readProjectFile(projectId: string, relPath: string, worktreePath?: string | null): Promise<FileContentResult> {
     return this.files.readFile(await this.resolveProjectRootById(projectId, worktreePath), relPath)
   }
-  async writeProjectFile(input: WriteProjectFileInput): Promise<WriteProjectFileResult> {
-    this.assertNotClosing()
+  async writeProjectFile(
+    input: WriteProjectFileInput,
+    opts?: { sourceTag?: string }
+  ): Promise<WriteProjectFileResult> {
+    this.assertNotClosing(); this.assertNotRestoringBackup()
     return this.quickEdit.writeProjectFile(input, {
       getProject: (id) => (this.sessionLifecycle.isDeletingProject(id) ? null : this.repo.getProject(id)),
       resolveProjectWorkRoot: async (project, worktreePath) => {
@@ -1199,7 +1150,7 @@ export class PatchbayCore {
         if (worktreePath && this.sessionLifecycle.isWorktreeRemoving(resolved)) throw new Error('目标 Worktree 正在删除中')
         return resolved
       }
-    })
+    }, opts)
   }
   async searchProjectFiles(projectId: string, query: string, limit = 40, options?: { includeDirectories?: boolean; worktreePath?: string | null }): Promise<FileSearchMatch[]> {
     return this.files.searchFiles(await this.resolveProjectRootById(projectId, options?.worktreePath), query, limit, options)
@@ -1581,7 +1532,15 @@ export class PatchbayCore {
         },
         hasActiveRunbooks: () => this.runbooks.hasActiveRuns(),
         listSessions: () => this.repo.listSessions(),
-        restoreFromArchive: (src) => this.backup.restoreFromArchive(src),
+        restoreFromArchive: (src) =>
+          this.backup.restoreFromArchive(src, {
+            onBeforeApply: async () => {
+              // Stop remote gateway & drop pending pairing codes BEFORE mutating the live DB
+              // so no remote RPC can race against `restoreFromFile` or observe mixed state.
+              this.pairing.clearPendingPairingTicket()
+              await this.gateway.stop().catch(() => this.gateway.forceStopSync())
+            }
+          }),
         onHotReloaded: async (preRestoreSessions) => {
           this.pairing.clearPendingPairingTicket()
           await this.gateway.stop().catch(() => this.gateway.forceStopSync())
@@ -1632,6 +1591,10 @@ export class PatchbayCore {
   }
 
   // ---------------- Shutdown ----------------
+
+  private assertNotRestoringBackup(): void {
+    if (this.restoringBackup) throw new Error('正在执行数据还原，请稍候完成后再试。')
+  }
 
   private assertNotClosing(): void {
     if (this.disposePromise || this.dbClosed) throw new Error('工作台正在关闭。')

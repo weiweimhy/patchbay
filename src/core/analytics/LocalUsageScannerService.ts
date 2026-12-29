@@ -1426,6 +1426,7 @@ export class LocalUsageScannerService {
 
   private async persistDiskCacheAsync(): Promise<void> {
     if (!this.cacheFilePath) return
+    let tmpPath: string | null = null
     try {
       const dir = path.dirname(this.cacheFilePath)
       await fs.promises.mkdir(dir, { recursive: true })
@@ -1475,15 +1476,50 @@ export class LocalUsageScannerService {
         }
       }
       const payload: DiskCachePayload = { version: 1, entries }
-      const tmpPath = `${this.cacheFilePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-      await fs.promises.writeFile(tmpPath, JSON.stringify(payload), 'utf8')
-      await fs.promises.rename(tmpPath, this.cacheFilePath)
+      const candidateTmpPath = `${this.cacheFilePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      tmpPath = candidateTmpPath
+      await fs.promises.writeFile(candidateTmpPath, JSON.stringify(payload), 'utf8')
+      let lastRenameErr: unknown = null
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          await fs.promises.rename(candidateTmpPath, this.cacheFilePath)
+          tmpPath = null
+          lastRenameErr = null
+          break
+        } catch (err) {
+          lastRenameErr = err
+          const code = (err as NodeJS.ErrnoException)?.code
+          if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY' || code === 'EEXIST') {
+            await new Promise((r) => setTimeout(r, 25 * (attempt + 1)))
+            continue
+          }
+          break
+        }
+      }
+      if (lastRenameErr) {
+        throw lastRenameErr
+      }
     } catch {
       // Cache persistence is best-effort
+    } finally {
+      if (tmpPath) {
+        await fs.promises.rm(tmpPath, { force: true }).catch(() => {})
+      }
     }
   }
 
-  async scan(query: LocalGlobalUsageQuery = {}): Promise<LocalGlobalUsageResult> {
+  private scanQueue: Promise<unknown> = Promise.resolve()
+
+  scan(query: LocalGlobalUsageQuery = {}): Promise<LocalGlobalUsageResult> {
+    const run = this.scanQueue.then(
+      () => this.scanInternal(query),
+      () => this.scanInternal(query)
+    )
+    this.scanQueue = run.catch(() => {})
+    return run
+  }
+
+  private async scanInternal(query: LocalGlobalUsageQuery = {}): Promise<LocalGlobalUsageResult> {
     const startedAt = this.now()
     if (query.forceRescan) {
       this.convCache.clear()

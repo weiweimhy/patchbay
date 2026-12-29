@@ -273,6 +273,7 @@ export class TurnExecutionService {
   private readonly cancelledCompactTokens = new Set<symbol>()
   private readonly compactUsageBySession = new Map<string, UnifiedUsage>()
   private readonly forceStoppingSessions = new Map<string, Promise<void>>()
+  private readonly abortedTurnCompleted = new Set<string>()
 
   constructor(private readonly deps: TurnExecutionServiceDeps) {}
 
@@ -742,6 +743,12 @@ export class TurnExecutionService {
   }
 
   // ---------------- Attachment Validation ----------------
+
+  async waitForPendingModeUpdate(sessionId: string): Promise<void> {
+    while (this.pendingModeUpdates.has(sessionId)) {
+      await this.pendingModeUpdates.get(sessionId)?.catch(() => {})
+    }
+  }
 
   private clampModeByCeiling(sessionId: string, mode: UnifiedMode): UnifiedMode {
     const ceiling = this.deps.getSessionModeCeiling?.(sessionId) ?? null
@@ -1290,6 +1297,22 @@ export class TurnExecutionService {
         await this.deps.adapters[session.engine].setMode(session.id, effectiveMode)
         if (cancelled()) return
       }
+
+      // Re-drain & re-verify mode version after any async adapter.setMode so a concurrent
+      // setSessionMode that committed during the await cannot be clobbered by stale effectiveMode.
+      while (this.pendingModeUpdates.has(session.id)) {
+        await this.pendingModeUpdates.get(session.id)?.catch(() => {})
+        if (cancelled()) return
+      }
+      const postModeSession = this.deps.repo.getSession(session.id)
+      if (!postModeSession) return
+      const postModeVersion = this.modeVersionBySession.get(session.id) ?? 0
+      if (postModeVersion !== currentModeVersion) {
+        effectiveMode = this.clampModeByCeiling(
+          session.id,
+          clampRemoteTurnMode(postModeSession.mode, opts)
+        )
+      }
       turnBuffer.mode = effectiveMode
 
       const updatedSession = this.deps.repo.updateSession(session.id, {
@@ -1792,6 +1815,7 @@ export class TurnExecutionService {
           this.deps.repo.updateSession(sessionId, { status: 'idle', lastActiveAt: Date.now() })
         }
         if (didFinalize && stillOwnsSession && !this.deps.isDbClosed()) {
+          this.abortedTurnCompleted.add(sessionId)
           this.deps.emitSessionEvent(sessionId, {
             type: 'turn.completed',
             turnId: turn.assistantMessageId,
@@ -1864,6 +1888,7 @@ export class TurnExecutionService {
       if (this.abortingTurns.get(sessionId) === task) {
         this.abortingTurns.delete(sessionId)
       }
+      this.abortedTurnCompleted.delete(sessionId)
     }
   }
 
@@ -1882,6 +1907,8 @@ export class TurnExecutionService {
     const project = this.deps.repo.getProject(session.projectId) ?? null
 
     const task = (async () => {
+      const inFlightAbort = this.abortingTurns.get(sessionId)
+      const abortAlreadyCompleted = Boolean(inFlightAbort) && this.abortedTurnCompleted.has(sessionId)
       this.deps.approvalPolicy.clearPendingUserInput(sessionId)
       this.deps.turnWatchdog.endTurn(sessionId)
       this.recoverableErrorsBySession.delete(sessionId)
@@ -1911,6 +1938,11 @@ export class TurnExecutionService {
 
       try {
         await this.deps.adapters[session.engine].closeSession(sessionId)
+        // Wait for any overlapping soft-abort tail cleanup to drain so baseline finalization
+        // and idle status writes never race across abortTurn and forceStopSession.
+        if (inFlightAbort) {
+          await inFlightAbort.catch(() => {})
+        }
       } catch {
         // Force Stop continues cleaning up host locks even if the child process already exited
       } finally {
@@ -1956,12 +1988,14 @@ export class TurnExecutionService {
               message:
                 '已强杀会话底层进程树（Force Stop），运行锁已释放且追问队列已暂停；可继续发送新消息或 Resume 重建进程。'
             })
-            this.deps.emitSessionEvent(sessionId, {
-              type: 'turn.completed',
-              turnId: turn?.assistantMessageId ?? crypto.randomUUID(),
-              stopReason: 'force-stopped',
-              usage: finalDisplayUsage
-            })
+            if (!abortAlreadyCompleted || turn !== undefined) {
+              this.deps.emitSessionEvent(sessionId, {
+                type: 'turn.completed',
+                turnId: turn?.assistantMessageId ?? crypto.randomUUID(),
+                stopReason: 'force-stopped',
+                usage: finalDisplayUsage
+              })
+            }
             if (this.deps.repo.getSession(sessionId)) {
               this.deps.repo.updateSession(sessionId, {
                 status: 'idle',

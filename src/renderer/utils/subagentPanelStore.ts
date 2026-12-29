@@ -232,6 +232,7 @@ export interface SubagentPanelStoreState {
   setLoading: (sessionId: string, loading: boolean) => void
   setError: (sessionId: string, error: string | null) => void
   pruneMissingSessions: (validSessionIds: ReadonlySet<string>) => void
+  reset: () => void
 }
 
 export function createSubagentPanelStore(storage: StorageLike | null = getBrowserStorage()) {
@@ -537,6 +538,10 @@ export function createSubagentPanelStore(storage: StorageLike | null = getBrowse
         }
         return changed ? { bySession: next } : state
       })
+    },
+
+    reset: () => {
+      set({ bySession: {}, pendingToolJump: null })
     }
   }))
 }

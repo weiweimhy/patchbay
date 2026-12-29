@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import WebSocket from 'ws'
 import { normalizeGatewayBaseUrl, requireSecureGateway } from '@shared/gatewayUrl'
 import { REMOTE_SOCKET_EVENT, type RemoteSocketEvent } from '@shared/ipc'
@@ -397,6 +398,29 @@ export function registerIpcBridge(
             nextRootPath: event.nextRootPath
           }
           broadcastToWindows(IPC_DESKTOP_EVENT_CHANNEL, payload)
+        })
+      : () => {}
+
+  const pendingFileSaveSourceWindows = new Map<string, BrowserWindow>()
+  const unsubProjectFileSaved =
+    typeof core.quickEdit?.subscribeFileSaved === 'function'
+      ? core.quickEdit.subscribeFileSaved((event) => {
+          const payload: DesktopHostEvent = {
+            type: 'project.file-saved',
+            projectId: event.projectId,
+            worktreePath: event.worktreePath,
+            relPath: event.relPath,
+            ...(event.sha256 ? { sha256: event.sha256 } : {}),
+            mtimeMs: event.mtimeMs
+          }
+          const originWin = event.sourceTag
+            ? pendingFileSaveSourceWindows.get(event.sourceTag) ?? null
+            : null
+          if (originWin) {
+            broadcastToOtherWindows(originWin, IPC_DESKTOP_EVENT_CHANNEL, payload)
+          } else {
+            broadcastToWindows(IPC_DESKTOP_EVENT_CHANNEL, payload)
+          }
         })
       : () => {}
 
@@ -1104,22 +1128,14 @@ export function registerIpcBridge(
             return { ok: true, data: denied }
           }
           const input = args[0] as Parameters<PatchbayCore['writeProjectFile']>[0]
-          const data = await core.writeProjectFile(input)
-          if (data.ok && data.changed) {
-            const payload: DesktopHostEvent = {
-              type: 'project.file-saved',
-              projectId: input.projectId,
-              worktreePath:
-                typeof input.worktreePath === 'string' && input.worktreePath.trim()
-                  ? input.worktreePath.trim()
-                  : null,
-              relPath: data.file.relPath,
-              ...(data.file.sha256 ? { sha256: data.file.sha256 } : {}),
-              mtimeMs: data.file.mtimeMs
-            }
-            broadcastToOtherWindows(win, IPC_DESKTOP_EVENT_CHANNEL, payload)
+          const sourceTag = `ipc:${crypto.randomUUID()}`
+          pendingFileSaveSourceWindows.set(sourceTag, win)
+          try {
+            const data = await core.writeProjectFile(input, { sourceTag })
+            return { ok: true, data }
+          } finally {
+            pendingFileSaveSourceWindows.delete(sourceTag)
           }
-          return { ok: true, data }
         }
 
         if (!isAllowedCoreMethod(method)) {
@@ -1162,6 +1178,7 @@ export function registerIpcBridge(
     unsubTerminal()
     unsubSettings()
     unsubProjectRelocated()
+    unsubProjectFileSaved()
     unsubAppUpdateDownload()
     ipcMain.removeListener(IPC_WINDOW_ACTIVE_SESSION_CHANNEL, handleWindowActiveSession)
     ipcMain.removeHandler(IPC_INVOKE_CHANNEL)

@@ -9,11 +9,13 @@ import type {
 } from '@shared/types'
 import { redactDiagnosticText } from '../diagnostics/DiagnosticRedactor'
 import {
+  compareSemver,
   DEFAULT_GITHUB_REPO_NAME,
   DEFAULT_GITHUB_REPO_OWNER,
+  normalizeSemverString,
+  parseSemver,
   sanitizeGitHubReleaseUrl
-} from './AppUpdateService'
-import { compareSemver, normalizeSemverString, parseSemver } from './VersionUtils'
+} from './VersionUtils'
 
 const MAX_REDIRECTS = 5
 const MAX_CHECKSUMS_BYTES = 256 * 1024

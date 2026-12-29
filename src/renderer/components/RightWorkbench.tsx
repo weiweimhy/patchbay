@@ -5,10 +5,8 @@ import { useShallow } from 'zustand/react/shallow'
 import {
   AlertTriangle,
   ArrowLeft,
-  ExternalLink,
   FileCode2,
   FileDiff,
-  FolderOpen,
   FolderTree,
   GitBranch,
   Loader2,
@@ -32,6 +30,7 @@ import {
   makeCommitDiffViewKey,
   makeDiffViewKey,
   makePreviewCacheKey,
+  makeQuickEditScopeKey,
   resolvePreviewTabCacheKey,
   useWorkbenchStore,
   type WorkbenchTab
@@ -61,6 +60,7 @@ const VcsPanel = lazy(() => import('./VcsPanel').then((m) => ({ default: m.VcsPa
 const WorkbenchActivityView = lazy(() =>
   import('./WorkbenchActivityView').then((m) => ({ default: m.WorkbenchActivityView }))
 )
+import { BinaryPreviewFallbackCard } from './workbench/BinaryPreviewFallbackCard'
 import { ImageFilePreview } from './workbench/ImageFilePreview'
 import { RichFilePreview } from './workbench/RichFilePreview'
 import type { OpenFileMenuFn } from './workbench/types'
@@ -1029,40 +1029,26 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
           )
         }
         const canOpenNative = Boolean(file.absPath && typeof transport.openLocalPath === 'function')
+        const orphanedDraftScopeKey =
+          !activeTab.isExternal && !file.isExternal
+            ? makeQuickEditScopeKey(selectedProject.id, effectivePreviewWorktreePath, file.relPath)
+            : null
         return (
-          <div
-            className="workbench-rehydrate-state"
+          <BinaryPreviewFallbackCard
+            file={file}
+            isExternal={Boolean(activeTab.isExternal || file.isExternal)}
+            canOpenNative={canOpenNative}
+            orphanedDraft={orphanedDraftScopeKey ? quickEditDrafts[orphanedDraftScopeKey] : undefined}
+            orphanedDraftScopeKey={orphanedDraftScopeKey}
+            onDiscardDraft={(scopeKey) => useWorkbenchStore.getState().discardQuickEditDraft(scopeKey)}
+            onOpenLocalPath={handleOpenLocalPath}
             onContextMenu={(e) =>
               openFileIdeContextMenu(e, file.relPath, {
                 isExternal: Boolean(activeTab.isExternal || file.isExternal),
                 absPath: file.absPath
               })
             }
-          >
-            <div className="workbench-rehydrate-card workbench-rehydrate-card--binary">
-              <span>二进制文件（{file.isExternal ? file.absPath : file.relPath}），不支持文本预览。</span>
-              {canOpenNative && (
-                <div className="workbench-rehydrate-binary-actions">
-                  <button
-                    type="button"
-                    className="primary"
-                    onClick={() => handleOpenLocalPath(file.absPath)}
-                  >
-                    <ExternalLink size={12} />
-                    用系统默认应用打开
-                  </button>
-                  <button
-                    type="button"
-                    className="ghost"
-                    onClick={() => handleOpenLocalPath(file.absPath, { revealInFolder: true })}
-                  >
-                    <FolderOpen size={12} />
-                    {OPEN_IN_EXPLORER_LABEL}
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
+          />
         )
       }
       const scrollSnap = projectState?.tabScrollById[activeTab.id]

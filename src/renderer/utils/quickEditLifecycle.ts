@@ -9,7 +9,9 @@ export type QuickEditGuardActionKind =
   | 'close-tab'
   | 'close-tabs'
   | 'delete-project'
+  | 'relocate-project'
   | 'remove-worktree'
+  | 'switch-host'
   | 'app-close'
 
 export interface WorkbenchTabLike {
@@ -212,7 +214,7 @@ export function buildQuickEditGuardPrompt(params: {
   const singleDraft = dirtyDrafts[0]
   const hasAnySaveable = dirtyDrafts.some(isQuickEditDraftDirectlySaveable)
   const hasAnyBlocked = dirtyDrafts.some((d) => !isQuickEditDraftDirectlySaveable(d))
-  const includeProjectName = actionKind === 'app-close'
+  const includeProjectName = actionKind === 'app-close' || actionKind === 'switch-host'
 
   const details = dirtyDrafts
     .slice(0, MAX_LISTED_DRAFT_DETAILS)
@@ -245,11 +247,23 @@ export function buildQuickEditGuardPrompt(params: {
         ? `项目「${contextLabel}」中仍有 ${count} 个文件存在未保存修改，移除后内存草稿将被清理。`
         : `该项目中仍有 ${count} 个文件存在未保存修改，移除后内存草稿将被清理。`
       break
+    case 'relocate-project':
+      title = '修改项目路径前处理未保存修改？'
+      message = contextLabel
+        ? `项目「${contextLabel}」中仍有 ${count} 个文件存在未保存修改，修改路径后当前工作台内存草稿将被清理。`
+        : `该项目中仍有 ${count} 个文件存在未保存修改，修改路径后当前工作台内存草稿将被清理。`
+      break
     case 'remove-worktree':
       title = '清理 Worktree 前处理未保存修改？'
       message = contextLabel
         ? `Worktree「${contextLabel}」中仍有 ${count} 个文件存在未保存修改，清理前请选择处理方式。`
         : `该 Worktree 中仍有 ${count} 个文件存在未保存修改，清理前请选择处理方式。`
+      break
+    case 'switch-host':
+      title = '切换主机前保存未保存修改？'
+      message = contextLabel
+        ? `当前共有 ${count} 个文件存在未保存修改，${contextLabel}将重置当前工作台并清空内存草稿。`
+        : `当前共有 ${count} 个文件存在未保存修改，切换或断开远程主机将重置工作台并清空内存草稿。`
       break
     case 'app-close':
       title = '退出前保存未保存修改？'
@@ -293,11 +307,13 @@ export interface QuickEditLifecycleCoordinator {
   requestCloseTabsToRight(projectId: string, fromTabId: string): Promise<QuickEditGuardOutcome>
   requestCloseAllClosableTabs(projectId: string): Promise<QuickEditGuardOutcome>
   requestDeleteProjectGuard(projectId: string, projectName?: string): Promise<QuickEditGuardOutcome>
+  requestRelocateProjectGuard(projectId: string, projectName?: string): Promise<QuickEditGuardOutcome>
   requestRemoveWorktreeGuard(
     projectId: string,
     worktreePath: string,
     worktreeLabel?: string
   ): Promise<QuickEditGuardOutcome>
+  requestSwitchHostGuard(contextLabel?: string): Promise<QuickEditGuardOutcome>
   requestAppCloseGuard(opts?: { onBeforePrompt?: () => void }): Promise<QuickEditGuardOutcome>
   markApprovedAppCloseBypass(): void
   clearApprovedAppCloseBypass(): void
@@ -581,11 +597,28 @@ export function createQuickEditLifecycleCoordinator(
       })
     },
 
+    requestRelocateProjectGuard(projectId, projectName) {
+      return resolveDirtyGuard({
+        actionKind: 'relocate-project',
+        filter: { projectId },
+        contextLabel: projectName ?? deps.resolveProjectName?.(projectId),
+        discardDraftsOnDiscard: true
+      })
+    },
+
     requestRemoveWorktreeGuard(projectId, worktreePath, worktreeLabel) {
       return resolveDirtyGuard({
         actionKind: 'remove-worktree',
         filter: { projectId, worktreePath },
         contextLabel: worktreeLabel ?? worktreePath,
+        discardDraftsOnDiscard: true
+      })
+    },
+
+    requestSwitchHostGuard(contextLabel) {
+      return resolveDirtyGuard({
+        actionKind: 'switch-host',
+        contextLabel,
         discardDraftsOnDiscard: true
       })
     },

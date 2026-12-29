@@ -47,6 +47,7 @@ export interface ApprovalPolicyServiceDeps {
   emitSessionEvent: (sessionId: string, event: UnifiedEvent) => EventEnvelope
   clearSessionSnoozeIfActive: (sessionId: string, emitEvent?: boolean) => boolean
   hasActiveTurn: (sessionId: string) => boolean
+  waitForPendingModeUpdate?: (sessionId: string) => Promise<void>
   getTurnSecurityContext: (sessionId: string) => {
     isRemoteTriggered: boolean
     forceApproval: boolean
@@ -131,8 +132,16 @@ export class ApprovalPolicyService {
       requestId: string
       decision: 'allow' | 'deny'
     },
-    deviceId?: string
+    deviceId?: string,
+    opts?: { skipWaitPendingMode?: boolean }
   ): Promise<void> {
+    // Wait for any in-flight setSessionMode (e.g. tightening to read-only) so UI/audit decision
+    // and underlying adapter runtime mode lock never diverge on a race window.
+    // Skipped when invoked internally from runSetSessionMode (autoAllowPendingApprovalsForTurbo)
+    // to prevent self-await deadlock.
+    if (!opts?.skipWaitPendingMode && this.deps.waitForPendingModeUpdate) {
+      await this.deps.waitForPendingModeUpdate(input.sessionId)
+    }
     const session = this.deps.repo.getSession(input.sessionId)
     if (!session) return
     const blocked = session.mode === 'read-only' && input.decision === 'allow'
@@ -220,7 +229,9 @@ export class ApprovalPolicyService {
     }
     const pendingIds = [...pendingMap.keys()]
     for (const requestId of pendingIds) {
-      await this.resolveApproval({ sessionId, requestId, decision: 'allow' })
+      await this.resolveApproval({ sessionId, requestId, decision: 'allow' }, undefined, {
+        skipWaitPendingMode: true
+      })
     }
     const remaining = this.approvalsBySession.get(sessionId)?.size ?? 0
     if (remaining === 0 && !this.deps.hasActiveTurn(sessionId)) {

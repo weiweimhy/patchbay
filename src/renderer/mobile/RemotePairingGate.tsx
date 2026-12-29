@@ -1,4 +1,5 @@
 import { resetAllWorkspaceStores } from '../stores/remoteHostStore'
+import { quickEditLifecycle } from '../stores/quickEditLifecycle'
 import { clearPersistedDrafts } from '../hooks/useSessionComposer'
 import './mobile.css'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -153,15 +154,17 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
     } catch {
       // Ignore dispose errors during sign-out
     }
-    try {
-      resetAllWorkspaceStores()
-    } catch {
-      // Ignore store reset errors during sign-out
-    }
+    // Switch active transport BEFORE resetting stores so `subscribeTransportChange`
+    // flushes any buffered events from the departing host prior to store clearance.
     try {
       setActiveTransport(defaultLocalTransport, 'remote-ws')
     } catch {
       // Safe fallback if re-subscribing in non-Electron browser
+    }
+    try {
+      resetAllWorkspaceStores()
+    } catch {
+      // Ignore store reset errors during sign-out
     }
     setWsTransport(null)
     setConnectionState(null)
@@ -221,7 +224,11 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
   }, [hasConnectedOnce, connectionState?.status, connectionState?.nextRetryAt])
 
   const handleSignOut = useCallback(() => {
-    teardownTransport(true, '已退出当前远程连接并清除本机凭据（零业务数据残留）。')
+    void (async () => {
+      const outcome = await quickEditLifecycle.requestSwitchHostGuard('退出当前远程连接')
+      if (!outcome.proceed) return
+      teardownTransport(true, '已退出当前远程连接并清除本机凭据（零业务数据残留）。')
+    })()
   }, [teardownTransport])
 
   const codeState = useMemo(() => getMobilePairingCodeState(codeInput), [codeInput])
@@ -329,14 +336,18 @@ export const RemotePairingGate: React.FC<RemotePairingGateProps> = ({ children }
       const normalized = resolved.normalized
       if (resolved.kind === 'cross-origin') {
         const prevDeviceName = credential.deviceName
-        teardownTransport(
-          true,
-          '已更换目标主机地址；出于安全原因已清除旧设备令牌，请输入新主机的 8 位一次性配对码重新配对。'
-        )
-        setBaseUrlInput(normalized)
-        if (prevDeviceName) {
-          setDeviceNameInput(prevDeviceName)
-        }
+        void (async () => {
+          const outcome = await quickEditLifecycle.requestSwitchHostGuard('切换目标主机地址')
+          if (!outcome.proceed) return
+          teardownTransport(
+            true,
+            '已更换目标主机地址；出于安全原因已清除旧设备令牌，请输入新主机的 8 位一次性配对码重新配对。'
+          )
+          setBaseUrlInput(normalized)
+          if (prevDeviceName) {
+            setDeviceNameInput(prevDeviceName)
+          }
+        })()
         return
       }
       const updatedCred: StoredMobileCredential = {

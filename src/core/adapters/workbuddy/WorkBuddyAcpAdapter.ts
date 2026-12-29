@@ -140,6 +140,9 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
   private readonly startingClients = new Map<string, JsonRpcStdioClient>()
   private readonly transientClients = new Map<string, Set<JsonRpcStdioClient>>()
   private readonly ensuringSessions = new Map<string, Promise<string>>()
+  private readonly pendingModes = new Map<string, UnifiedMode>()
+  private readonly modeUpdateSeq = new Map<string, number>()
+  private nextModeSeq = 0
   private readonly compactingSessions = new Set<string>()
   private readonly compactingPromises = new Map<string, Promise<unknown>>()
   private readonly inFlightOps = new Map<string, number>()
@@ -757,6 +760,57 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
       }
 
       if (!internalOpts.deferPublish) {
+        for (let pendingPass = 0; pendingPass < 4; pendingPass++) {
+          if (this.isStaleSession(params.sessionId, expectedGen) || !client.isRunning()) {
+            throw new Error('WorkBuddy session closed or disposed before publishing runtime')
+          }
+          const pendingMode = this.pendingModes.get(params.sessionId)
+          if (pendingMode === undefined) break
+          this.pendingModes.delete(params.sessionId)
+
+          const pendingWantTurbo = pendingMode === 'turbo'
+          const pendingTightening =
+            MODE_PRIVILEGE_RANK[pendingMode] < MODE_PRIVILEGE_RANK[runtime.mode]
+          let mustRespawnForPending = pendingWantTurbo !== runtime.turboProcess
+
+          if (!mustRespawnForPending && (pendingMode !== runtime.mode || !runtime.modeConfirmed)) {
+            const confirmed = await this.applyModeToRuntime(runtime, pendingMode)
+            if (this.isStaleSession(params.sessionId, expectedGen) || !client.isRunning()) {
+              throw new Error('WorkBuddy session closed or exited while applying queued mode')
+            }
+            if (!confirmed && pendingTightening) {
+              mustRespawnForPending = true
+            }
+          }
+
+          if (mustRespawnForPending) {
+            runtimeHolder.current = null
+            // Keep `startingClients` occupied while tearing down the superseded process so
+            // concurrent close/eviction calls still bump `closedGenerations`.
+            this.clients.delete(client)
+            await client.kill().catch(() => {})
+            if (this.startingClients.get(params.sessionId) === client) {
+              this.startingClients.delete(params.sessionId)
+            }
+            this.untrackTransientClient(params.sessionId, client)
+            if (this.isStaleSession(params.sessionId, expectedGen)) {
+              throw new Error('WorkBuddy session closed or disposed while respawning for queued mode')
+            }
+            return this.ensureSessionInternal(
+              {
+                ...params,
+                mode: pendingMode,
+                externalSessionId
+              },
+              callbacks,
+              {
+                ...internalOpts,
+                expectedGen
+              }
+            )
+          }
+        }
+
         if (this.isStaleSession(params.sessionId, expectedGen) || !client.isRunning()) {
           throw new Error('WorkBuddy session closed or disposed before publishing runtime')
         }
@@ -765,6 +819,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
 
       return { runtime, externalSessionId }
     } catch (err) {
+      this.pendingModes.delete(params.sessionId)
       if (this.startingClients.get(params.sessionId) === client) {
         this.startingClients.delete(params.sessionId)
       }
@@ -1000,6 +1055,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     this.abortRequested.delete(params.sessionId)
     const mySeq = (this.promptSeq.get(params.sessionId) ?? 0) + 1
     this.promptSeq.set(params.sessionId, mySeq)
+    const modeSeqBeforeEnsure = this.modeUpdateSeq.get(params.sessionId) ?? 0
 
     // Wait for any in-flight compaction on this session so two session/prompt RPCs never overlap
     const activeCompact = this.compactingPromises.get(params.sessionId)
@@ -1081,7 +1137,21 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
         }
       }
 
-      if (runtime.mode !== effectiveMode || runtime.turboProcess !== (effectiveMode === 'turbo')) {
+      const modeChangedDuringPrep =
+        (this.modeUpdateSeq.get(params.sessionId) ?? 0) !== modeSeqBeforeEnsure
+      if (forceApprovalRequested && runtime.turboProcess) {
+        runtime = await this.ensureRuntimeModeEnforced(
+          params.sessionId,
+          runtime.mode === 'read-only' ? 'read-only' : 'approve-edits',
+          callbacks
+        )
+        if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
+          return
+        }
+      } else if (
+        !modeChangedDuringPrep &&
+        (runtime.mode !== effectiveMode || runtime.turboProcess !== (effectiveMode === 'turbo'))
+      ) {
         runtime = await this.ensureRuntimeModeEnforced(params.sessionId, effectiveMode, callbacks)
         if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
           return
@@ -1606,8 +1676,15 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
   }
 
   async setMode(sessionId: string, mode: UnifiedMode): Promise<void> {
+    this.modeUpdateSeq.set(sessionId, ++this.nextModeSeq)
     const runtime = this.sessions.get(sessionId)
-    if (!runtime || !runtime.client.isRunning()) return
+    if (!runtime || !runtime.client.isRunning()) {
+      if (this.startingClients.has(sessionId) || this.ensuringSessions.has(sessionId)) {
+        this.pendingModes.set(sessionId, mode)
+      }
+      return
+    }
+    this.pendingModes.delete(sessionId)
     await this.ensureRuntimeModeEnforced(sessionId, mode)
   }
 
@@ -1875,6 +1952,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
 
   private async closeSessionInternal(sessionId: string, preservePromptSeq: boolean): Promise<void> {
     this.closedGenerations.set(sessionId, (this.closedGenerations.get(sessionId) ?? 0) + 1)
+    this.pendingModes.delete(sessionId)
     if (!preservePromptSeq) {
       const curSeq = this.promptSeq.get(sessionId) ?? 0
       if (curSeq > 0) {
@@ -1926,6 +2004,8 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     pruneInactiveMapEntries(this.promptSeq, isProtected)
     pruneInactiveMapEntries(this.abortedUpToSeq, isProtected)
     pruneInactiveMapEntries(this.closedUpToSeq, isProtected)
+    pruneInactiveMapEntries(this.modeUpdateSeq, isProtected)
+    pruneInactiveMapEntries(this.pendingModes, isProtected)
   }
 
   async closeAllSessions(): Promise<void> {
@@ -1941,6 +2021,8 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
   async disposeAll(): Promise<void> {
     this.disposed = true
     this.idleReaper.stop()
+    this.pendingModes.clear()
+    this.modeUpdateSeq.clear()
     for (const sid of new Set([
       ...this.sessions.keys(),
       ...this.startingClients.keys(),
@@ -1963,6 +2045,8 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
   disposeAllSync(): void {
     this.disposed = true
     this.idleReaper.stop()
+    this.pendingModes.clear()
+    this.modeUpdateSeq.clear()
     for (const sid of new Set([
       ...this.sessions.keys(),
       ...this.startingClients.keys(),
