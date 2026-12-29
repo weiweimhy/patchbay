@@ -16,6 +16,16 @@ import {
 import { parseModelEffortSpec } from '@shared/modelSpec'
 import { applyPinnedSkillToPrompt } from '@shared/pinnedSkill'
 import { deriveSessionTagFromPrompt, SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
+import {
+  appendStreamTokenDelta,
+  applyReportedUsageToLiveSpeed,
+  createLiveTokenSpeedSample,
+  finalizeTurnSpeedRecord,
+  recordApprovalSpeedEvent,
+  recordToolCallSpeedEvent,
+  toPersistedMessageSpeedMetrics,
+  type LiveTokenSpeedSample
+} from '@shared/tokenSpeed'
 import type {
   ChatMessage,
   InFlightUsageItem,
@@ -160,6 +170,7 @@ export interface ActiveTurnBuffer {
   questions: NonNullable<ChatMessage['questions']>
   toolCalls: NonNullable<ChatMessage['toolCalls']>
   warnings: string[]
+  speedSample?: LiveTokenSpeedSample
   latestUsage?: UnifiedUsage
   latestContextUsage?: UnifiedUsage
   latestBillableUsage?: UnifiedUsage
@@ -1027,6 +1038,7 @@ export class TurnExecutionService {
     const turnIsRemote = opts?.isRemoteTriggered === true
     const turnAllowRemoteTurbo =
       turnIsRemote && !turnForceApproval && opts?.allowRemoteTurbo === true
+    const startedAt = this.deps.nowFn()
     const turnBuffer: ActiveTurnBuffer = {
       baselineToken: crypto.randomUUID(),
       operationId: assistantMessageId,
@@ -1038,13 +1050,14 @@ export class TurnExecutionService {
       mode: this.clampModeByCeiling(session.id, clampRemoteTurnMode(input.mode ?? session.mode, opts)),
       requestedModel: effectiveModel,
       assistantMessageId,
-      startedAt: Date.now(),
+      startedAt,
       text: '',
       thinking: '',
       steps: [],
       questions: [],
       toolCalls: [],
-      warnings: []
+      warnings: [],
+      speedSample: createLiveTokenSpeedSample(startedAt)
     }
     this.activeTurns.set(session.id, turnBuffer)
     this.deps.clearColdStartInterrupted(session.id)
@@ -1461,6 +1474,7 @@ export class TurnExecutionService {
     turn.questions = []
     turn.toolCalls = []
     turn.warnings = []
+    turn.speedSample = undefined
   }
 
   private resolveRecordedModel(
@@ -1610,9 +1624,21 @@ export class TurnExecutionService {
     if (turn) turn.finalized = true
 
     const session = this.deps.repo.getSession(sessionId)
-    const durationMs = turn ? Date.now() - turn.startedAt : null
+    const finalizedAt = this.deps.nowFn()
+    const durationMs = turn ? finalizedAt - turn.startedAt : null
     const resolved = this.resolveFinalTurnUsage(turn, eventUsage)
     const messageUsage = resolved.billable
+    const speedMetrics =
+      turn && !isNaN(finalizedAt)
+        ? toPersistedMessageSpeedMetrics(
+            finalizeTurnSpeedRecord({
+              live: turn.speedSample,
+              usage: messageUsage,
+              turnStartedAt: turn.startedAt,
+              completedAt: finalizedAt
+            })
+          )
+        : undefined
 
     if (turn) {
       const hasPartialOutput = this.hasPartialTurnOutput(turn)
@@ -1662,8 +1688,9 @@ export class TurnExecutionService {
             warnings: warnings.length > 0 ? warnings : undefined,
             usage: messageUsage,
             durationMs: durationMs ?? undefined,
+            ...(speedMetrics ? { speedMetrics } : {}),
             ...(persistedTurnId ? { turnId: persistedTurnId } : {}),
-            createdAt: Date.now()
+            createdAt: finalizedAt
           })
         } catch (persistErr) {
           const reason = persistErr instanceof Error ? persistErr.message : String(persistErr)
@@ -2209,7 +2236,11 @@ export class TurnExecutionService {
       case 'turn.started': {
         this.recoverableErrorsBySession.delete(sessionId)
         if (turn && typeof event.turnId === 'string' && event.turnId.trim()) {
-          turn.externalTurnId = event.turnId.trim()
+          const cleanTurnId = event.turnId.trim()
+          turn.externalTurnId = cleanTurnId
+          turn.speedSample = turn.speedSample
+            ? { ...turn.speedSample, turnId: cleanTurnId }
+            : createLiveTokenSpeedSample(turn.startedAt, cleanTurnId)
         }
         break
       }
@@ -2248,11 +2279,27 @@ export class TurnExecutionService {
         break
       }
       case 'text.delta': {
-        if (turn) turn.text += event.text
+        if (turn) {
+          turn.text += event.text
+          turn.speedSample = appendStreamTokenDelta(
+            turn.speedSample,
+            event.text,
+            this.deps.nowFn(),
+            turn.startedAt
+          )
+        }
         break
       }
       case 'thinking.delta': {
-        if (turn) turn.thinking += event.text
+        if (turn) {
+          turn.thinking += event.text
+          turn.speedSample = appendStreamTokenDelta(
+            turn.speedSample,
+            event.text,
+            this.deps.nowFn(),
+            turn.startedAt
+          )
+        }
         break
       }
       case 'steps.updated': {
@@ -2316,6 +2363,13 @@ export class TurnExecutionService {
           } else {
             turn.toolCalls.push(item)
           }
+          turn.speedSample = recordToolCallSpeedEvent(
+            turn.speedSample,
+            item.callId,
+            item.status,
+            this.deps.nowFn(),
+            turn.startedAt
+          )
         }
         this.deps.emitSessionEvent(sessionId, boundedEvent)
         return
@@ -2340,10 +2394,28 @@ export class TurnExecutionService {
           }
         )
         if (handledInternally) return
+        if (turn) {
+          turn.speedSample = recordApprovalSpeedEvent(
+            turn.speedSample,
+            event.requestId,
+            'pending',
+            this.deps.nowFn(),
+            turn.startedAt
+          )
+        }
         break
       }
       case 'approval.resolved': {
         this.deps.approvalPolicy.handleApprovalResolvedEvent(sessionId, event)
+        if (turn) {
+          turn.speedSample = recordApprovalSpeedEvent(
+            turn.speedSample,
+            event.requestId,
+            'resolved',
+            this.deps.nowFn(),
+            turn.startedAt
+          )
+        }
         break
       }
       case 'usage.updated': {
@@ -2353,6 +2425,12 @@ export class TurnExecutionService {
           }
         } else if (turn) {
           this.recordTurnUsageSnapshot(turn, event.usage)
+          turn.speedSample = applyReportedUsageToLiveSpeed(
+            turn.speedSample,
+            event.usage,
+            turn.startedAt,
+            turn.externalTurnId
+          )
         }
         break
       }

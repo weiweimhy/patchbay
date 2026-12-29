@@ -251,6 +251,23 @@ export interface ChatSessionReference {
   projectName?: string
 }
 
+export type TokenSpeedBasis = 'streaming' | 'model-elapsed' | 'total-duration'
+
+/**
+ * Compact persisted per-turn output throughput summary stored on assistant messages so
+ * reopened sessions keep consistent speed metrics instead of falling back to wall-clock duration.
+ */
+export interface ChatMessageSpeedMetrics {
+  tokensPerSec: number
+  outputTokens: number
+  estimated: boolean
+  basis: TokenSpeedBasis
+  ttftMs?: number | null
+  activeOutputMs?: number | null
+  modelElapsedMs?: number | null
+  blockedWaitMs?: number | null
+}
+
 export interface ChatMessage {
   id: string
   sessionId: string
@@ -267,6 +284,8 @@ export interface ChatMessage {
   referencedSessions?: ChatSessionReference[]
   usage?: UnifiedUsage
   durationMs?: number
+  /** Persisted speed metrics computed on turn completion (excluding tool/approval waits). */
+  speedMetrics?: ChatMessageSpeedMetrics
   checkpoint?: ChatCheckpointItem
   feedback?: ChatMessageFeedback | null
   /** Marks a user message injected mid-turn via native engine steering (e.g. Codex turn/steer). */
@@ -1310,6 +1329,8 @@ export interface SessionRuntimeState {
   latestSeq?: number
   /** True when the session currently has an active in-flight turn on the backend. */
   hasActiveTurn?: boolean
+  /** Host timestamp (ms) when the currently active turn started, if any. */
+  activeTurnStartedAt?: number | null
 }
 
 export type SessionRuntimeInfo = SessionRuntimeState

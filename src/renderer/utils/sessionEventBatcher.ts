@@ -12,6 +12,12 @@ function getBrowserAnimationGlobals(): BrowserAnimationGlobals {
 
 export const DEFAULT_BACKGROUND_FLUSH_MS = 250
 export const DEFAULT_ACTIVE_FALLBACK_MS = 16
+/**
+ * Maximum host-timestamp span (ms) over which consecutive text/thinking deltas are coalesced
+ * into a single envelope. Foreground 60fps frames (~16ms) still coalesce into 1 envelope, while
+ * 250ms background batches or hidden-tab throttling keep accurate timestamps for TTFT & speed charts.
+ */
+export const MAX_DELTA_COALESCE_SPAN_MS = 80
 
 export interface SessionEventBatcherOptions {
   /** Returns true if the session is currently visible in the UI (main chat or open side drawer). */
@@ -44,14 +50,23 @@ function pushCoalescedDelta(bucket: EventEnvelope[], incoming: EventEnvelope): v
       (prev.event.type === 'text.delta' || prev.event.type === 'thinking.delta') &&
       (incoming.event.type === 'text.delta' || incoming.event.type === 'thinking.delta')
     ) {
-      bucket[bucket.length - 1] = {
-        ...incoming,
-        event: {
-          type: incoming.event.type,
-          text: prev.event.text + incoming.event.text
+      const spanMs =
+        typeof incoming.timestamp === 'number' &&
+        typeof prev.timestamp === 'number' &&
+        Number.isFinite(incoming.timestamp) &&
+        Number.isFinite(prev.timestamp)
+          ? Math.abs(incoming.timestamp - prev.timestamp)
+          : 0
+      if (spanMs <= MAX_DELTA_COALESCE_SPAN_MS) {
+        bucket[bucket.length - 1] = {
+          ...incoming,
+          event: {
+            type: incoming.event.type,
+            text: prev.event.text + incoming.event.text
+          }
         }
+        return
       }
-      return
     }
     if (
       prev.event.type === incoming.event.type &&

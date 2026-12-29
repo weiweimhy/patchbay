@@ -519,6 +519,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         {/* Token Speed Trend Bar Chart Popover anchored above Composer */}
         {popovers.speedPopoverOpen && showTokenSpeedCap && (
           <ComposerSpeedPopover
+            sessionId={session.id}
             isSending={isSending}
             source={tokenSpeedSource}
             totalOutputTokens={contextMetrics.usage?.outputTokens ?? 0}

@@ -1,58 +1,78 @@
-import type { UnifiedUsage } from '@shared/events'
 import type { ChatMessage } from '@shared/types'
+import {
+  ACTIVE_STREAM_GAP_MAX_MS,
+  appendStreamTokenDelta,
+  applyReportedUsageToLiveSpeed,
+  BURST_BUCKET_CAP_MULTIPLIER,
+  computeBlockedWaitMs,
+  computeModelElapsedMs,
+  createLiveTokenSpeedSample,
+  estimateStreamedTokenCount,
+  extractReportedOutputTokens,
+  finalizeTurnSpeedRecord,
+  hasReliableStreamingSample,
+  LIVE_SPEED_ROLLING_WINDOW_MS,
+  MAX_LIVE_SPEED_BUCKETS,
+  MIN_ACTIVE_SPEED_MS,
+  MIN_FINALIZE_DURATION_MS,
+  MIN_MODEL_ELAPSED_SPEED_MS,
+  MIN_RELIABLE_MEASURED_COVERAGE,
+  MIN_ROLLING_SPAN_MS,
+  MIN_ROLLING_TOKENS,
+  recordApprovalSpeedEvent,
+  recordToolCallSpeedEvent,
+  resolveBucketDisplayRate,
+  SPEED_BUCKET_MS,
+  toPersistedMessageSpeedMetrics,
+  type CompletedTurnSpeedPoint,
+  type CompletedTurnSpeedRecord,
+  type LiveTokenSpeedSample,
+  type SpeedTimeBucket,
+  type StreamingTokenChunk,
+  type TokenSpeedBasis
+} from '@shared/tokenSpeed'
 
-/**
- * Maximum pause between consecutive streamed chunks still counted as active token generation.
- * Longer pauses typically indicate tool calls, approval waits, or remote command execution.
- */
-export const ACTIVE_STREAM_GAP_MAX_MS = 2500
+export {
+  ACTIVE_STREAM_GAP_MAX_MS,
+  appendStreamTokenDelta,
+  applyReportedUsageToLiveSpeed,
+  BURST_BUCKET_CAP_MULTIPLIER,
+  computeBlockedWaitMs,
+  computeModelElapsedMs,
+  createLiveTokenSpeedSample,
+  estimateStreamedTokenCount,
+  extractReportedOutputTokens,
+  finalizeTurnSpeedRecord,
+  hasReliableStreamingSample,
+  LIVE_SPEED_ROLLING_WINDOW_MS,
+  MAX_LIVE_SPEED_BUCKETS,
+  MIN_ACTIVE_SPEED_MS,
+  MIN_FINALIZE_DURATION_MS,
+  MIN_MODEL_ELAPSED_SPEED_MS,
+  MIN_RELIABLE_MEASURED_COVERAGE,
+  MIN_ROLLING_SPAN_MS,
+  MIN_ROLLING_TOKENS,
+  recordApprovalSpeedEvent,
+  recordToolCallSpeedEvent,
+  resolveBucketDisplayRate,
+  SPEED_BUCKET_MS,
+  toPersistedMessageSpeedMetrics,
+  type CompletedTurnSpeedPoint,
+  type CompletedTurnSpeedRecord,
+  type LiveTokenSpeedSample,
+  type SpeedTimeBucket,
+  type StreamingTokenChunk,
+  type TokenSpeedBasis
+}
 
-/**
- * Rolling window used to compute responsive live token throughput while actively streaming.
- */
-export const LIVE_SPEED_ROLLING_WINDOW_MS = 4000
-
-/**
- * Per-second bucket width used to build live and recent-turn speed bar charts.
- */
-export const SPEED_BUCKET_MS = 1000
-export const MAX_LIVE_SPEED_BUCKETS = 60
 export const INLINE_SPEED_BAR_COUNT = 20
 export const POPOVER_LIVE_BAR_COUNT = 30
 export const POPOVER_TURN_BAR_COUNT = 24
 
-const MAX_RECENT_CHUNKS = 240
-const MIN_ROLLING_SPAN_MS = 500
-const MIN_ROLLING_TOKENS = 3
-const MIN_ACTIVE_SPEED_MS = 600
-const MIN_RELIABLE_MEASURED_COVERAGE = 0.35
-const MIN_MODEL_ELAPSED_SPEED_MS = 400
-const MIN_FINALIZE_DURATION_MS = 200
 const TOOL_IDLE_GRACE_MS = 1200
 const SPEED_BAR_SCALE_FLOOR = 20
 const TOOL_PAUSE_TRAILING_SLOTS = 3
-const BURST_BUCKET_CAP_MULTIPLIER = 1.4
-
-export interface StreamingTokenChunk {
-  at: number
-  tokens: number
-  /** Duration since previous in-segment chunk; 0 for segment-opening bursts. */
-  deltaMs: number
-  /** True only when this chunk arrived strictly after the current segment's anchor timestamp. */
-  measured: boolean
-}
-
-export interface SpeedTimeBucket {
-  bucketStart: number
-  tokens: number
-  measuredTokens: number
-  measuredMs: number
-}
-
-export interface CompletedTurnSpeedPoint {
-  offsetSec: number
-  tokensPerSec: number
-}
+const MIN_CURRENT_BUCKET_ELAPSED_SEC = 0.25
 
 export interface SpeedBarPoint {
   key: string
@@ -78,52 +98,8 @@ export interface SpeedChartSeries {
   hasTurnSeries: boolean
 }
 
-export type TokenSpeedBasis = 'streaming' | 'model-elapsed' | 'total-duration'
-
-export interface LiveTokenSpeedSample {
-  turnStartedAt: number
-  firstTokenAt: number | null
-  lastTokenAt: number | null
-  /** Anchor timestamp of the current continuous streaming segment. */
-  segmentStartAt: number | null
-  /** True if a tool call or approval wait intervened since the last token delta. */
-  segmentBrokenByWait: boolean
-  estimatedTokens: number
-  /** Sum of tokens from in-segment deltas strictly after their segment anchor. */
-  measuredTokens: number
-  /** Sum of valid in-segment inter-delta durations (ms). */
-  activeOutputMs: number
-  /** Number of valid in-segment intervals recorded. */
-  measuredIntervalCount: number
-  recentChunks: StreamingTokenChunk[]
-  speedBuckets: SpeedTimeBucket[]
-  reportedOutputTokens: number | null
-  /** Active tool calls keyed by callId -> startedAt. */
-  activeToolCalls: Record<string, number>
-  /** Pending approval requests keyed by requestId -> startedAt. */
-  activeApprovals: Record<string, number>
-  /** Start of the currently open merged non-model wait window, if any. */
-  blockedWindowStartAt: number | null
-  /** Accumulated non-model wait duration from closed blocked windows (ms). */
-  blockedWaitMs: number
-}
-
-export interface CompletedTurnSpeedRecord {
-  outputTokens: number
-  estimated: boolean
-  durationMs: number
-  activeOutputMs: number | null
-  modelElapsedMs?: number | null
-  blockedWaitMs?: number | null
-  basis?: TokenSpeedBasis
-  ttftMs: number | null
-  tokensPerSec: number
-  completedAt: number
-  speedSeries?: CompletedTurnSpeedPoint[]
-}
-
 export interface ComposerTokenSpeedSnapshot {
-  mode: 'live' | 'waiting-first-token' | 'tool-paused' | 'completed' | 'empty'
+  mode: 'live' | 'waiting-first-token' | 'tool-paused' | 'paused' | 'completed' | 'empty'
   tokensPerSec: number | null
   estimated: boolean
   outputTokens: number | null
@@ -138,513 +114,62 @@ export interface ComposerTokenSpeedSnapshot {
   lastTurnTokensPerSec: number | null
 }
 
-/**
- * Fast O(n) heuristic token estimator for live streaming deltas before provider usage arrives.
- * - CJK / Kana / Hangul / fullwidth punctuation: ~0.65 tokens/char (~1.54 chars/token)
- * - ASCII / Latin / code / whitespace: ~0.25 tokens/char (~4 chars/token)
- */
-export function estimateStreamedTokenCount(text: string): number {
-  if (!text) return 0
-  let total = 0
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i)
-    const isCjkOrFullwidth =
-      (code >= 0x3000 && code <= 0x30ff) ||
-      (code >= 0x3400 && code <= 0x9fff) ||
-      (code >= 0xac00 && code <= 0xd7af) ||
-      (code >= 0xf900 && code <= 0xfaff) ||
-      (code >= 0xff00 && code <= 0xffef)
-    total += isCjkOrFullwidth ? 0.65 : 0.25
+function resolveTurnEffectiveMs(rec: CompletedTurnSpeedRecord): number {
+  if (rec.tokensPerSec > 0 && rec.outputTokens > 0) {
+    return (rec.outputTokens / rec.tokensPerSec) * 1000
   }
-  return total
+  return Math.max(MIN_FINALIZE_DURATION_MS, rec.activeOutputMs ?? rec.modelElapsedMs ?? rec.durationMs)
 }
 
-export function createLiveTokenSpeedSample(turnStartedAt: number): LiveTokenSpeedSample {
-  return {
-    turnStartedAt,
-    firstTokenAt: null,
-    lastTokenAt: null,
-    segmentStartAt: null,
-    segmentBrokenByWait: false,
-    estimatedTokens: 0,
-    measuredTokens: 0,
-    activeOutputMs: 0,
-    measuredIntervalCount: 0,
-    recentChunks: [],
-    speedBuckets: [],
-    reportedOutputTokens: null,
-    activeToolCalls: {},
-    activeApprovals: {},
-    blockedWindowStartAt: null,
-    blockedWaitMs: 0
+function computeWeightedSessionAvg(turns: readonly CompletedTurnSpeedRecord[]): number | null {
+  if (turns.length < 2) return null
+  let totalOutputTokens = 0
+  let totalEffectiveMs = 0
+  for (let i = 0; i < turns.length; i++) {
+    const rec = turns[i]!
+    if (!Number.isFinite(rec.tokensPerSec) || rec.tokensPerSec <= 0 || rec.outputTokens <= 0) {
+      continue
+    }
+    totalOutputTokens += rec.outputTokens
+    totalEffectiveMs += resolveTurnEffectiveMs(rec)
   }
+  return totalEffectiveMs > 0 ? totalOutputTokens / (totalEffectiveMs / 1000) : null
 }
 
-function hasAnyOpenWait(
-  activeToolCalls: Record<string, number>,
-  activeApprovals: Record<string, number>
-): boolean {
-  for (const _ in activeToolCalls) return true
-  for (const _ in activeApprovals) return true
-  return false
-}
-
-/**
- * Computes total merged non-model wait duration (tool execution + approval pending) up to `now`.
- */
-export function computeBlockedWaitMs(
-  live: LiveTokenSpeedSample | undefined,
-  now: number
-): number {
-  if (!live) return 0
-  const openMs =
-    live.blockedWindowStartAt != null ? Math.max(0, now - live.blockedWindowStartAt) : 0
-  return live.blockedWaitMs + openMs
-}
-
-/**
- * Computes elapsed wall time attributable to the model (total turn duration minus merged tool/approval waits).
- * Always bounded below by `activeOutputMs` so overlapping tool updates never drive model time negative.
- */
-export function computeModelElapsedMs(
-  live: LiveTokenSpeedSample | undefined,
-  startedAt: number | undefined,
-  now: number
+function mergeCompletedTurnIntoHistorical(
+  historical: {
+    latest: CompletedTurnSpeedRecord | null
+    turns: CompletedTurnSpeedRecord[]
+  },
+  lastCompleted: CompletedTurnSpeedRecord | null | undefined
 ): {
-  totalElapsedMs: number | null
-  blockedWaitMs: number
-  modelElapsedMs: number | null
+  turns: CompletedTurnSpeedRecord[]
+  latest: CompletedTurnSpeedRecord | null
+  lastCompletedIsLatest: boolean
+  sessionAvgTokensPerSec: number | null
 } {
-  const effectiveStartedAt = startedAt ?? live?.turnStartedAt
-  const blockedWaitMs = computeBlockedWaitMs(live, now)
-  if (effectiveStartedAt == null) {
-    return { totalElapsedMs: null, blockedWaitMs, modelElapsedMs: null }
+  const mergedTurns = historical.turns.slice()
+  let lastCompletedIsLatest = false
+  if (lastCompleted) {
+    const lastHist = mergedTurns.length > 0 ? mergedTurns[mergedTurns.length - 1]! : null
+    if (!lastHist) {
+      mergedTurns.push(lastCompleted)
+      lastCompletedIsLatest = true
+    } else if (lastCompleted.completedAt >= lastHist.completedAt - 2000) {
+      mergedTurns[mergedTurns.length - 1] = lastCompleted
+      lastCompletedIsLatest = true
+    } else if (lastCompleted.completedAt > lastHist.completedAt) {
+      mergedTurns.push(lastCompleted)
+      lastCompletedIsLatest = true
+    }
   }
-  const totalElapsedMs = Math.max(0, now - effectiveStartedAt)
-  const clampedBlocked = Math.min(totalElapsedMs, blockedWaitMs)
-  const rawModelMs = Math.max(0, totalElapsedMs - clampedBlocked)
-  const modelElapsedMs = live ? Math.max(live.activeOutputMs, rawModelMs) : rawModelMs
+  const latest = mergedTurns.length > 0 ? mergedTurns[mergedTurns.length - 1]! : null
+  const sessionAvgTokensPerSec = computeWeightedSessionAvg(mergedTurns)
   return {
-    totalElapsedMs,
-    blockedWaitMs: clampedBlocked,
-    modelElapsedMs
-  }
-}
-
-/**
- * Tracks tool call lifecycle intervals so tool execution time is excluded from model throughput.
- */
-export function recordToolCallSpeedEvent(
-  prev: LiveTokenSpeedSample | undefined,
-  callId: string,
-  status: 'running' | 'done' | 'error',
-  now: number,
-  turnStartedAt?: number
-): LiveTokenSpeedSample | undefined {
-  if (!callId) return prev
-  const base = prev ?? (turnStartedAt != null ? createLiveTokenSpeedSample(turnStartedAt) : undefined)
-  if (!base) return prev
-
-  const hadOpenWait = hasAnyOpenWait(base.activeToolCalls, base.activeApprovals)
-
-  if (status === 'running') {
-    if (callId in base.activeToolCalls) {
-      // Progress update for an already running tool — do not reset wait start or break active segment again.
-      return base
-    }
-    const nextTools = { ...base.activeToolCalls, [callId]: now }
-    const nextWindowStart = hadOpenWait
-      ? base.blockedWindowStartAt
-      : Math.max(base.turnStartedAt, now)
-    return {
-      ...base,
-      activeToolCalls: nextTools,
-      blockedWindowStartAt: nextWindowStart,
-      segmentBrokenByWait: true
-    }
-  }
-
-  if (!(callId in base.activeToolCalls)) {
-    return base
-  }
-  const nextTools = { ...base.activeToolCalls }
-  delete nextTools[callId]
-  const stillHasOpenWait = hasAnyOpenWait(nextTools, base.activeApprovals)
-  const addedWait =
-    !stillHasOpenWait && base.blockedWindowStartAt != null
-      ? Math.max(0, now - base.blockedWindowStartAt)
-      : 0
-  return {
-    ...base,
-    activeToolCalls: nextTools,
-    blockedWindowStartAt: stillHasOpenWait ? base.blockedWindowStartAt : null,
-    blockedWaitMs: base.blockedWaitMs + addedWait,
-    segmentBrokenByWait: true
-  }
-}
-
-/**
- * Tracks pending approval wait intervals so user approval time is excluded from model throughput.
- */
-export function recordApprovalSpeedEvent(
-  prev: LiveTokenSpeedSample | undefined,
-  requestId: string,
-  state: 'pending' | 'resolved',
-  now: number,
-  turnStartedAt?: number
-): LiveTokenSpeedSample | undefined {
-  if (!requestId) return prev
-  const base = prev ?? (turnStartedAt != null ? createLiveTokenSpeedSample(turnStartedAt) : undefined)
-  if (!base) return prev
-
-  const hadOpenWait = hasAnyOpenWait(base.activeToolCalls, base.activeApprovals)
-
-  if (state === 'pending') {
-    if (requestId in base.activeApprovals) {
-      return base
-    }
-    const nextApprovals = { ...base.activeApprovals, [requestId]: now }
-    const nextWindowStart = hadOpenWait
-      ? base.blockedWindowStartAt
-      : Math.max(base.turnStartedAt, now)
-    return {
-      ...base,
-      activeApprovals: nextApprovals,
-      blockedWindowStartAt: nextWindowStart,
-      segmentBrokenByWait: true
-    }
-  }
-
-  if (!(requestId in base.activeApprovals)) {
-    return base
-  }
-  const nextApprovals = { ...base.activeApprovals }
-  delete nextApprovals[requestId]
-  const stillHasOpenWait = hasAnyOpenWait(base.activeToolCalls, nextApprovals)
-  const addedWait =
-    !stillHasOpenWait && base.blockedWindowStartAt != null
-      ? Math.max(0, now - base.blockedWindowStartAt)
-      : 0
-  return {
-    ...base,
-    activeApprovals: nextApprovals,
-    blockedWindowStartAt: stillHasOpenWait ? base.blockedWindowStartAt : null,
-    blockedWaitMs: base.blockedWaitMs + addedWait,
-    segmentBrokenByWait: true
-  }
-}
-
-export function appendStreamTokenDelta(
-  prev: LiveTokenSpeedSample | undefined,
-  text: string,
-  now: number,
-  turnStartedAt?: number
-): LiveTokenSpeedSample {
-  const base = prev ?? createLiveTokenSpeedSample(turnStartedAt ?? now)
-  const deltaTokens = estimateStreamedTokenCount(text)
-  if (deltaTokens <= 0) return base
-
-  const firstTokenAt = base.firstTokenAt ?? now
-  const gap = base.lastTokenAt != null ? Math.max(0, now - base.lastTokenAt) : 0
-  const startsNewSegment =
-    base.lastTokenAt == null ||
-    base.segmentStartAt == null ||
-    base.segmentBrokenByWait ||
-    gap > ACTIVE_STREAM_GAP_MAX_MS
-
-  const nextSegmentStartAt = startsNewSegment ? now : base.segmentStartAt!
-  const isMeasured = !startsNewSegment && now > nextSegmentStartAt
-  const activeDeltaMs = !startsNewSegment && gap > 0 && gap <= ACTIVE_STREAM_GAP_MAX_MS ? gap : 0
-  const measuredDeltaTokens = isMeasured ? deltaTokens : 0
-  const measuredIntervalDelta = isMeasured && activeDeltaMs > 0 ? 1 : 0
-  const cutoff = now - LIVE_SPEED_ROLLING_WINDOW_MS
-
-  const nextRecent: StreamingTokenChunk[] = []
-  for (let i = 0; i < base.recentChunks.length; i++) {
-    const chunk = base.recentChunks[i]!
-    if (chunk.at >= cutoff) {
-      nextRecent.push(chunk)
-    }
-  }
-  nextRecent.push({
-    at: now,
-    tokens: deltaTokens,
-    deltaMs: activeDeltaMs,
-    measured: isMeasured
-  })
-  if (nextRecent.length > MAX_RECENT_CHUNKS) {
-    nextRecent.splice(0, nextRecent.length - MAX_RECENT_CHUNKS)
-  }
-
-  const bucketStart = Math.floor(now / SPEED_BUCKET_MS) * SPEED_BUCKET_MS
-  const prevBuckets = base.speedBuckets
-  const lastBucket = prevBuckets.length > 0 ? prevBuckets[prevBuckets.length - 1]! : undefined
-  let nextBuckets: SpeedTimeBucket[]
-  if (lastBucket && lastBucket.bucketStart === bucketStart) {
-    nextBuckets = prevBuckets.slice(0, -1)
-    nextBuckets.push({
-      bucketStart,
-      tokens: lastBucket.tokens + deltaTokens,
-      measuredTokens: lastBucket.measuredTokens + measuredDeltaTokens,
-      measuredMs: lastBucket.measuredMs + activeDeltaMs
-    })
-  } else if (lastBucket && bucketStart < lastBucket.bucketStart) {
-    const idx = prevBuckets.findIndex((b) => b.bucketStart === bucketStart)
-    if (idx >= 0) {
-      nextBuckets = prevBuckets.slice()
-      const existing = nextBuckets[idx]!
-      nextBuckets[idx] = {
-        bucketStart,
-        tokens: existing.tokens + deltaTokens,
-        measuredTokens: existing.measuredTokens + measuredDeltaTokens,
-        measuredMs: existing.measuredMs + activeDeltaMs
-      }
-    } else {
-      nextBuckets = [
-        ...prevBuckets,
-        {
-          bucketStart,
-          tokens: deltaTokens,
-          measuredTokens: measuredDeltaTokens,
-          measuredMs: activeDeltaMs
-        }
-      ]
-      nextBuckets.sort((a, b) => a.bucketStart - b.bucketStart)
-    }
-  } else {
-    nextBuckets = [
-      ...prevBuckets,
-      {
-        bucketStart,
-        tokens: deltaTokens,
-        measuredTokens: measuredDeltaTokens,
-        measuredMs: activeDeltaMs
-      }
-    ]
-  }
-  if (nextBuckets.length > MAX_LIVE_SPEED_BUCKETS) {
-    nextBuckets = nextBuckets.slice(nextBuckets.length - MAX_LIVE_SPEED_BUCKETS)
-  }
-
-  return {
-    ...base,
-    firstTokenAt,
-    lastTokenAt: now,
-    segmentStartAt: nextSegmentStartAt,
-    segmentBrokenByWait: false,
-    estimatedTokens: base.estimatedTokens + deltaTokens,
-    measuredTokens: base.measuredTokens + measuredDeltaTokens,
-    activeOutputMs: base.activeOutputMs + activeDeltaMs,
-    measuredIntervalCount: base.measuredIntervalCount + measuredIntervalDelta,
-    recentChunks: nextRecent,
-    speedBuckets: nextBuckets
-  }
-}
-
-export function applyReportedUsageToLiveSpeed(
-  prev: LiveTokenSpeedSample | undefined,
-  usage: UnifiedUsage | undefined,
-  turnStartedAt?: number
-): LiveTokenSpeedSample | undefined {
-  if (!usage || usage.contextOnly) return prev
-  const reported =
-    usage.outputTokens > 0
-      ? usage.outputTokens
-      : usage.reasoningTokens > 0
-        ? usage.reasoningTokens
-        : 0
-  if (reported <= 0) return prev
-  if (!prev) {
-    if (turnStartedAt == null) return prev
-    return {
-      ...createLiveTokenSpeedSample(turnStartedAt),
-      reportedOutputTokens: reported
-    }
-  }
-  return {
-    ...prev,
-    reportedOutputTokens: Math.max(prev.reportedOutputTokens ?? 0, reported)
-  }
-}
-
-export function extractReportedOutputTokens(usage?: UnifiedUsage | null): number {
-  if (!usage || usage.contextOnly) return 0
-  if (usage.outputTokens > 0) return usage.outputTokens
-  if (usage.reasoningTokens > 0) return usage.reasoningTokens
-  return 0
-}
-
-function hasReliableStreamingSample(live: LiveTokenSpeedSample | undefined): boolean {
-  if (!live) return false
-  if (live.activeOutputMs < MIN_ACTIVE_SPEED_MS || live.measuredTokens < MIN_ROLLING_TOKENS) {
-    return false
-  }
-  const coverage = live.estimatedTokens > 0 ? live.measuredTokens / live.estimatedTokens : 0
-  return coverage >= MIN_RELIABLE_MEASURED_COVERAGE
-}
-
-function resolveBucketDisplayRate(
-  bucket: SpeedTimeBucket | undefined,
-  opts: {
-    isCurrentBucket?: boolean
-    elapsedInBucketSec?: number
-    scale?: number
-    baselineRate?: number | null
-  }
-): number {
-  if (!bucket || bucket.tokens <= 0) return 0
-  const scale = opts.scale ?? 1
-  const divisor =
-    opts.isCurrentBucket && opts.elapsedInBucketSec != null ? opts.elapsedInBucketSec : 1
-  const rawRate = (bucket.tokens * scale) / divisor
-
-  // If this 1s bucket is dominated by unmeasured segment-opening burst tokens,
-  // cap its display height relative to the turn baseline so a single buffered dump
-  // doesn't produce a fake 500+ tok/s spike and flatten the rest of the chart.
-  const isBurstDominated = bucket.measuredTokens < bucket.tokens * 0.5
-  if (isBurstDominated && opts.baselineRate != null && opts.baselineRate > 0) {
-    const measuredRate = (bucket.measuredTokens * scale) / divisor
-    const cap = Math.max(opts.baselineRate * BURST_BUCKET_CAP_MULTIPLIER, measuredRate)
-    return Math.min(rawRate, cap)
-  }
-  return rawRate
-}
-
-export function finalizeTurnSpeedRecord(params: {
-  live?: LiveTokenSpeedSample
-  usage?: UnifiedUsage
-  turnStartedAt?: number
-  completedAt: number
-}): CompletedTurnSpeedRecord | null {
-  const { live, usage, completedAt } = params
-  const startedAt = params.turnStartedAt ?? live?.turnStartedAt
-
-  const reportedFromUsage = extractReportedOutputTokens(usage)
-  const reported = Math.max(reportedFromUsage, live?.reportedOutputTokens ?? 0)
-  const estimatedRounded = live ? Math.round(live.estimatedTokens) : 0
-
-  let outputTokens = 0
-  let estimated = false
-  if (reported > 0) {
-    outputTokens = reported
-    estimated = false
-  } else if (estimatedRounded >= 1) {
-    outputTokens = estimatedRounded
-    estimated = true
-  } else {
-    return null
-  }
-
-  const {
-    totalElapsedMs: totalDurationMs,
-    blockedWaitMs,
-    modelElapsedMs
-  } = computeModelElapsedMs(live, startedAt, completedAt)
-  const reliableStreaming = hasReliableStreamingSample(live)
-
-  // Estimate full active generation duration (compensating for segment-opening chunks whose
-  // tokens were excluded from `measuredTokens`) so 2-chunk bursts don't double-count speed.
-  let activeOutputMs: number | null = null
-  if (reliableStreaming && live && live.measuredTokens > 0) {
-    const extrapolatedActiveMs = live.activeOutputMs * (live.estimatedTokens / live.measuredTokens)
-    activeOutputMs =
-      modelElapsedMs != null && modelElapsedMs > 0
-        ? Math.min(modelElapsedMs, extrapolatedActiveMs)
-        : extrapolatedActiveMs
-  }
-
-  // If provider reported many non-streamed tokens (e.g. hidden reasoning tokens not emitted via thinking.delta),
-  // using only the brief visible text burst would overstate speed — fall back to net model duration.
-  const hasLargeHiddenOutput =
-    reported > 0 &&
-    live != null &&
-    reported > Math.max(live.estimatedTokens * 2.5, 50) &&
-    modelElapsedMs != null &&
-    activeOutputMs != null &&
-    modelElapsedMs > activeOutputMs * 1.5
-
-  let rawDenominatorMs: number | null = null
-  let basis: TokenSpeedBasis = 'total-duration'
-  if (!hasLargeHiddenOutput && activeOutputMs != null && activeOutputMs > 0) {
-    rawDenominatorMs = activeOutputMs
-    basis = 'streaming'
-  } else if (modelElapsedMs != null && modelElapsedMs > 0) {
-    rawDenominatorMs = modelElapsedMs
-    basis = blockedWaitMs > 0 ? 'model-elapsed' : 'total-duration'
-  } else if (totalDurationMs != null && totalDurationMs > 0) {
-    rawDenominatorMs = totalDurationMs
-    basis = 'total-duration'
-  }
-
-  if (rawDenominatorMs == null || rawDenominatorMs <= 0) {
-    return null
-  }
-
-  const effectiveMs = Math.max(MIN_FINALIZE_DURATION_MS, rawDenominatorMs)
-  const tokensPerSec = outputTokens / (effectiveMs / 1000)
-  if (!Number.isFinite(tokensPerSec) || tokensPerSec <= 0) {
-    return null
-  }
-
-  const ttftMs =
-    live?.firstTokenAt != null && startedAt != null && live.firstTokenAt >= startedAt
-      ? live.firstTokenAt - startedAt
-      : null
-
-  let speedSeries: CompletedTurnSpeedPoint[] | undefined
-  if (live && live.speedBuckets.length > 0) {
-    const firstStart = live.speedBuckets[0]!.bucketStart
-    const lastStart = live.speedBuckets[live.speedBuckets.length - 1]!.bucketStart
-    if (firstStart === lastStart) {
-      speedSeries = [{ offsetSec: 0, tokensPerSec }]
-    } else {
-      const scale =
-        !estimated && !hasLargeHiddenOutput && live.estimatedTokens >= 1
-          ? Math.max(0.4, Math.min(2.5, outputTokens / live.estimatedTokens))
-          : 1
-      const bucketMap = new Map<number, SpeedTimeBucket>()
-      for (let i = 0; i < live.speedBuckets.length; i++) {
-        const b = live.speedBuckets[i]!
-        const existing = bucketMap.get(b.bucketStart)
-        if (existing) {
-          existing.tokens += b.tokens
-          existing.measuredTokens += b.measuredTokens
-          existing.measuredMs += b.measuredMs
-        } else {
-          bucketMap.set(b.bucketStart, { ...b })
-        }
-      }
-      const windowStart = Math.max(
-        firstStart,
-        lastStart - (MAX_LIVE_SPEED_BUCKETS - 1) * SPEED_BUCKET_MS
-      )
-      const dense: CompletedTurnSpeedPoint[] = []
-      for (let t = windowStart; t <= lastStart; t += SPEED_BUCKET_MS) {
-        const bucket = bucketMap.get(t)
-        dense.push({
-          offsetSec: Math.round((t - firstStart) / SPEED_BUCKET_MS),
-          tokensPerSec: resolveBucketDisplayRate(bucket, {
-            scale,
-            baselineRate: tokensPerSec
-          })
-        })
-      }
-      speedSeries = dense
-    }
-  }
-
-  return {
-    outputTokens,
-    estimated,
-    durationMs: totalDurationMs ?? effectiveMs,
-    activeOutputMs: basis === 'streaming' ? activeOutputMs : null,
-    modelElapsedMs: modelElapsedMs != null && modelElapsedMs > 0 ? modelElapsedMs : null,
-    blockedWaitMs: blockedWaitMs > 0 ? blockedWaitMs : null,
-    basis,
-    ttftMs,
-    tokensPerSec,
-    completedAt,
-    speedSeries
+    turns: mergedTurns,
+    latest,
+    lastCompletedIsLatest,
+    sessionAvgTokensPerSec
   }
 }
 
@@ -655,14 +180,42 @@ export function deriveHistoricalTurnSpeed(messages: ChatMessage[]): {
   turns: CompletedTurnSpeedRecord[]
 } {
   let latest: CompletedTurnSpeedRecord | null = null
-  let totalOutputTokens = 0
-  let totalDurationMs = 0
-  let measuredTurns = 0
   const turns: CompletedTurnSpeedRecord[] = []
 
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i]!
     if (msg.role !== 'assistant') continue
+
+    // Prefer persisted accurate speed metrics computed on turn completion (excluding tool/approval waits)
+    const persisted = msg.speedMetrics
+    if (
+      persisted &&
+      Number.isFinite(persisted.tokensPerSec) &&
+      persisted.tokensPerSec > 0 &&
+      Number.isFinite(persisted.outputTokens) &&
+      persisted.outputTokens > 0
+    ) {
+      const fallbackDuration =
+        typeof msg.durationMs === 'number' && msg.durationMs > 0
+          ? msg.durationMs
+          : Math.round((persisted.outputTokens / persisted.tokensPerSec) * 1000)
+      const record: CompletedTurnSpeedRecord = {
+        outputTokens: persisted.outputTokens,
+        estimated: persisted.estimated,
+        durationMs: fallbackDuration,
+        activeOutputMs: persisted.activeOutputMs ?? null,
+        modelElapsedMs: persisted.modelElapsedMs ?? null,
+        blockedWaitMs: persisted.blockedWaitMs ?? null,
+        basis: persisted.basis,
+        ttftMs: persisted.ttftMs ?? null,
+        tokensPerSec: persisted.tokensPerSec,
+        completedAt: msg.createdAt
+      }
+      turns.push(record)
+      latest = record
+      continue
+    }
+
     if (typeof msg.durationMs !== 'number' || msg.durationMs < 100) continue
 
     const reported = extractReportedOutputTokens(msg.usage)
@@ -682,14 +235,14 @@ export function deriveHistoricalTurnSpeed(messages: ChatMessage[]): {
     const tokensPerSec = outputTokens / (effectiveMs / 1000)
     if (!Number.isFinite(tokensPerSec) || tokensPerSec <= 0) continue
 
-    measuredTurns++
-    totalOutputTokens += outputTokens
-    totalDurationMs += effectiveMs
     const record: CompletedTurnSpeedRecord = {
       outputTokens,
       estimated,
       durationMs: msg.durationMs,
       activeOutputMs: null,
+      modelElapsedMs: null,
+      blockedWaitMs: null,
+      basis: 'total-duration',
       ttftMs: null,
       tokensPerSec,
       completedAt: msg.createdAt
@@ -698,13 +251,10 @@ export function deriveHistoricalTurnSpeed(messages: ChatMessage[]): {
     latest = record
   }
 
-  const sessionAvgTokensPerSec =
-    measuredTurns >= 2 && totalDurationMs > 0 ? totalOutputTokens / (totalDurationMs / 1000) : null
-
   return {
     latest,
-    sessionAvgTokensPerSec,
-    measuredTurns,
+    sessionAvgTokensPerSec: computeWeightedSessionAvg(turns),
+    measuredTurns: turns.length,
     turns
   }
 }
@@ -720,11 +270,8 @@ export function computeComposerTokenSpeed(params: {
 }): ComposerTokenSpeedSnapshot {
   const { isSending, turnStartedAt, live, hasRunningToolCall, lastCompleted, messages, now } = params
   const historical = deriveHistoricalTurnSpeed(messages)
-
-  const latestCompleted =
-    lastCompleted && (!historical.latest || lastCompleted.completedAt >= historical.latest.completedAt - 2000)
-      ? lastCompleted
-      : historical.latest
+  const merged = mergeCompletedTurnIntoHistorical(historical, lastCompleted)
+  const latestCompleted = merged.latest
 
   if (isSending) {
     const startedAt = turnStartedAt ?? live?.turnStartedAt
@@ -748,20 +295,18 @@ export function computeComposerTokenSpeed(params: {
         modelElapsedMs,
         blockedWaitMs: blockedWaitMs > 0 ? blockedWaitMs : null,
         basis: null,
-        sessionAvgTokensPerSec: historical.sessionAvgTokensPerSec,
-        completedTurnCount: historical.measuredTurns,
+        sessionAvgTokensPerSec: merged.sessionAvgTokensPerSec,
+        completedTurnCount: merged.turns.length,
         lastTurnTokensPerSec: latestCompleted?.tokensPerSec ?? null
       }
     }
 
     const idleSinceLastToken =
       live.lastTokenAt != null ? Math.max(0, effectiveNow - live.lastTokenAt) : 0
-    const hasOpenWait =
-      Boolean(hasRunningToolCall) ||
-      live.blockedWindowStartAt != null
-    const isToolPaused =
-      Boolean(hasOpenWait && idleSinceLastToken >= TOOL_IDLE_GRACE_MS) ||
-      idleSinceLastToken > ACTIVE_STREAM_GAP_MAX_MS
+    const hasOpenWait = Boolean(hasRunningToolCall) || live.blockedWindowStartAt != null
+    const isToolPaused = Boolean(hasOpenWait && idleSinceLastToken >= TOOL_IDLE_GRACE_MS)
+    const isStreamPaused = !isToolPaused && idleSinceLastToken > ACTIVE_STREAM_GAP_MAX_MS
+    const isPaused = isToolPaused || isStreamPaused
 
     const cutoff = effectiveNow - LIVE_SPEED_ROLLING_WINDOW_MS
     let recentMeasuredTokens = 0
@@ -781,7 +326,7 @@ export function computeComposerTokenSpeed(params: {
     let basis: TokenSpeedBasis | null = null
 
     if (
-      !isToolPaused &&
+      !isPaused &&
       recentMeasuredMs >= MIN_ROLLING_SPAN_MS &&
       recentMeasuredTokens >= MIN_ROLLING_TOKENS
     ) {
@@ -810,7 +355,7 @@ export function computeComposerTokenSpeed(params: {
       startedAt != null && live.firstTokenAt >= startedAt ? live.firstTokenAt - startedAt : null
 
     return {
-      mode: isToolPaused ? 'tool-paused' : 'live',
+      mode: isToolPaused ? 'tool-paused' : isStreamPaused ? 'paused' : 'live',
       tokensPerSec: tokensPerSec != null && Number.isFinite(tokensPerSec) ? tokensPerSec : null,
       estimated: true,
       outputTokens,
@@ -820,8 +365,8 @@ export function computeComposerTokenSpeed(params: {
       modelElapsedMs: modelElapsedMs != null && modelElapsedMs > 0 ? modelElapsedMs : null,
       blockedWaitMs: blockedWaitMs > 0 ? blockedWaitMs : null,
       basis,
-      sessionAvgTokensPerSec: historical.sessionAvgTokensPerSec,
-      completedTurnCount: historical.measuredTurns,
+      sessionAvgTokensPerSec: merged.sessionAvgTokensPerSec,
+      completedTurnCount: merged.turns.length,
       lastTurnTokensPerSec: latestCompleted?.tokensPerSec ?? null
     }
   }
@@ -838,8 +383,8 @@ export function computeComposerTokenSpeed(params: {
       modelElapsedMs: latestCompleted.modelElapsedMs ?? null,
       blockedWaitMs: latestCompleted.blockedWaitMs ?? null,
       basis: latestCompleted.basis ?? 'total-duration',
-      sessionAvgTokensPerSec: historical.sessionAvgTokensPerSec,
-      completedTurnCount: Math.max(historical.measuredTurns, 1),
+      sessionAvgTokensPerSec: merged.sessionAvgTokensPerSec,
+      completedTurnCount: merged.turns.length,
       lastTurnTokensPerSec: latestCompleted.tokensPerSec
     }
   }
@@ -913,7 +458,10 @@ function roundSpeedScaleCeiling(rawMax: number): number {
   return Math.ceil(floor / 50) * 50
 }
 
-function normalizePoints(rawPoints: Array<Omit<SpeedBarPoint, 'normalizedHeight'>>): {
+function normalizePoints(
+  rawPoints: Array<Omit<SpeedBarPoint, 'normalizedHeight'>>,
+  referenceCeilingValues?: Array<number | null | undefined>
+): {
   points: SpeedBarPoint[]
   maxTokensPerSec: number
   peakTokensPerSec: number | null
@@ -930,8 +478,19 @@ function normalizePoints(rawPoints: Array<Omit<SpeedBarPoint, 'normalizedHeight'
       count++
     }
   }
+  let scaleDriver = peak
+  if (referenceCeilingValues) {
+    for (let i = 0; i < referenceCeilingValues.length; i++) {
+      const refVal = referenceCeilingValues[i]
+      if (typeof refVal === 'number' && Number.isFinite(refVal) && refVal > scaleDriver) {
+        scaleDriver = refVal
+      }
+    }
+  }
   const peakTokensPerSec = peak > 0 ? peak : null
-  const maxTokensPerSec = roundSpeedScaleCeiling(peak > 0 ? peak * 1.12 : SPEED_BAR_SCALE_FLOOR)
+  const maxTokensPerSec = roundSpeedScaleCeiling(
+    scaleDriver > 0 ? scaleDriver * 1.12 : SPEED_BAR_SCALE_FLOOR
+  )
   const points: SpeedBarPoint[] = rawPoints.map((pt) => ({
     ...pt,
     normalizedHeight:
@@ -1005,23 +564,10 @@ export function buildSpeedChartSeries(params: {
 
   const safeSlots = Math.max(4, Math.floor(slotCount))
   const historical = deriveHistoricalTurnSpeed(messages)
+  const merged = mergeCompletedTurnIntoHistorical(historical, lastCompleted)
+  const mergedTurns = merged.turns
 
-  const mergedTurns = historical.turns.slice()
-  if (lastCompleted) {
-    const lastHist = mergedTurns.length > 0 ? mergedTurns[mergedTurns.length - 1]! : null
-    if (!lastHist) {
-      mergedTurns.push(lastCompleted)
-    } else if (lastCompleted.completedAt >= lastHist.completedAt - 2000) {
-      mergedTurns[mergedTurns.length - 1] = lastCompleted
-    } else if (lastCompleted.completedAt > lastHist.completedAt) {
-      mergedTurns.push(lastCompleted)
-    }
-  }
-
-  const lastCompletedIsLatest =
-    lastCompleted != null &&
-    (!historical.latest || lastCompleted.completedAt >= historical.latest.completedAt - 2000)
-  const completedSeries = lastCompletedIsLatest ? lastCompleted?.speedSeries ?? [] : []
+  const completedSeries = merged.lastCompletedIsLatest ? lastCompleted?.speedSeries ?? [] : []
   const completedNonZeroCount = completedSeries.reduce(
     (acc, pt) => (pt.tokensPerSec > 0 ? acc + 1 : acc),
     0
@@ -1047,7 +593,9 @@ export function buildSpeedChartSeries(params: {
   }
 
   if (resolvedKind === 'live') {
-    const nowBucket = Math.floor(now / SPEED_BUCKET_MS) * SPEED_BUCKET_MS
+    const effectiveNow =
+      live?.lastTokenAt != null && live.lastTokenAt > now ? live.lastTokenAt : now
+    const nowBucket = Math.floor(effectiveNow / SPEED_BUCKET_MS) * SPEED_BUCKET_MS
     if (!live || live.firstTokenAt == null || live.speedBuckets.length === 0) {
       const emptyRaw: Array<Omit<SpeedBarPoint, 'normalizedHeight'>> = []
       for (let i = 0; i < safeSlots; i++) {
@@ -1078,10 +626,10 @@ export function buildSpeedChartSeries(params: {
       live.lastTokenAt != null
         ? Math.floor(live.lastTokenAt / SPEED_BUCKET_MS) * SPEED_BUCKET_MS
         : nowBucket
-    const endBucket =
-      snapshot.mode === 'tool-paused'
-        ? Math.min(nowBucket, lastTokenBucket + TOOL_PAUSE_TRAILING_SLOTS * SPEED_BUCKET_MS)
-        : nowBucket
+    const isPausedView = snapshot.mode === 'tool-paused' || snapshot.mode === 'paused'
+    const endBucket = isPausedView
+      ? Math.min(nowBucket, lastTokenBucket + TOOL_PAUSE_TRAILING_SLOTS * SPEED_BUCKET_MS)
+      : nowBucket
 
     const bucketMap = new Map<number, SpeedTimeBucket>()
     for (let i = 0; i < live.speedBuckets.length; i++) {
@@ -1097,8 +645,8 @@ export function buildSpeedChartSeries(params: {
     }
 
     const elapsedInNowBucketSec = Math.max(
-      0.5,
-      Math.min(1, (now - nowBucket) / SPEED_BUCKET_MS)
+      MIN_CURRENT_BUCKET_ELAPSED_SEC,
+      Math.min(1, (effectiveNow - nowBucket) / SPEED_BUCKET_MS)
     )
     const raw: Array<Omit<SpeedBarPoint, 'normalizedHeight'>> = []
     for (let i = 0; i < safeSlots; i++) {
@@ -1159,18 +707,18 @@ export function buildSpeedChartSeries(params: {
         estimated: lastCompleted?.estimated
       })
     }
-    const norm = normalizePoints(raw)
-    const spanSec =
-      completedSeries.length > 1
-        ? completedSeries[completedSeries.length - 1]!.offsetSec - completedSeries[0]!.offsetSec + 1
-        : 1
+    const targetAvg = lastCompleted?.tokensPerSec ?? null
+    const norm = normalizePoints(raw, [targetAvg])
+    const firstOffset = completedSeries[0]!.offsetSec
+    const lastOffset = completedSeries[completedSeries.length - 1]!.offsetSec
+    const spanSec = completedSeries.length > 1 ? lastOffset - firstOffset + 1 : 1
     return {
       kind: 'last-turn',
       points: norm.points,
       maxTokensPerSec: norm.maxTokensPerSec,
       peakTokensPerSec: norm.peakTokensPerSec,
-      avgTokensPerSec: lastCompleted?.tokensPerSec ?? norm.activeAvg,
-      windowLabel: `本轮 ${spanSec}s`,
+      avgTokensPerSec: targetAvg ?? norm.activeAvg,
+      windowLabel: firstOffset > 0 ? `近 ${spanSec}s` : `本轮 ${spanSec}s`,
       hasLiveSeries,
       hasTurnSeries
     }
@@ -1199,16 +747,17 @@ export function buildSpeedChartSeries(params: {
         isActive: i === slice.length - 1,
         estimated: rec.estimated,
         outputTokens: rec.outputTokens,
-        durationMs: rec.activeOutputMs ?? rec.durationMs
+        durationMs: rec.activeOutputMs ?? rec.modelElapsedMs ?? rec.durationMs
       })
     }
-    const norm = normalizePoints(raw)
+    const targetAvg = merged.sessionAvgTokensPerSec ?? snapshot.sessionAvgTokensPerSec
+    const norm = normalizePoints(raw, [targetAvg])
     return {
       kind: 'turns',
       points: norm.points,
       maxTokensPerSec: norm.maxTokensPerSec,
       peakTokensPerSec: norm.peakTokensPerSec,
-      avgTokensPerSec: snapshot.sessionAvgTokensPerSec ?? norm.activeAvg,
+      avgTokensPerSec: targetAvg ?? norm.activeAvg,
       windowLabel:
         slice.length === mergedTurns.length
           ? `共 ${mergedTurns.length} 轮`

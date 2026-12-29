@@ -11,6 +11,7 @@ import {
   type SpeedBarPoint,
   type SpeedChartSeries
 } from '../utils/tokenSpeedHelpers'
+import { useChatStore } from '../stores/chatStore'
 import { formatTokenExact } from '../utils/usageReportHelpers'
 import type { ComposerTokenSpeedSource } from './PromptComposer'
 
@@ -102,6 +103,7 @@ export const SpeedMiniSparkBars: React.FC<SpeedMiniSparkBarsProps> = React.memo(
 SpeedMiniSparkBars.displayName = 'SpeedMiniSparkBars'
 
 interface ComposerSpeedPopoverProps {
+  sessionId?: string
   isSending: boolean
   source?: ComposerTokenSpeedSource | null
   totalOutputTokens: number
@@ -109,7 +111,12 @@ interface ComposerSpeedPopoverProps {
 }
 
 export const ComposerSpeedPopover: React.FC<ComposerSpeedPopoverProps> = React.memo(
-  ({ isSending, source, totalOutputTokens, onClose }) => {
+  ({ sessionId, isSending, source, totalOutputTokens, onClose }) => {
+    const storeLiveSpeed = useChatStore((s) =>
+      isSending && sessionId ? s.liveSpeedBySession[sessionId] : undefined
+    )
+    const hostClockOffsetMs = useChatStore((s) => (isSending ? s.hostClockOffsetMs : 0))
+    const resolvedLiveSpeed = source?.liveSpeed ?? storeLiveSpeed
     const [nowTick, setNowTick] = useState(() => Date.now())
     const [viewPref, setViewPref] = useState<'auto' | 'live' | 'turns'>('auto')
     const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
@@ -124,14 +131,14 @@ export const ComposerSpeedPopover: React.FC<ComposerSpeedPopoverProps> = React.m
       return () => window.clearInterval(timer)
     }, [isSending])
 
-    const effectiveNow = isSending ? nowTick : Date.now()
+    const effectiveNow = (isSending ? nowTick : Date.now()) + hostClockOffsetMs
 
     const snapshot = useMemo(
       () =>
         computeComposerTokenSpeed({
           isSending,
           turnStartedAt: source?.turnStartedAt,
-          live: source?.liveSpeed,
+          live: resolvedLiveSpeed,
           hasRunningToolCall: source?.hasRunningToolCall,
           lastCompleted: source?.lastCompletedSpeed,
           messages: source?.messages ?? [],
@@ -140,7 +147,7 @@ export const ComposerSpeedPopover: React.FC<ComposerSpeedPopoverProps> = React.m
       [
         isSending,
         source?.turnStartedAt,
-        source?.liveSpeed,
+        resolvedLiveSpeed,
         source?.hasRunningToolCall,
         source?.lastCompletedSpeed,
         source?.messages,
@@ -153,7 +160,7 @@ export const ComposerSpeedPopover: React.FC<ComposerSpeedPopoverProps> = React.m
         buildSpeedChartSeries({
           snapshot,
           isSending,
-          live: source?.liveSpeed,
+          live: resolvedLiveSpeed,
           lastCompleted: source?.lastCompletedSpeed,
           messages: source?.messages ?? [],
           now: effectiveNow,
@@ -164,7 +171,7 @@ export const ComposerSpeedPopover: React.FC<ComposerSpeedPopoverProps> = React.m
       [
         snapshot,
         isSending,
-        source?.liveSpeed,
+        resolvedLiveSpeed,
         source?.lastCompletedSpeed,
         source?.messages,
         effectiveNow,
@@ -182,7 +189,9 @@ export const ComposerSpeedPopover: React.FC<ComposerSpeedPopoverProps> = React.m
     const tone: SpeedTone =
       snapshot.mode === 'live'
         ? 'live'
-        : snapshot.mode === 'waiting-first-token' || snapshot.mode === 'tool-paused'
+        : snapshot.mode === 'waiting-first-token' ||
+            snapshot.mode === 'tool-paused' ||
+            snapshot.mode === 'paused'
           ? 'waiting'
           : snapshot.mode === 'completed'
             ? 'completed'
@@ -195,11 +204,13 @@ export const ComposerSpeedPopover: React.FC<ComposerSpeedPopoverProps> = React.m
           ? `实时采样 · ${series.windowLabel}`
           : snapshot.mode === 'tool-paused'
             ? '工具暂停'
-            : snapshot.mode === 'waiting-first-token'
-              ? '等待首字'
-              : series.kind === 'last-turn'
-                ? `本轮走势 · ${series.windowLabel}`
-                : '等待采样'
+            : snapshot.mode === 'paused'
+              ? '思考/等待'
+              : snapshot.mode === 'waiting-first-token'
+                ? '等待首字'
+                : series.kind === 'last-turn'
+                  ? `本轮走势 · ${series.windowLabel}`
+                  : '等待采样'
 
     const canSwitchViews = series.hasLiveSeries && series.hasTurnSeries
     const activeTab: 'live' | 'turns' = series.kind === 'turns' ? 'turns' : 'live'

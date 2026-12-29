@@ -5,6 +5,10 @@ import { readPromptComposerSource } from './helpers/readComponentBundle'
 import type { ChatMessage } from '@shared/types'
 import { createChatStore, type ChatStoreDeps } from '@renderer/utils/chatStoreFactory'
 import {
+  MAX_DELTA_COALESCE_SPAN_MS,
+  SessionEventBatcher
+} from '@renderer/utils/sessionEventBatcher'
+import {
   ACTIVE_STREAM_GAP_MAX_MS,
   appendStreamTokenDelta,
   applyReportedUsageToLiveSpeed,
@@ -21,7 +25,8 @@ import {
   formatTokenSpeedNumber,
   MAX_LIVE_SPEED_BUCKETS,
   recordApprovalSpeedEvent,
-  recordToolCallSpeedEvent
+  recordToolCallSpeedEvent,
+  toPersistedMessageSpeedMetrics
 } from '@renderer/utils/tokenSpeedHelpers'
 import { readRendererStyles } from './helpers/readRendererStyles'
 
@@ -563,6 +568,314 @@ describe('tokenSpeedHelpers', () => {
     expect(finalized!.blockedWaitMs).toBe(10_000)
     expect(finalized!.tokensPerSec).toBeCloseTo(50, 1)
   })
+
+  it('distinguishes tool-paused from non-tool stream pauses (>2.5s silence)', () => {
+    let live = createLiveTokenSpeedSample(1000)
+    live = appendStreamTokenDelta(live, 'x'.repeat(160), 2000, 1000)
+    live = appendStreamTokenDelta(live, 'y'.repeat(160), 3000, 1000)
+
+    const silentPause = computeComposerTokenSpeed({
+      isSending: true,
+      turnStartedAt: 1000,
+      live,
+      hasRunningToolCall: false,
+      messages: [],
+      now: 3000 + ACTIVE_STREAM_GAP_MAX_MS + 500
+    })
+    expect(silentPause.mode).toBe('paused')
+    expect(silentPause.tokensPerSec).toBeCloseTo(40, 1)
+
+    const toolPause = computeComposerTokenSpeed({
+      isSending: true,
+      turnStartedAt: 1000,
+      live,
+      hasRunningToolCall: true,
+      messages: [],
+      now: 4500
+    })
+    expect(toolPause.mode).toBe('tool-paused')
+  })
+
+  it('prevents 1.6x-2.5x non-streamed tool-argument tokens from inflating finalized speed and scales chart ceiling above avg line', () => {
+    let sample = createLiveTokenSpeedSample(0)
+    // 200 est tokens over 2s of visible text (100 tok/s)
+    for (let i = 0; i < 5; i++) {
+      sample = appendStreamTokenDelta(sample, 'a'.repeat(160), 1000 + i * 500, 0)
+    }
+    // Model spends another 5s generating 220 hidden tool-arg tokens (total reported = 420 = 2.1x est, modelElapsed = 8s)
+    const finalized = finalizeTurnSpeedRecord({
+      live: sample,
+      usage: {
+        engine: 'codex',
+        inputTokens: 500,
+        outputTokens: 420,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 920
+      },
+      turnStartedAt: 0,
+      completedAt: 8000
+    })
+    expect(finalized).not.toBeNull()
+    expect(finalized!.basis).toBe('total-duration')
+    // Must fall back to 420 / 8s = 52.5 tok/s instead of inflating to 420 / 2s = 210 tok/s
+    expect(finalized!.tokensPerSec).toBeCloseTo(52.5, 1)
+
+    // Hidden reasoning case: avg line (100 tok/s) far exceeds visible per-second bucket peak -> Y-axis ceiling must fit avg line
+    let hiddenSample = createLiveTokenSpeedSample(0)
+    hiddenSample = appendStreamTokenDelta(hiddenSample, 'a'.repeat(40), 1000, 0) // 10 tok
+    hiddenSample = appendStreamTokenDelta(hiddenSample, 'b'.repeat(40), 2000, 0) // 10 tok
+    const hiddenCompleted = finalizeTurnSpeedRecord({
+      live: hiddenSample,
+      usage: {
+        engine: 'codex',
+        inputTokens: 200,
+        outputTokens: 1000,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        reasoningTokens: 980,
+        totalTokens: 1200
+      },
+      turnStartedAt: 0,
+      completedAt: 10_000 // 100 tok/s avg, while visible buckets are 10 tok/s
+    })
+    expect(hiddenCompleted).not.toBeNull()
+    const snap = computeComposerTokenSpeed({
+      isSending: false,
+      lastCompleted: hiddenCompleted,
+      messages: [],
+      now: 11_000
+    })
+    const chart = buildSpeedChartSeries({
+      snapshot: snap,
+      isSending: false,
+      lastCompleted: hiddenCompleted,
+      messages: [],
+      now: 11_000,
+      slotCount: 10
+    })
+    expect(chart.avgTokensPerSec).toBeCloseTo(100, 1)
+    expect(chart.maxTokensPerSec).toBeGreaterThan(chart.avgTokensPerSec!)
+  })
+
+  it('prefers persisted speedMetrics on historical messages and keeps merged session average consistent with turn chart', () => {
+    const persistedMetrics = toPersistedMessageSpeedMetrics({
+      outputTokens: 300,
+      estimated: false,
+      durationMs: 30_000, // included 27s of tool/approval wait
+      activeOutputMs: 3000,
+      modelElapsedMs: 3000,
+      blockedWaitMs: 27_000,
+      basis: 'streaming',
+      ttftMs: 500,
+      tokensPerSec: 100,
+      completedAt: 31_000
+    })
+    expect(persistedMetrics).toBeDefined()
+
+    const messages: ChatMessage[] = [
+      {
+        id: 'a1',
+        sessionId: 's1',
+        role: 'assistant',
+        content: 'turn 1',
+        durationMs: 30_000,
+        speedMetrics: persistedMetrics,
+        usage: {
+          engine: 'agy',
+          inputTokens: 100,
+          outputTokens: 300,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 400
+        },
+        createdAt: 31_000
+      },
+      {
+        id: 'a2',
+        sessionId: 's1',
+        role: 'assistant',
+        content: 'turn 2',
+        durationMs: 20_000,
+        usage: {
+          engine: 'agy',
+          inputTokens: 100,
+          outputTokens: 200,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 300
+        },
+        createdAt: 60_000
+      }
+    ]
+
+    const hist = deriveHistoricalTurnSpeed(messages)
+    expect(hist.turns[0]!.tokensPerSec).toBeCloseTo(100, 1)
+    expect(hist.turns[0]!.blockedWaitMs).toBe(27_000)
+    expect(hist.turns[0]!.ttftMs).toBe(500)
+
+    // In-memory lastCompleted replaces a2's raw 10 tok/s with tool-excluded 50 tok/s (200 tok / 4s)
+    const lastCompleted = {
+      outputTokens: 200,
+      estimated: false,
+      durationMs: 20_000,
+      activeOutputMs: 4000,
+      modelElapsedMs: 4000,
+      blockedWaitMs: 16_000,
+      basis: 'streaming' as const,
+      ttftMs: 400,
+      tokensPerSec: 50,
+      completedAt: 60_000
+    }
+    const snap = computeComposerTokenSpeed({
+      isSending: false,
+      lastCompleted,
+      messages,
+      now: 65_000
+    })
+    // Weighted avg across merged turns: (300 + 200) / (3s + 4s) = 500 / 7 ~= 71.43 tok/s
+    expect(snap.sessionAvgTokensPerSec).toBeCloseTo(500 / 7, 1)
+    const turnsChart = buildSpeedChartSeries({
+      snapshot: snap,
+      isSending: false,
+      lastCompleted,
+      messages,
+      now: 65_000,
+      preferredView: 'turns',
+      padTurnsToSlotCount: false
+    })
+    expect(turnsChart.avgTokensPerSec).toBeCloseTo(500 / 7, 1)
+    expect(turnsChart.maxTokensPerSec).toBeGreaterThan(100)
+  })
+
+  it('ignores compact and cross-turn usage updates, prevents concurrent streaming from over-subtracting blocked wait, and guards skewed clocks', () => {
+    let sample = createLiveTokenSpeedSample(0, 'turn-1')
+    sample = applyReportedUsageToLiveSpeed(
+      sample,
+      {
+        engine: 'codex',
+        scope: 'compact',
+        inputTokens: 100,
+        outputTokens: 999,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 1099
+      },
+      0,
+      'turn-1'
+    )!
+    expect(sample.reportedOutputTokens).toBeNull()
+
+    sample = applyReportedUsageToLiveSpeed(
+      sample,
+      {
+        engine: 'codex',
+        turnId: 'turn-old',
+        inputTokens: 100,
+        outputTokens: 888,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 988
+      },
+      0,
+      'turn-1'
+    )!
+    expect(sample.reportedOutputTokens).toBeNull()
+
+    // Tool stays open (e.g. missed done or concurrent execution) while model keeps streaming 2s of tokens
+    sample = recordToolCallSpeedEvent(sample, 'tc-open', 'running', 1000, 0)!
+    sample = appendStreamTokenDelta(sample, 'a'.repeat(160), 2000, 0)
+    sample = appendStreamTokenDelta(sample, 'b'.repeat(160), 3000, 0)
+    sample = appendStreamTokenDelta(sample, 'c'.repeat(160), 4000, 0)
+    // Raw open window [1000, 4000] = 3000ms, minus 2000ms concurrent active streaming -> 1000ms net blocked
+    expect(computeBlockedWaitMs(sample, 4000)).toBe(1000)
+
+    // Client clock lagging behind host lastTokenAt must not clip latest live buckets off the chart
+    const laggedSnap = computeComposerTokenSpeed({
+      isSending: true,
+      turnStartedAt: 0,
+      live: sample,
+      messages: [],
+      now: 1500 // 2.5s behind lastTokenAt (4000)
+    })
+    const laggedChart = buildSpeedChartSeries({
+      snapshot: laggedSnap,
+      isSending: true,
+      live: sample,
+      messages: [],
+      now: 1500,
+      slotCount: 6
+    })
+    expect(laggedChart.points.some((p) => p.tokensPerSec > 0)).toBe(true)
+
+    // Long turn exceeding MAX_LIVE_SPEED_BUCKETS labels truncated tail as "近 Ns" rather than "本轮 Ns"
+    let longLive = createLiveTokenSpeedSample(0)
+    for (let sec = 0; sec < MAX_LIVE_SPEED_BUCKETS + 20; sec++) {
+      longLive = appendStreamTokenDelta(longLive, 'a'.repeat(80), sec * 1000 + 200, 0)
+    }
+    const longFinal = finalizeTurnSpeedRecord({
+      live: longLive,
+      turnStartedAt: 0,
+      completedAt: (MAX_LIVE_SPEED_BUCKETS + 20) * 1000
+    })
+    const longSnap = computeComposerTokenSpeed({
+      isSending: false,
+      lastCompleted: longFinal,
+      messages: [],
+      now: (MAX_LIVE_SPEED_BUCKETS + 25) * 1000
+    })
+    const longSeries = buildSpeedChartSeries({
+      snapshot: longSnap,
+      isSending: false,
+      lastCompleted: longFinal,
+      messages: [],
+      now: (MAX_LIVE_SPEED_BUCKETS + 25) * 1000,
+      slotCount: 20
+    })
+    expect(longSeries.windowLabel).toBe(`近 ${MAX_LIVE_SPEED_BUCKETS}s`)
+  })
+
+  it('caps delta coalescing timestamp span in SessionEventBatcher to preserve background streaming timing', () => {
+    const flushed: Array<Array<{ timestamp: number; text: string }>> = []
+    const batcher = new SessionEventBatcher({
+      isSessionVisible: () => false,
+      backgroundFlushMs: 250,
+      onFlush: (envs) => {
+        flushed.push(
+          envs.map((e) => ({
+            timestamp: e.timestamp,
+            text: e.event.type === 'text.delta' ? e.event.text : ''
+          }))
+        )
+      }
+    })
+    const base = 1_700_000_000_000
+    batcher.enqueue({ sessionId: 's1', seq: 1, timestamp: base, event: { type: 'text.delta', text: 'a' } })
+    batcher.enqueue({
+      sessionId: 's1',
+      seq: 2,
+      timestamp: base + 30,
+      event: { type: 'text.delta', text: 'b' }
+    })
+    batcher.enqueue({
+      sessionId: 's1',
+      seq: 3,
+      timestamp: base + MAX_DELTA_COALESCE_SPAN_MS + 60,
+      event: { type: 'text.delta', text: 'c' }
+    })
+    batcher.flushAll()
+    expect(flushed).toHaveLength(1)
+    expect(flushed[0]).toEqual([
+      { timestamp: base + 30, text: 'ab' },
+      { timestamp: base + MAX_DELTA_COALESCE_SPAN_MS + 60, text: 'c' }
+    ])
+    batcher.dispose()
+  })
 })
 
 describe('chatStoreFactory token speed tracking & UI wiring', () => {
@@ -768,6 +1081,71 @@ describe('chatStoreFactory token speed tracking & UI wiring', () => {
     }
   })
 
+  it('tracks hostClockOffsetMs for skewed remote clocks and preserves live speed during active applySnapshotSync', () => {
+    vi.useFakeTimers()
+    try {
+      const hostTs = new Date('2026-12-08T10:00:00.000Z').getTime()
+      // Simulate remote client clock running 5 seconds ahead of host
+      vi.setSystemTime(hostTs + 5000)
+      const store = createChatStore(makeChatDeps())
+
+      store.getState().handleEnvelope({
+        sessionId: 's1',
+        seq: 1,
+        timestamp: hostTs,
+        event: { type: 'turn.started', turnId: 't1' }
+      })
+      expect(store.getState().hostClockOffsetMs).toBe(-5000)
+
+      store.getState().handleEnvelope({
+        sessionId: 's1',
+        seq: 2,
+        timestamp: hostTs + 400,
+        event: { type: 'text.delta', text: 'hello world '.repeat(20) }
+      })
+      const beforeSync = store.getState().liveSpeedBySession.s1
+      expect(beforeSync).toBeDefined()
+
+      store.getState().applySnapshotSync({
+        sessionId: 's1',
+        latestSeq: 2,
+        messages: [],
+        runtime: {
+          sessionId: 's1',
+          models: [],
+          pendingApprovals: [],
+          hasActiveTurn: true,
+          activeTurnStartedAt: hostTs
+        },
+        workspace: {
+          projects: [],
+          projectGroups: [],
+          sessionGroups: [],
+          sessions: [
+            {
+              id: 's1',
+              projectId: 'p1',
+              title: 'test',
+              engine: 'agy',
+              mode: 'auto',
+              model: null,
+              status: 'running',
+              pinned: false,
+              archived: false,
+              unread: false,
+              createdAt: hostTs,
+              lastActiveAt: hostTs
+            }
+          ]
+        } as never
+      })
+      expect(store.getState().liveSpeedBySession.s1).toBe(beforeSync)
+      expect(store.getState().turnStartedAtBySession.s1).toBe(hostTs)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('switches composer cap to token speed when session has conversation while preserving context cap for new sessions', () => {
     const composerSrc = readPromptComposerSource()
     const chatPaneSrc = fs.readFileSync(
@@ -798,6 +1176,9 @@ describe('chatStoreFactory token speed tracking & UI wiring', () => {
     expect(chartSrc).toContain('composer-speed-sparkbars')
     expect(chartSrc).toContain('composer-speed-sparkrail')
     expect(chartSrc).toContain('composer-speed-popover')
+    expect(chartSrc).toContain('s.liveSpeedBySession[sessionId]')
+    expect(composerSrc).toContain('live: resolvedLiveSpeed')
+    expect(composerSrc).toContain('sessionId={session.id}')
     expect(stylesSrc).toContain('.composer-telemetry-pill')
     expect(stylesSrc).toContain('.composer-telemetry-right')
     expect(stylesSrc).toContain('.composer-telemetry-metrics')

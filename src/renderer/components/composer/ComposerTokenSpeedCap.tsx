@@ -404,6 +404,7 @@ export const ComposerTokenSpeedCap: React.FC<ComposerTokenSpeedCapProps> = React
     const storeLiveSpeed = useChatStore((s) =>
       isSending ? s.liveSpeedBySession[sessionId] : undefined
     )
+    const hostClockOffsetMs = useChatStore((s) => (isSending ? s.hostClockOffsetMs : 0))
     const resolvedLiveSpeed = source?.liveSpeed ?? storeLiveSpeed
     const [nowTick, setNowTick] = useState(() => Date.now())
 
@@ -417,7 +418,7 @@ export const ComposerTokenSpeedCap: React.FC<ComposerTokenSpeedCapProps> = React
       return () => window.clearInterval(timer)
     }, [isSending])
 
-    const effectiveNow = isSending ? nowTick : Date.now()
+    const effectiveNow = (isSending ? nowTick : Date.now()) + hostClockOffsetMs
 
     const snapshot = useMemo(
       () =>
@@ -446,7 +447,7 @@ export const ComposerTokenSpeedCap: React.FC<ComposerTokenSpeedCapProps> = React
         buildSpeedChartSeries({
           snapshot,
           isSending,
-          live: source?.liveSpeed,
+          live: resolvedLiveSpeed,
           lastCompleted: source?.lastCompletedSpeed,
           messages: source?.messages ?? [],
           now: effectiveNow,
@@ -456,7 +457,7 @@ export const ComposerTokenSpeedCap: React.FC<ComposerTokenSpeedCapProps> = React
       [
         snapshot,
         isSending,
-        source?.liveSpeed,
+        resolvedLiveSpeed,
         source?.lastCompletedSpeed,
         source?.messages,
         effectiveNow
@@ -528,7 +529,9 @@ export const ComposerTokenSpeedCap: React.FC<ComposerTokenSpeedCapProps> = React
     const speedTone =
       snapshot.mode === 'live'
         ? 'live'
-        : snapshot.mode === 'waiting-first-token' || snapshot.mode === 'tool-paused'
+        : snapshot.mode === 'waiting-first-token' ||
+            snapshot.mode === 'tool-paused' ||
+            snapshot.mode === 'paused'
           ? 'waiting'
           : snapshot.mode === 'completed'
             ? 'completed'
@@ -544,9 +547,9 @@ export const ComposerTokenSpeedCap: React.FC<ComposerTokenSpeedCapProps> = React
       if (snapshot.mode === 'live') {
         const basisLabel =
           snapshot.basis === 'model-elapsed'
-            ? '按模型净耗时估算（已扣除工具/审批等待）'
+            ? '按模型净耗时估算（含首字等待，已扣工具/审批）'
             : snapshot.basis === 'total-duration'
-              ? '按当前累计耗时估算'
+              ? '按当前累计耗时估算（含首字等待）'
               : '流式估算，回合结束后按模型上报精确修正'
         parts.push(
           snapshot.tokensPerSec != null
@@ -557,11 +560,21 @@ export const ComposerTokenSpeedCap: React.FC<ComposerTokenSpeedCapProps> = React
         const basisLabel =
           snapshot.basis === 'streaming'
             ? '按流式生成段测算'
-            : '按模型净耗时测算（已扣除工具/审批）'
+            : '按模型净耗时测算（已扣工具/审批）'
         parts.push(
           snapshot.tokensPerSec != null
             ? `工具执行中（暂停计入生成耗时）· 当前速度：${formatTokenSpeed(snapshot.tokensPerSec, snapshot.estimated)}（${basisLabel}）`
             : '工具执行中，等待模型继续输出…'
+        )
+      } else if (snapshot.mode === 'paused') {
+        const basisLabel =
+          snapshot.basis === 'streaming'
+            ? '按流式生成段测算'
+            : '按模型净耗时测算'
+        parts.push(
+          snapshot.tokensPerSec != null
+            ? `思考/等待续写中（暂停计入流式耗时）· 当前速度：${formatTokenSpeed(snapshot.tokensPerSec, snapshot.estimated)}（${basisLabel}）`
+            : '思考/等待模型继续输出…'
         )
       } else if (snapshot.mode === 'waiting-first-token') {
         parts.push(
@@ -635,7 +648,9 @@ export const ComposerTokenSpeedCap: React.FC<ComposerTokenSpeedCapProps> = React
         ? '等待首字'
         : snapshot.mode === 'tool-paused'
           ? '工具执行中'
-          : null
+          : snapshot.mode === 'paused'
+            ? '等待续写'
+            : null
 
     const secondaryMetrics = useMemo(() => {
       const items: Array<{
@@ -663,6 +678,7 @@ export const ComposerTokenSpeedCap: React.FC<ComposerTokenSpeedCapProps> = React
       if (
         snapshot.mode === 'live' ||
         snapshot.mode === 'tool-paused' ||
+        snapshot.mode === 'paused' ||
         snapshot.mode === 'completed'
       ) {
         if (snapshot.outputTokens != null && snapshot.outputTokens > 0) {
