@@ -60,6 +60,7 @@ import type {
   WriteProjectFileInput, WriteProjectFileResult
 } from '@shared/types'
 import { EventRingBuffer } from '../adapters/EventRingBuffer'
+import { SharedIdleRuntimePool } from '../adapters/IdleRuntimeReaper'
 import { AgyAcpAdapter } from '../adapters/agy/AgyAcpAdapter'
 import { CodexAppServerAdapter } from '../adapters/codex/CodexAppServerAdapter'
 import { WorkBuddyAcpAdapter } from '../adapters/workbuddy/WorkBuddyAcpAdapter'
@@ -222,6 +223,7 @@ export class PatchbayCore {
   private readonly ownsDiagnostics: boolean
   private backupPatrolTimer: NodeJS.Timeout | null = null
 
+  private readonly sharedIdlePool = new SharedIdleRuntimePool()
   private readonly adapters: Record<EngineId, IAgentAdapter>
   private readonly fileLock: WorkspaceFileLock
   private readonly worktreeRoots: WorktreeRootResolver
@@ -446,9 +448,9 @@ export class PatchbayCore {
     }
 
     this.adapters = {
-      agy: options?.adapters?.agy ?? new AgyAcpAdapter({ resolveHostMcp, isApprovalForced }),
-      codex: options?.adapters?.codex ?? new CodexAppServerAdapter({ resolveHostMcp, isApprovalForced }),
-      workbuddy: options?.adapters?.workbuddy ?? new WorkBuddyAcpAdapter({ resolveHostMcp, isApprovalForced, getCustomCliPath: () => this.settings.get().workbuddyPath ?? null })
+      agy: options?.adapters?.agy ?? new AgyAcpAdapter({ resolveHostMcp, isApprovalForced, sharedIdlePool: this.sharedIdlePool }),
+      codex: options?.adapters?.codex ?? new CodexAppServerAdapter({ resolveHostMcp, isApprovalForced, sharedIdlePool: this.sharedIdlePool }),
+      workbuddy: options?.adapters?.workbuddy ?? new WorkBuddyAcpAdapter({ resolveHostMcp, isApprovalForced, sharedIdlePool: this.sharedIdlePool, getCustomCliPath: () => this.settings.get().workbuddyPath ?? null })
     }
 
     this.turnWatchdog = new TurnWatchdog({
@@ -1921,6 +1923,7 @@ export class PatchbayCore {
             () => this.messageStore.waitForIdle(), () => this.ttl.waitForIdle(), () => this.runbooks.waitForIdle(3_500)
           ].map((fn) => Promise.resolve().then(fn))
         )
+        this.sharedIdlePool.clear()
         await this.sessionDiffCoordinator.drainAndClearOnDispose(2000)
         this.closeDatabase()
         if (this.ownsDiagnostics) this.diagnostics.dispose()
@@ -1960,6 +1963,7 @@ export class PatchbayCore {
         /* Continue emergency cleanup of the remaining resources. */
       }
     }
+    this.sharedIdlePool.clear()
     this.sessionDiffCoordinator.clearAllState()
     this.closeDatabase()
     if (this.ownsDiagnostics) {

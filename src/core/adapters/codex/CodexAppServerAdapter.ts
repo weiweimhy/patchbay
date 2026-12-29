@@ -1,6 +1,6 @@
 import crypto from 'node:crypto'
 import { asRecord, setBoundedMapEntry } from '@shared/runtimeGuards'
-import { IdleRuntimeReaper } from '../IdleRuntimeReaper'
+import { IdleRuntimeReaper, pruneInactiveMapEntries } from '../IdleRuntimeReaper'
 import {
   clampBoundedText,
   TOOL_ARGS_CORE_MAX_CHARS,
@@ -309,6 +309,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       maxIdleSessions: options.maxIdleSessions,
       sweepIntervalMs: options.idleSweepIntervalMs,
       now: options.idleClock,
+      sharedPool: options.sharedIdlePool,
       listSessionIds: () => this.sessions.keys(),
       isProtected: (sessionId) => this.isSessionProtectedFromEviction(sessionId),
       onEvict: (sessionId) => {
@@ -399,6 +400,9 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     const initPromise = this.ensureSessionInternal(params, callbacks, expectedGen).finally(() => {
       if (this.ensuringSessions.get(params.sessionId) === initPromise) {
         this.ensuringSessions.delete(params.sessionId)
+      }
+      if (!this.disposed && this.sessions.has(params.sessionId)) {
+        this.idleReaper.sweep(params.sessionId)
       }
     })
     this.ensuringSessions.set(params.sessionId, initPromise)
@@ -655,11 +659,11 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           this.handleNotification(runtime, notif.method, notif.rawParams)
         }
       }
-      this.idleReaper.touch(params.sessionId)
-      this.idleReaper.sweep()
       if (this.startingClients.get(params.sessionId) === client) {
         this.startingClients.delete(params.sessionId)
       }
+      this.idleReaper.touch(params.sessionId)
+      this.idleReaper.sweep()
       const pendingMode = this.pendingModes.get(params.sessionId)
       if (pendingMode !== undefined) {
         this.pendingModes.delete(params.sessionId)
@@ -882,6 +886,8 @@ export class CodexAppServerAdapter implements IAgentAdapter {
         runtime.confirmedActiveTurnSeq = undefined
         runtime.activeTurnModel = null
         runtime.activeTurnForceApproval = false
+        runtime.toolMutations?.clear()
+        this.clearTurnReviewState(runtime)
         runtime.client.stopHeartbeat()
         if (this.sessions.get(params.sessionId) === runtime) {
           this.idleReaper.touch(params.sessionId)
@@ -1357,10 +1363,27 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       this.closedUpToSeq.set(sessionId, Math.max(this.closedUpToSeq.get(sessionId) ?? 0, currentSeq))
     }
     const runtime = this.sessions.get(sessionId)
-    if (!runtime) return
-    this.retireRuntime(runtime, '会话已关闭')
-    await runtime.client.kill()
-    this.clients.delete(runtime.client)
+    try {
+      if (!runtime) return
+      this.retireRuntime(runtime, '会话已关闭')
+      await runtime.client.kill()
+      this.clients.delete(runtime.client)
+    } finally {
+      this.pruneSessionMetaMaps(sessionId)
+    }
+  }
+
+  private pruneSessionMetaMaps(keepSessionId: string): void {
+    const isProtected = (sid: string) =>
+      sid === keepSessionId ||
+      this.sessions.has(sid) ||
+      this.startingClients.has(sid) ||
+      this.ensuringSessions.has(sid)
+    pruneInactiveMapEntries(this.closedGenerations, isProtected)
+    pruneInactiveMapEntries(this.promptSeq, isProtected)
+    pruneInactiveMapEntries(this.abortedUpToSeq, isProtected)
+    pruneInactiveMapEntries(this.closedUpToSeq, isProtected)
+    pruneInactiveMapEntries(this.modeUpdateSeq, isProtected)
   }
 
   /**

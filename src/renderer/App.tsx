@@ -991,15 +991,17 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       const ws = useWorkspaceStore.getState()
       // Proactively discover available CLI models in background so HomeStage / Composer / Settings
       // show real model options immediately without waiting for the first chat turn.
-      const chatStore = useChatStore.getState()
-      if (!ws.probe || ws.probe.agy.available) {
-        void chatStore.loadEngineModels('agy')
-      }
-      if (!ws.probe || ws.probe.codex.available) {
-        void chatStore.loadEngineModels('codex')
-      }
-      if (ws.probe?.workbuddy?.available) {
-        void chatStore.loadEngineModels('workbuddy')
+      if (!isDetachedWorkbench) {
+        const chatStore = useChatStore.getState()
+        if (!ws.probe || ws.probe.agy.available) {
+          void chatStore.loadEngineModels('agy')
+        }
+        if (!ws.probe || ws.probe.codex.available) {
+          void chatStore.loadEngineModels('codex')
+        }
+        if (ws.probe?.workbuddy?.available) {
+          void chatStore.loadEngineModels('workbuddy')
+        }
       }
       const targetProjectId =
         launchParams.projectId && ws.projects.some((p) => p.id === launchParams.projectId)
@@ -1060,8 +1062,12 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
     sessionEventBatcherRef.current = batcher
 
     const unsubSession = transport.subscribeSessionEvents((env) => {
-      batcher.enqueue(env)
       vcsLiveSyncRef.current?.notifySessionEvent(env)
+      if (isDetachedWorkbench) {
+        const scopedSessionId = useWorkspaceStore.getState().activeSessionId
+        if (!scopedSessionId || env.sessionId !== scopedSessionId) return
+      }
+      batcher.enqueue(env)
     })
 
     let unsubSnapshot: (() => void) | null = null
@@ -1105,7 +1111,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
         mobileSyncTimerRef.current = null
       }
     }
-  }, [applySnapshotSync, handleEnvelopes, refreshWorkspace])
+  }, [applySnapshotSync, handleEnvelopes, isDetachedWorkbench, refreshWorkspace])
 
   useEffect(() => {
     if (activeSessionId) {

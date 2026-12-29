@@ -1,6 +1,6 @@
 import crypto from 'node:crypto'
 import { asRecord, toNonEmptyString } from '@shared/runtimeGuards'
-import { IdleRuntimeReaper } from '../IdleRuntimeReaper'
+import { IdleRuntimeReaper, pruneInactiveMapEntries } from '../IdleRuntimeReaper'
 import {
   hasBillableUsage,
   type ModelOption,
@@ -217,6 +217,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
       maxIdleSessions: options.maxIdleSessions,
       sweepIntervalMs: options.idleSweepIntervalMs,
       now: options.idleClock,
+      sharedPool: options.sharedIdlePool,
       listSessionIds: () => this.sessions.keys(),
       isProtected: (sessionId) => this.isSessionProtectedFromEviction(sessionId),
       onEvict: (sessionId) => {
@@ -300,6 +301,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
     const initPromise = this.ensureSessionInternal(params, callbacks).finally(() => {
       if (this.ensuringSessions.get(params.sessionId) === initPromise) {
         this.ensuringSessions.delete(params.sessionId)
+      }
+      if (!this.disposed && this.sessions.has(params.sessionId)) {
+        this.idleReaper.sweep(params.sessionId)
       }
     })
     this.ensuringSessions.set(params.sessionId, initPromise)
@@ -945,6 +949,14 @@ export class AgyAcpAdapter implements IAgentAdapter {
           runtime.hasActiveTurn = false
           runtime.activeTurnSeq = undefined
           runtime.activeTurnForceApproval = false
+          runtime.toolMutations?.clear()
+          runtime.toolAutoReviews?.clear()
+          runtime.activeTurnToolCallIds?.clear()
+          runtime.activeTurnReadOnlyBlockedTools = []
+          runtime.activeTurnLastToolCallId = null
+          runtime.activeTurnLastToolKind = null
+          runtime.activeTurnLastToolName = null
+          runtime.activeTurnTextAfterLastTool = ''
           runtime.client.stopHeartbeat()
           if (this.sessions.get(params.sessionId) === runtime) {
             this.idleReaper.touch(params.sessionId)
@@ -1467,10 +1479,28 @@ export class AgyAcpAdapter implements IAgentAdapter {
       }
     }
     const runtime = this.sessions.get(sessionId)
-    if (!runtime) return
-    this.retireRuntime(runtime)
-    await runtime.client.kill()
-    this.clients.delete(runtime.client)
+    try {
+      if (!runtime) return
+      this.retireRuntime(runtime)
+      await runtime.client.kill()
+      this.clients.delete(runtime.client)
+    } finally {
+      this.pruneSessionMetaMaps(sessionId)
+    }
+  }
+
+  private pruneSessionMetaMaps(keepSessionId: string): void {
+    const isProtected = (sid: string) =>
+      sid === keepSessionId ||
+      this.sessions.has(sid) ||
+      this.startingClients.has(sid) ||
+      this.ensuringSessions.has(sid) ||
+      this.compactingSessions.has(sid)
+    pruneInactiveMapEntries(this.closedGenerations, isProtected)
+    pruneInactiveMapEntries(this.promptSeq, isProtected)
+    pruneInactiveMapEntries(this.abortedUpToSeq, isProtected)
+    pruneInactiveMapEntries(this.closedUpToSeq, isProtected)
+    pruneInactiveMapEntries(this.modeUpdateSeq, isProtected)
   }
 
   /**

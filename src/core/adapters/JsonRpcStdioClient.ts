@@ -11,6 +11,7 @@ import {
   resolveTrustedExecutableAsync,
   type ResolvedExecutable
 } from '../utils/resolveExecutable'
+import type { SharedIdleRuntimePool } from './IdleRuntimeReaper'
 
 export const DEFAULT_MAX_STDOUT_LINE_BYTES = 32 * 1024 * 1024 // 32 MiB
 export const DEFAULT_MAX_STDERR_LINE_BYTES = 64 * 1024 // 64 KiB
@@ -205,6 +206,8 @@ export interface StdioAdapterOptions {
   idleSweepIntervalMs?: number
   /** Optional clock override for deterministic idle reaper tests. */
   idleClock?: () => number
+  /** Optional cross-engine pool enforcing a shared global idle CLI subprocess cap. */
+  sharedIdlePool?: SharedIdleRuntimePool
 }
 
 export interface JsonRpcStdioHandlers {

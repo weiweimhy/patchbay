@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { asRecord, toNonEmptyString } from '@shared/runtimeGuards'
+import { asRecord, setBoundedMapEntry, toNonEmptyString } from '@shared/runtimeGuards'
 import {
   hasBillableUsage,
   type AgentStepItem,
@@ -23,7 +23,7 @@ import {
   TOOL_OUTPUT_CORE_MAX_CHARS
 } from '../../utils/OutputRingBuffer'
 import { normalizeWorktreePathKey } from '../../vcs/GitWorktreeService'
-import { IdleRuntimeReaper } from '../IdleRuntimeReaper'
+import { IdleRuntimeReaper, pruneInactiveMapEntries } from '../IdleRuntimeReaper'
 import { JsonRpcStdioClient, type StdioAdapterOptions } from '../JsonRpcStdioClient'
 import type {
   AgentAdapterCallbacks,
@@ -427,6 +427,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
       maxIdleSessions: options.maxIdleSessions,
       sweepIntervalMs: options.idleSweepIntervalMs,
       now: options.idleClock,
+      sharedPool: options.sharedIdlePool,
       listSessionIds: () => this.sessions.keys(),
       isProtected: (sessionId) => {
         if (this.ensuringSessions.has(sessionId) || this.compactingSessions.has(sessionId)) {
@@ -439,7 +440,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
         if (this.ensuringSessions.has(sessionId) || this.compactingSessions.has(sessionId)) return
         const rt = this.sessions.get(sessionId)
         if (!rt || rt.hasActiveTurn || rt.approvals.size > 0) return
-        void this.closeSessionInternal(sessionId, true)
+        void this.closeSessionInternal(sessionId, true).catch(() => {})
       }
     })
   }
@@ -599,6 +600,9 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
         if (this.ensuringSessions.get(params.sessionId) === initPromise) {
           this.ensuringSessions.delete(params.sessionId)
         }
+        if (!this.disposed && this.sessions.has(params.sessionId)) {
+          this.idleReaper.sweep(params.sessionId)
+        }
       })
     this.ensuringSessions.set(params.sessionId, initPromise)
     return initPromise
@@ -613,6 +617,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
       this.startingClients.delete(runtime.sessionId)
     }
     this.idleReaper.touch(runtime.sessionId)
+    this.idleReaper.sweep()
     callbacks.onExternalSessionId?.(runtime.sessionId, runtime.externalSessionId)
     if (runtime.availableModels.length > 0 || runtime.confirmedModel) {
       callbacks.onEvent(runtime.sessionId, {
@@ -1317,7 +1322,6 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
         runtime.hasActiveTurn = false
         runtime.activeTurnSeq = null
         runtime.activeTurnForceApproval = false
-        this.idleReaper.touch(params.sessionId)
       }
 
       if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
@@ -1349,7 +1353,6 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
         runtime.hasActiveTurn = false
         runtime.activeTurnSeq = null
         runtime.activeTurnForceApproval = false
-        this.idleReaper.touch(params.sessionId)
       }
 
       if (
@@ -1369,6 +1372,20 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
           recoverable: classified.recoverable,
           message: classified.message
         })
+      }
+    } finally {
+      if (this.promptSeq.get(params.sessionId) === mySeq) {
+        this.clearAbortTimer(runtime)
+        runtime.client.stopHeartbeat()
+        this.cancelPendingApprovals(runtime)
+        runtime.hasActiveTurn = false
+        runtime.activeTurnSeq = null
+        runtime.activeTurnForceApproval = false
+        runtime.toolMutations.clear()
+        if (this.sessions.get(params.sessionId) === runtime) {
+          this.idleReaper.touch(params.sessionId)
+          this.idleReaper.sweep()
+        }
       }
     }
   }
@@ -1539,7 +1556,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
         const prevMutation = runtime.toolMutations.get(callId)
         const nextMutation = classifyAgyToolCall(update, { hasExisting: prevMutation !== undefined })
         const mergedMutation = mergeToolMutationScopes(prevMutation, nextMutation)
-        runtime.toolMutations.set(callId, mergedMutation)
+        setBoundedMapEntry(runtime.toolMutations, callId, mergedMutation)
         if (mergedMutation.kind === 'paths' && mergedMutation.paths.length > 0) {
           runtime.callbacks.onTurnDiffPaths?.(runtime.sessionId, mergedMutation.paths)
         }
@@ -1917,6 +1934,9 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
       }
     } finally {
       this.compactingSessions.delete(sessionId)
+      if (!this.disposed && this.sessions.has(sessionId)) {
+        this.idleReaper.sweep(sessionId)
+      }
     }
   }
 
@@ -1952,13 +1972,30 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     }
 
     const runtime = this.sessions.get(sessionId)
-    if (!runtime) {
-      this.idleReaper.delete(sessionId)
-      return
+    try {
+      if (!runtime) {
+        this.idleReaper.delete(sessionId)
+        return
+      }
+      this.retireRuntime(runtime)
+      this.clients.delete(runtime.client)
+      await runtime.client.kill().catch(() => {})
+    } finally {
+      this.pruneSessionMetaMaps(sessionId)
     }
-    this.retireRuntime(runtime)
-    this.clients.delete(runtime.client)
-    await runtime.client.kill().catch(() => {})
+  }
+
+  private pruneSessionMetaMaps(keepSessionId: string): void {
+    const isProtected = (sid: string) =>
+      sid === keepSessionId ||
+      this.sessions.has(sid) ||
+      this.startingClients.has(sid) ||
+      this.ensuringSessions.has(sid) ||
+      this.compactingSessions.has(sid)
+    pruneInactiveMapEntries(this.closedGenerations, isProtected)
+    pruneInactiveMapEntries(this.promptSeq, isProtected)
+    pruneInactiveMapEntries(this.abortedUpToSeq, isProtected)
+    pruneInactiveMapEntries(this.closedUpToSeq, isProtected)
   }
 
   async closeAllSessions(): Promise<void> {
@@ -1988,5 +2025,27 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     this.startingClients.clear()
     this.clients.clear()
     await Promise.allSettled(allClients.map((client) => client.kill()))
+  }
+
+  disposeAllSync(): void {
+    this.disposed = true
+    this.idleReaper.stop()
+    for (const sid of new Set([
+      ...this.sessions.keys(),
+      ...this.startingClients.keys(),
+      ...this.ensuringSessions.keys()
+    ])) {
+      this.closedGenerations.set(sid, (this.closedGenerations.get(sid) ?? 0) + 1)
+    }
+    this.startingClients.clear()
+    for (const rt of this.sessions.values()) {
+      this.clearAbortTimer(rt)
+      this.retireRuntime(rt)
+    }
+    this.sessions.clear()
+    for (const client of this.clients) {
+      client.killSync()
+    }
+    this.clients.clear()
   }
 }

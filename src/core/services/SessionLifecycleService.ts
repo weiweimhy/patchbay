@@ -1530,7 +1530,30 @@ export class SessionLifecycleService {
         ...(pinnedSkillChanged ? { pinnedSkill: nextPinnedSkill } : {})
       })
     }
+    if (updated.archivedAt !== null) {
+      this.releaseIdleArchivedSession(id)
+    }
     return this.hydrateSessionMeta(updated)
+  }
+
+  private releaseIdleArchivedSession(sessionId: string): void {
+    if (
+      this.deps.isDbClosed() ||
+      this.switchingEngineSessions.has(sessionId) ||
+      this.deps.turnExecution.hasInFlightSessionWork(sessionId)
+    ) {
+      return
+    }
+    const session = this.deps.repo.getSession(sessionId)
+    if (session && isEngineId(session.engine)) {
+      const adapter = this.deps.adapters[session.engine]
+      if (adapter) {
+        void adapter.closeSession(sessionId).catch(() => {})
+      }
+    }
+    this.deps.events.clearSessionBuffer(sessionId)
+    this.deps.clearSessionModelCache(sessionId)
+    this.deps.clearSessionRateLimitCache(sessionId)
   }
 
   async batchSessions(action: SessionBatchAction): Promise<void> {
@@ -1544,6 +1567,7 @@ export class SessionLifecycleService {
     if (action.action === 'archive') {
       for (const sessionId of action.sessionIds) {
         this.clearSessionSnoozeIfActive(sessionId, false)
+        this.releaseIdleArchivedSession(sessionId)
       }
     }
   }

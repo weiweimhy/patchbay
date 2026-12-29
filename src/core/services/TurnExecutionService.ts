@@ -270,6 +270,16 @@ export class TurnExecutionService {
     return this.activeTurns.has(sessionId)
   }
 
+  hasInFlightSessionWork(sessionId: string): boolean {
+    return (
+      this.activeTurns.has(sessionId) ||
+      this.compactingSessions.has(sessionId) ||
+      this.resumingSessions.has(sessionId) ||
+      this.abortingTurns.has(sessionId) ||
+      this.forceStoppingSessions.has(sessionId)
+    )
+  }
+
   getActiveTurnSnapshot(
     sessionId: string
   ): { startedAt: number; toolCalls: NonNullable<ChatMessage['toolCalls']> } | null {
@@ -1423,6 +1433,7 @@ export class TurnExecutionService {
         this.deps.turnWatchdog.endTurn(session.id)
       }
       if (this.activeTurns.get(session.id) !== turnBuffer) {
+        this.releaseTurnBufferPayload(turnBuffer)
         void this.deps
           .finalizeTurnBaselines(session.id, {
             interrupted: Boolean(turnBuffer.aborted || turnBuffer.errorEmitted),
@@ -1437,6 +1448,17 @@ export class TurnExecutionService {
   }
 
   // ---------------- Finalization, Abort, Force Stop & Compact ----------------
+
+  private releaseTurnBufferPayload(turn: ActiveTurnBuffer): void {
+    turn.text = ''
+    turn.thinking = ''
+    turn.steps = []
+    turn.stepsExplanation = undefined
+    turn.focus = undefined
+    turn.questions = []
+    turn.toolCalls = []
+    turn.warnings = []
+  }
 
   private resolveRecordedModel(
     session: Session,
@@ -1655,6 +1677,9 @@ export class TurnExecutionService {
       if (this.activeTurns.get(sessionId) === turn && (turn.settled || !turn.aborted)) {
         this.activeTurns.delete(sessionId)
       }
+      // Drop heavy streaming payload fields immediately once persisted so idle CLI
+      // subprocess callbacks cannot retain megabytes of last-turn text/thinking/toolCalls.
+      this.releaseTurnBufferPayload(turn)
     }
 
     if (!this.deps.isDbClosed() && session && resolved.billable && project) {

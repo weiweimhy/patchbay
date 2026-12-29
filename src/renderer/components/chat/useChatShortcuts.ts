@@ -249,6 +249,7 @@ export function useChatShortcuts(params: UseChatShortcutsParams) {
     usePromptStashStore.getState().pruneSessions(validIds)
     useSideChatStore.getState().pruneMissingSessions(validIds)
     useSubagentPanelStore.getState().pruneMissingSessions(validIds)
+    useHandoffStore.getState().pruneSessions(validIds)
     useChatStore.getState().pruneSessions(validIds)
     const validProjectIds = new Set(useWorkspaceStore.getState().projects.map((p) => p.id))
     useWorkbenchStore.getState().pruneEntities(validProjectIds, validIds)

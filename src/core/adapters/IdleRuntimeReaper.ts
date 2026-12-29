@@ -1,6 +1,104 @@
 export const DEFAULT_IDLE_SESSION_TTL_MS = 10 * 60 * 1000
 export const DEFAULT_MAX_IDLE_SESSIONS = 3
+export const DEFAULT_MAX_GLOBAL_IDLE_SESSIONS = 3
 export const DEFAULT_IDLE_SWEEP_INTERVAL_MS = 60 * 1000
+export const DEFAULT_MAX_SESSION_TOMBSTONES = 512
+
+/**
+ * Bounds long-lived per-session tombstone/sequence Maps (e.g. closedGenerations, promptSeq)
+ * by evicting the oldest inactive keys once size exceeds `maxEntries`, while never evicting
+ * currently live/protected sessions.
+ */
+export function pruneInactiveMapEntries<T>(
+  map: Map<string, T>,
+  isProtected: (key: string) => boolean,
+  maxEntries = DEFAULT_MAX_SESSION_TOMBSTONES
+): number {
+  if (map.size <= maxEntries) return 0
+  let removed = 0
+  for (const key of map.keys()) {
+    if (map.size <= maxEntries) break
+    if (isProtected(key)) continue
+    map.delete(key)
+    removed += 1
+  }
+  return removed
+}
+
+export interface SharedIdleRuntimePoolOptions {
+  /** Maximum total idle CLI subprocesses kept warm across all registered adapters (LRU). < 0 or Infinity disables. */
+  maxGlobalIdleSessions?: number
+}
+
+/**
+ * Coordinates a shared global idle subprocess cap across multiple engine adapters
+ * (e.g. Agy + Codex + WorkBuddy) so per-engine caps do not multiply resident CLI memory.
+ */
+export class SharedIdleRuntimePool {
+  private readonly maxGlobalIdleSessions: number
+  private readonly reapers = new Set<IdleRuntimeReaper>()
+  private sweeping = false
+
+  constructor(options: SharedIdleRuntimePoolOptions = {}) {
+    const maxIdle = options.maxGlobalIdleSessions ?? DEFAULT_MAX_GLOBAL_IDLE_SESSIONS
+    this.maxGlobalIdleSessions =
+      Number.isFinite(maxIdle) && maxIdle >= 0 ? Math.floor(maxIdle) : Infinity
+  }
+
+  register(reaper: IdleRuntimeReaper): void {
+    this.reapers.add(reaper)
+  }
+
+  unregister(reaper: IdleRuntimeReaper): void {
+    this.reapers.delete(reaper)
+  }
+
+  /**
+   * Sweeps unprotected idle sessions across all registered reapers in global LRU order
+   * whenever the combined idle count exceeds maxGlobalIdleSessions.
+   */
+  sweepGlobal(preserve?: { reaper: IdleRuntimeReaper; sessionId: string }): Array<{
+    reaper: IdleRuntimeReaper
+    sessionId: string
+  }> {
+    if (this.sweeping || !Number.isFinite(this.maxGlobalIdleSessions)) return []
+    this.sweeping = true
+    try {
+      const candidates: Array<{
+        reaper: IdleRuntimeReaper
+        sessionId: string
+        lastActive: number
+      }> = []
+      for (const reaper of this.reapers) {
+        for (const c of reaper.collectIdleCandidates()) {
+          candidates.push({ reaper, sessionId: c.sessionId, lastActive: c.lastActive })
+        }
+      }
+      const overflow = candidates.length - this.maxGlobalIdleSessions
+      if (overflow <= 0) return []
+      candidates.sort((a, b) => a.lastActive - b.lastActive)
+      const evicted: Array<{ reaper: IdleRuntimeReaper; sessionId: string }> = []
+      let evictedCount = 0
+      for (const target of candidates) {
+        if (evictedCount >= overflow) break
+        if (preserve && target.reaper === preserve.reaper && target.sessionId === preserve.sessionId) {
+          continue
+        }
+        if (target.reaper.evictSession(target.sessionId)) {
+          evicted.push({ reaper: target.reaper, sessionId: target.sessionId })
+          evictedCount += 1
+        }
+      }
+      return evicted
+    } finally {
+      this.sweeping = false
+    }
+  }
+
+  clear(): void {
+    this.reapers.clear()
+  }
+}
 
 export interface IdleRuntimeReaperOptions {
   /** Idle timeout in ms before an inactive session subprocess is evicted. <= 0 or Infinity disables TTL eviction. */
@@ -11,6 +109,8 @@ export interface IdleRuntimeReaperOptions {
   sweepIntervalMs?: number
   /** Clock provider for deterministic testing. */
   now?: () => number
+  /** Optional cross-adapter pool enforcing a shared global idle subprocess cap. */
+  sharedPool?: SharedIdleRuntimePool
   /** Lists all session IDs that currently hold a live runtime. */
   listSessionIds: () => Iterable<string>
   /** Returns true when a session must NOT be evicted (active turn, pending approval/question, starting). */
@@ -20,7 +120,7 @@ export interface IdleRuntimeReaperOptions {
 }
 
 /**
- * Bounded LRU + TTL reaper for per-session CLI subprocesses (agy acp / codex app-server).
+ * Bounded LRU + TTL reaper for per-session CLI subprocesses (agy acp / codex app-server / workbuddy acp).
  * Keeps active/pending sessions untouched while preventing dozens of idle subprocesses from accumulating.
  */
 export class IdleRuntimeReaper {
@@ -44,6 +144,7 @@ export class IdleRuntimeReaper {
       Number.isFinite(interval) && interval > 0 ? Math.max(50, Math.floor(interval)) : DEFAULT_IDLE_SWEEP_INTERVAL_MS
 
     this.now = options.now ?? (() => Date.now())
+    this.options.sharedPool?.register(this)
   }
 
   touch(sessionId: string): void {
@@ -60,10 +161,10 @@ export class IdleRuntimeReaper {
   }
 
   /**
-   * Sweeps both TTL-expired idle sessions and LRU overflow beyond maxIdleSessions.
-   * Returns evicted session IDs in eviction order.
+   * Collects currently live, unprotected idle sessions with their last-active timestamps.
+   * Used both by local sweep and by SharedIdleRuntimePool for cross-adapter LRU eviction.
    */
-  sweep(): string[] {
+  collectIdleCandidates(): Array<{ sessionId: string; lastActive: number }> {
     if (this.stopped) return []
     const currentNow = this.now()
     const liveIds = new Set<string>(this.options.listSessionIds())
@@ -90,37 +191,71 @@ export class IdleRuntimeReaper {
       }
       idleCandidates.push({ sessionId, lastActive: ts })
     }
+    return idleCandidates
+  }
 
-    if (idleCandidates.length === 0) return []
+  /**
+   * Evicts a single unprotected session immediately (used by local and shared-pool sweeps).
+   */
+  evictSession(sessionId: string): boolean {
+    if (this.stopped || this.options.isProtected(sessionId)) return false
+    this.lastActiveAt.delete(sessionId)
+    this.options.onEvict(sessionId)
+    return true
+  }
 
-    // Oldest idle first for deterministic TTL + LRU eviction.
-    idleCandidates.sort((a, b) => a.lastActive - b.lastActive)
+  /**
+   * Sweeps both TTL-expired idle sessions and LRU overflow beyond maxIdleSessions,
+   * then enforces the shared cross-adapter pool cap if attached.
+   * When `preserveSessionId` is provided, that session is counted toward capacity
+   * (so older idle sessions are evicted immediately) without evicting the preserved session itself.
+   * Returns locally evicted session IDs in eviction order.
+   */
+  sweep(preserveSessionId?: string): string[] {
+    if (this.stopped) return []
+    const currentNow = this.now()
+    const idleCandidates = this.collectIdleCandidates()
+    const evicted: string[] = []
 
-    const toEvict = new Set<string>()
+    if (idleCandidates.length > 0) {
+      // Oldest idle first for deterministic TTL + LRU eviction.
+      idleCandidates.sort((a, b) => a.lastActive - b.lastActive)
 
-    if (Number.isFinite(this.idleTtlMs)) {
-      for (const candidate of idleCandidates) {
-        if (currentNow - candidate.lastActive >= this.idleTtlMs) {
+      const toEvict = new Set<string>()
+
+      if (Number.isFinite(this.idleTtlMs)) {
+        for (const candidate of idleCandidates) {
+          if (preserveSessionId && candidate.sessionId === preserveSessionId) continue
+          if (currentNow - candidate.lastActive >= this.idleTtlMs) {
+            toEvict.add(candidate.sessionId)
+          }
+        }
+      }
+
+      if (Number.isFinite(this.maxIdleSessions)) {
+        const remaining = idleCandidates.filter((c) => !toEvict.has(c.sessionId))
+        const overflow = remaining.length - this.maxIdleSessions
+        let added = 0
+        for (const candidate of remaining) {
+          if (added >= overflow) break
+          if (preserveSessionId && candidate.sessionId === preserveSessionId) continue
           toEvict.add(candidate.sessionId)
+          added += 1
+        }
+      }
+
+      for (const sessionId of toEvict) {
+        if (this.stopped) break
+        if (this.evictSession(sessionId)) {
+          evicted.push(sessionId)
         }
       }
     }
 
-    if (Number.isFinite(this.maxIdleSessions)) {
-      const remaining = idleCandidates.filter((c) => !toEvict.has(c.sessionId))
-      const overflow = remaining.length - this.maxIdleSessions
-      for (let i = 0; i < overflow; i += 1) {
-        toEvict.add(remaining[i].sessionId)
-      }
-    }
-
-    const evicted: string[] = []
-    for (const sessionId of toEvict) {
-      if (this.stopped) break
-      if (this.options.isProtected(sessionId)) continue
-      this.lastActiveAt.delete(sessionId)
-      evicted.push(sessionId)
-      this.options.onEvict(sessionId)
+    if (!this.stopped) {
+      this.options.sharedPool?.sweepGlobal(
+        preserveSessionId ? { reaper: this, sessionId: preserveSessionId } : undefined
+      )
     }
 
     return evicted
@@ -128,6 +263,7 @@ export class IdleRuntimeReaper {
 
   stop(): void {
     this.stopped = true
+    this.options.sharedPool?.unregister(this)
     this.clearTimer()
     this.lastActiveAt.clear()
   }

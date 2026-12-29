@@ -19,6 +19,7 @@ import {
 import type { WsConnectionState } from '@shared/gateway'
 import { decodeApprovalCountSig, encodeApprovalCountSig } from '@shared/runtimeGuards'
 import { useChatStore } from '../stores/chatStore'
+import { useHandoffStore } from '../stores/handoffStore'
 import { useFollowUpQueueStore } from '../utils/followUpQueueStore'
 import { usePromptStashStore } from '../utils/promptStashStore'
 import { useWorkbenchStore } from '../stores/workbenchStore'
@@ -172,6 +173,7 @@ export const MobilePwaShell: React.FC<MobilePwaShellProps> = ({
     const validProjectIds = new Set(projects.map((p) => p.id))
     useFollowUpQueueStore.getState().pruneSessions(validIds)
     usePromptStashStore.getState().pruneSessions(validIds)
+    useHandoffStore.getState().pruneSessions(validIds)
     useChatStore.getState().pruneSessions(validIds)
     useWorkbenchStore.getState().pruneEntities(validProjectIds, validIds)
   }, [projects, sessions])

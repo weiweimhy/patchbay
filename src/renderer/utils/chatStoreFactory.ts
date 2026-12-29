@@ -300,10 +300,17 @@ export interface ChatStoreDeps {
     >
   refreshWorkspace: () => Promise<void>
   maxCachedMessageSessions?: number
+  /**
+   * Optional predicate controlling whether background control events (turn.completed / error / checkpoint.created)
+   * should immediately pull persisted messages via loadSession(sessionId). Defaults to true when omitted.
+   */
+  shouldSyncSession?: (sessionId: string) => boolean
 }
 
 export function createChatStore(deps: ChatStoreDeps) {
   const { transport, refreshWorkspace } = deps
+  const shouldSyncSession = (sessionId: string): boolean =>
+    deps.shouldSyncSession ? deps.shouldSyncSession(sessionId) : true
   const maxCachedMessageSessions = Math.max(
     1,
     deps.maxCachedMessageSessions ?? DEFAULT_MAX_CACHED_MESSAGE_SESSIONS
@@ -319,6 +326,7 @@ export function createChatStore(deps: ChatStoreDeps) {
   const localSendErrorBySession = new Set<string>()
   const toolTimingBySession = new Map<string, Record<string, ToolTimingRecord>>()
 
+  const MAX_TOOL_TIMING_ENTRIES_PER_SESSION = 200
   const recordToolTiming = (
     sessionId: string,
     callId: string,
@@ -345,6 +353,27 @@ export function createChatStore(deps: ChatStoreDeps) {
           status === 'done' || status === 'error'
             ? existing.completedAt ?? eventTs
             : undefined
+      }
+    }
+    const keys = Object.keys(map)
+    if (keys.length > MAX_TOOL_TIMING_ENTRIES_PER_SESSION) {
+      let overflow = keys.length - MAX_TOOL_TIMING_ENTRIES_PER_SESSION
+      // First evict oldest completed tool records so active running tasks keep accurate start times
+      for (const key of keys) {
+        if (overflow <= 0) break
+        if (key === callId) continue
+        if (map[key]?.completedAt !== undefined) {
+          delete map[key]
+          overflow -= 1
+        }
+      }
+      if (overflow > 0) {
+        for (const key of Object.keys(map)) {
+          if (overflow <= 0) break
+          if (key === callId) continue
+          delete map[key]
+          overflow -= 1
+        }
       }
     }
   }
@@ -616,6 +645,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       collect(state.compactedContextStaleBySession)
       collect(state.compactErrorBySession)
       collect(state.errorBySession)
+      collect(state.sessionLoadErrorBySession)
       collect(state.recoverableErrorBySession)
       collect(state.stalledBySession)
       collect(state.supportsSteerBySession)
@@ -989,6 +1019,20 @@ export function createChatStore(deps: ChatStoreDeps) {
     handleEnvelopes(envelopes) {
       if (!envelopes || envelopes.length === 0) return
 
+      let unsyncedPendingQuestionSessions: Set<string> | null = null
+      let unsyncedBackgroundTasksBySession: Map<string, SessionBackgroundTask[]> | null = null
+
+      const dropCachedMessagesPatch = (
+        state: ChatState,
+        sessionId: string
+      ): Partial<ChatState> => {
+        messageCacheOrder.delete(sessionId)
+        if (!(sessionId in state.messagesBySession)) return {}
+        const nextMessages = { ...state.messagesBySession }
+        delete nextMessages[sessionId]
+        return { messagesBySession: nextMessages }
+      }
+
       const computeEnvelopePatch = (
         state: ChatState,
         envelope: EventEnvelope
@@ -1031,9 +1075,13 @@ export function createChatStore(deps: ChatStoreDeps) {
             if (event.messagesRewound) {
               bumpApprovalVersion(sessionId)
               bumpMessageVersion(sessionId)
-              void get().loadSession(sessionId).catch(() => undefined)
+              const willSync = shouldSyncSession(sessionId)
+              if (willSync) {
+                void get().loadSession(sessionId).catch(() => undefined)
+              }
               return {
                 lastSeqBySession: nextLastSeq,
+                ...(willSync ? {} : dropCachedMessagesPatch(state, sessionId)),
                 modelsBySession: nextModels,
                 rateLimitBySession: nextRate,
                 liveUsageBySession: { ...state.liveUsageBySession, [sessionId]: undefined },
@@ -1440,32 +1488,36 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           }
           case 'checkpoint.created': {
-            const syncRequest = generation
-            const snapshotVer = snapshotVersions.get(sessionId)
-            const loadPromise = get().loadSession(sessionId)
-            const expectedLoadSeq = loadSeqBySession.get(sessionId)
-            void loadPromise.catch((err) => {
-              if (
-                syncRequest !== generation ||
-                loadSeqBySession.get(sessionId) !== expectedLoadSeq ||
-                snapshotVersions.get(sessionId) !== snapshotVer
-              ) {
-                return
-              }
-              const reason = err instanceof Error ? err.message : String(err)
-              set((cur) => ({
-                sessionLoadErrorBySession: {
-                  ...cur.sessionLoadErrorBySession,
-                  [sessionId]: `同步压缩检查点失败：${reason}`
-                },
-                errorBySession: {
-                  ...cur.errorBySession,
-                  [sessionId]: `同步压缩检查点失败：${reason}`
+            const willSync = shouldSyncSession(sessionId)
+            if (willSync) {
+              const syncRequest = generation
+              const snapshotVer = snapshotVersions.get(sessionId)
+              const loadPromise = get().loadSession(sessionId)
+              const expectedLoadSeq = loadSeqBySession.get(sessionId)
+              void loadPromise.catch((err) => {
+                if (
+                  syncRequest !== generation ||
+                  loadSeqBySession.get(sessionId) !== expectedLoadSeq ||
+                  snapshotVersions.get(sessionId) !== snapshotVer
+                ) {
+                  return
                 }
-              }))
-            })
+                const reason = err instanceof Error ? err.message : String(err)
+                set((cur) => ({
+                  sessionLoadErrorBySession: {
+                    ...cur.sessionLoadErrorBySession,
+                    [sessionId]: `同步压缩检查点失败：${reason}`
+                  },
+                  errorBySession: {
+                    ...cur.errorBySession,
+                    [sessionId]: `同步压缩检查点失败：${reason}`
+                  }
+                }))
+              })
+            }
             return {
               lastSeqBySession: nextLastSeq,
+              ...(willSync ? {} : dropCachedMessagesPatch(state, sessionId)),
               liveUsageBySession: { ...state.liveUsageBySession, [sessionId]: undefined },
               compactedContextStaleBySession: {
                 ...state.compactedContextStaleBySession,
@@ -1474,8 +1526,6 @@ export function createChatStore(deps: ChatStoreDeps) {
             }
           }
           case 'turn.completed': {
-            const syncRequest = generation
-            const snapshotVer = snapshotVersions.get(sessionId)
             const completedStreamSnapshot = state.streamingBySession[sessionId]
             const completedAt = resolveEnvelopeTimestamp(envelope.timestamp)
             const completedSpeed = finalizeTurnSpeedRecord({
@@ -1484,94 +1534,124 @@ export function createChatStore(deps: ChatStoreDeps) {
               turnStartedAt: state.turnStartedAtBySession[sessionId],
               completedAt
             })
-            const loadPromise = get().loadSession(sessionId)
-            const expectedLoadSeq = loadSeqBySession.get(sessionId)
-            void loadPromise.catch((err) => {
-              if (
-                syncRequest !== generation ||
-                loadSeqBySession.get(sessionId) !== expectedLoadSeq ||
-                snapshotVersions.get(sessionId) !== snapshotVer
-              ) {
-                return
-              }
-              const reason = err instanceof Error ? err.message : String(err)
-              const syncErrorMessage = `回合已完成，但同步持久化消息失败（可重新加载会话重试）：${reason}`
-              set((cur) => {
-                // Do not overwrite if a newer turn has already started
-                if (cur.sendingBySession[sessionId] || cur.streamingBySession[sessionId]) {
+            const willSync = shouldSyncSession(sessionId)
+            if (willSync) {
+              const syncRequest = generation
+              const snapshotVer = snapshotVersions.get(sessionId)
+              const loadPromise = get().loadSession(sessionId)
+              const expectedLoadSeq = loadSeqBySession.get(sessionId)
+              void loadPromise.catch((err) => {
+                if (
+                  syncRequest !== generation ||
+                  loadSeqBySession.get(sessionId) !== expectedLoadSeq ||
+                  snapshotVersions.get(sessionId) !== snapshotVer
+                ) {
+                  return
+                }
+                const reason = err instanceof Error ? err.message : String(err)
+                const syncErrorMessage = `回合已完成，但同步持久化消息失败（可重新加载会话重试）：${reason}`
+                set((cur) => {
+                  // Do not overwrite if a newer turn has already started
+                  if (cur.sendingBySession[sessionId] || cur.streamingBySession[sessionId]) {
+                    return {
+                      sessionLoadErrorBySession: {
+                        ...cur.sessionLoadErrorBySession,
+                        [sessionId]: syncErrorMessage
+                      }
+                    }
+                  }
+                  const hasSnapshotContent = Boolean(
+                    completedStreamSnapshot &&
+                      (completedStreamSnapshot.text.trim() ||
+                        completedStreamSnapshot.thinking.trim() ||
+                        completedStreamSnapshot.steps.length > 0 ||
+                        completedStreamSnapshot.toolCalls.length > 0 ||
+                        completedStreamSnapshot.questions.length > 0)
+                  )
+                  const fallbackId = `unsynced-turn-${event.turnId || completedAt}`
+                  const existingMessages = cur.messagesBySession[sessionId] ?? []
+                  const nextMessages =
+                    hasSnapshotContent &&
+                    completedStreamSnapshot &&
+                    !existingMessages.some((m) => m.id === fallbackId)
+                      ? [
+                          ...existingMessages,
+                          {
+                            id: fallbackId,
+                            sessionId,
+                            role: 'assistant' as const,
+                            content: completedStreamSnapshot.text,
+                            thinking: completedStreamSnapshot.thinking || undefined,
+                            steps:
+                              completedStreamSnapshot.steps.length > 0
+                                ? completedStreamSnapshot.steps
+                                : undefined,
+                            stepsExplanation:
+                              completedStreamSnapshot.steps.length > 0
+                                ? completedStreamSnapshot.stepsExplanation
+                                : undefined,
+                            questions:
+                              completedStreamSnapshot.questions.length > 0
+                                ? completedStreamSnapshot.questions
+                                : undefined,
+                            toolCalls:
+                              completedStreamSnapshot.toolCalls.length > 0
+                                ? completedStreamSnapshot.toolCalls
+                                : undefined,
+                            warnings: [
+                              ...completedStreamSnapshot.warnings,
+                              '本条回复暂未完成历史同步，已保留流式快照；点击「重新同步」或刷新会话后将拉取持久化记录。'
+                            ],
+                            usage: event.usage,
+                            createdAt: completedAt
+                          }
+                        ]
+                      : existingMessages
                   return {
+                    messagesBySession:
+                      nextMessages !== existingMessages
+                        ? { ...cur.messagesBySession, [sessionId]: nextMessages }
+                        : cur.messagesBySession,
                     sessionLoadErrorBySession: {
                       ...cur.sessionLoadErrorBySession,
                       [sessionId]: syncErrorMessage
+                    },
+                    errorBySession: {
+                      ...cur.errorBySession,
+                      [sessionId]: syncErrorMessage
                     }
                   }
-                }
-                const hasSnapshotContent = Boolean(
-                  completedStreamSnapshot &&
-                    (completedStreamSnapshot.text.trim() ||
-                      completedStreamSnapshot.thinking.trim() ||
-                      completedStreamSnapshot.steps.length > 0 ||
-                      completedStreamSnapshot.toolCalls.length > 0 ||
-                      completedStreamSnapshot.questions.length > 0)
-                )
-                const fallbackId = `unsynced-turn-${event.turnId || completedAt}`
-                const existingMessages = cur.messagesBySession[sessionId] ?? []
-                const nextMessages =
-                  hasSnapshotContent &&
-                  completedStreamSnapshot &&
-                  !existingMessages.some((m) => m.id === fallbackId)
-                    ? [
-                        ...existingMessages,
-                        {
-                          id: fallbackId,
-                          sessionId,
-                          role: 'assistant' as const,
-                          content: completedStreamSnapshot.text,
-                          thinking: completedStreamSnapshot.thinking || undefined,
-                          steps:
-                            completedStreamSnapshot.steps.length > 0
-                              ? completedStreamSnapshot.steps
-                              : undefined,
-                          stepsExplanation:
-                            completedStreamSnapshot.steps.length > 0
-                              ? completedStreamSnapshot.stepsExplanation
-                              : undefined,
-                          questions:
-                            completedStreamSnapshot.questions.length > 0
-                              ? completedStreamSnapshot.questions
-                              : undefined,
-                          toolCalls:
-                            completedStreamSnapshot.toolCalls.length > 0
-                              ? completedStreamSnapshot.toolCalls
-                              : undefined,
-                          warnings: [
-                            ...completedStreamSnapshot.warnings,
-                            '本条回复暂未完成历史同步，已保留流式快照；点击「重新同步」或刷新会话后将拉取持久化记录。'
-                          ],
-                          usage: event.usage,
-                          createdAt: completedAt
-                        }
-                      ]
-                    : existingMessages
-                return {
-                  messagesBySession:
-                    nextMessages !== existingMessages
-                      ? { ...cur.messagesBySession, [sessionId]: nextMessages }
-                      : cur.messagesBySession,
-                  sessionLoadErrorBySession: {
-                    ...cur.sessionLoadErrorBySession,
-                    [sessionId]: syncErrorMessage
-                  },
-                  errorBySession: {
-                    ...cur.errorBySession,
-                    [sessionId]: syncErrorMessage
-                  }
-                }
+                })
               })
-            })
+            } else {
+              const stopLower = event.stopReason.toLowerCase()
+              const isFailedOrCancelled =
+                stopLower === 'failed' ||
+                stopLower === 'error' ||
+                stopLower === 'cancelled' ||
+                stopLower === 'canceled' ||
+                stopLower === 'interrupted'
+              if (!isFailedOrCancelled && (completedStreamSnapshot?.questions?.length ?? 0) > 0) {
+                if (!unsyncedPendingQuestionSessions) unsyncedPendingQuestionSessions = new Set()
+                unsyncedPendingQuestionSessions.add(sessionId)
+              }
+              const derivedTasks = recomputeSessionBackgroundTasks(
+                sessionId,
+                state.messagesBySession[sessionId],
+                completedStreamSnapshot,
+                false
+              )
+              if (derivedTasks.length > 0) {
+                if (!unsyncedBackgroundTasksBySession) {
+                  unsyncedBackgroundTasksBySession = new Map()
+                }
+                unsyncedBackgroundTasksBySession.set(sessionId, derivedTasks)
+              }
+            }
             void refreshWorkspace().catch(() => undefined)
             return {
               lastSeqBySession: nextLastSeq,
+              ...(willSync ? {} : dropCachedMessagesPatch(state, sessionId)),
               ...clearStallIfNeeded,
               sendingBySession: { ...state.sendingBySession, [sessionId]: false },
               turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
@@ -1603,92 +1683,109 @@ export function createChatStore(deps: ChatStoreDeps) {
               // Preserve non-fatal turn error banner while converging persisted messages via loadSession
               localSendErrorBySession.add(sessionId)
             }
-            const syncRequest = generation
-            const snapshotVer = snapshotVersions.get(sessionId)
-            const interruptedStreamSnapshot = state.streamingBySession[sessionId]
-            const interruptedAt = resolveEnvelopeTimestamp(envelope.timestamp)
-            const loadPromise = get().loadSession(sessionId)
-            const expectedLoadSeq = loadSeqBySession.get(sessionId)
-            void loadPromise.catch((err) => {
-              if (
-                syncRequest !== generation ||
-                loadSeqBySession.get(sessionId) !== expectedLoadSeq ||
-                snapshotVersions.get(sessionId) !== snapshotVer
-              ) {
-                return
-              }
-              const reason = err instanceof Error ? err.message : String(err)
-              const syncErrorMessage = `同步历史消息失败：${reason}`
-              set((cur) => {
-                if (cur.sendingBySession[sessionId] || cur.streamingBySession[sessionId]) {
+            const willSync = shouldSyncSession(sessionId)
+            if (willSync) {
+              const syncRequest = generation
+              const snapshotVer = snapshotVersions.get(sessionId)
+              const interruptedStreamSnapshot = state.streamingBySession[sessionId]
+              const interruptedAt = resolveEnvelopeTimestamp(envelope.timestamp)
+              const loadPromise = get().loadSession(sessionId)
+              const expectedLoadSeq = loadSeqBySession.get(sessionId)
+              void loadPromise.catch((err) => {
+                if (
+                  syncRequest !== generation ||
+                  loadSeqBySession.get(sessionId) !== expectedLoadSeq ||
+                  snapshotVersions.get(sessionId) !== snapshotVer
+                ) {
+                  return
+                }
+                const reason = err instanceof Error ? err.message : String(err)
+                const syncErrorMessage = `同步历史消息失败：${reason}`
+                set((cur) => {
+                  if (cur.sendingBySession[sessionId] || cur.streamingBySession[sessionId]) {
+                    return {
+                      sessionLoadErrorBySession: {
+                        ...cur.sessionLoadErrorBySession,
+                        [sessionId]: syncErrorMessage
+                      }
+                    }
+                  }
+                  const hasSnapshotContent = Boolean(
+                    interruptedStreamSnapshot &&
+                      (interruptedStreamSnapshot.text.trim() ||
+                        interruptedStreamSnapshot.thinking.trim() ||
+                        interruptedStreamSnapshot.steps.length > 0 ||
+                        interruptedStreamSnapshot.toolCalls.length > 0 ||
+                        interruptedStreamSnapshot.questions.length > 0)
+                  )
+                  const fallbackId = `unsynced-err-${envelope.seq || interruptedAt}`
+                  const existingMessages = cur.messagesBySession[sessionId] ?? []
+                  const nextMessages =
+                    hasSnapshotContent &&
+                    interruptedStreamSnapshot &&
+                    !existingMessages.some((m) => m.id === fallbackId)
+                      ? [
+                          ...existingMessages,
+                          {
+                            id: fallbackId,
+                            sessionId,
+                            role: 'assistant' as const,
+                            content: interruptedStreamSnapshot.text,
+                            thinking: interruptedStreamSnapshot.thinking || undefined,
+                            steps:
+                              interruptedStreamSnapshot.steps.length > 0
+                                ? interruptedStreamSnapshot.steps
+                                : undefined,
+                            stepsExplanation:
+                              interruptedStreamSnapshot.steps.length > 0
+                                ? interruptedStreamSnapshot.stepsExplanation
+                                : undefined,
+                            questions:
+                              interruptedStreamSnapshot.questions.length > 0
+                                ? interruptedStreamSnapshot.questions
+                                : undefined,
+                            toolCalls:
+                              interruptedStreamSnapshot.toolCalls.length > 0
+                                ? interruptedStreamSnapshot.toolCalls
+                                : undefined,
+                            warnings: [
+                              ...interruptedStreamSnapshot.warnings,
+                              '本回合中断且暂未完成历史同步，已保留流式部分内容；点击「重新同步」或刷新会话后将拉取持久化记录。'
+                            ],
+                            createdAt: interruptedAt
+                          }
+                        ]
+                      : existingMessages
                   return {
+                    messagesBySession:
+                      nextMessages !== existingMessages
+                        ? { ...cur.messagesBySession, [sessionId]: nextMessages }
+                        : cur.messagesBySession,
                     sessionLoadErrorBySession: {
                       ...cur.sessionLoadErrorBySession,
                       [sessionId]: syncErrorMessage
                     }
                   }
-                }
-                const hasSnapshotContent = Boolean(
-                  interruptedStreamSnapshot &&
-                    (interruptedStreamSnapshot.text.trim() ||
-                      interruptedStreamSnapshot.thinking.trim() ||
-                      interruptedStreamSnapshot.steps.length > 0 ||
-                      interruptedStreamSnapshot.toolCalls.length > 0 ||
-                      interruptedStreamSnapshot.questions.length > 0)
-                )
-                const fallbackId = `unsynced-err-${envelope.seq || interruptedAt}`
-                const existingMessages = cur.messagesBySession[sessionId] ?? []
-                const nextMessages =
-                  hasSnapshotContent &&
-                  interruptedStreamSnapshot &&
-                  !existingMessages.some((m) => m.id === fallbackId)
-                    ? [
-                        ...existingMessages,
-                        {
-                          id: fallbackId,
-                          sessionId,
-                          role: 'assistant' as const,
-                          content: interruptedStreamSnapshot.text,
-                          thinking: interruptedStreamSnapshot.thinking || undefined,
-                          steps:
-                            interruptedStreamSnapshot.steps.length > 0
-                              ? interruptedStreamSnapshot.steps
-                              : undefined,
-                          stepsExplanation:
-                            interruptedStreamSnapshot.steps.length > 0
-                              ? interruptedStreamSnapshot.stepsExplanation
-                              : undefined,
-                          questions:
-                            interruptedStreamSnapshot.questions.length > 0
-                              ? interruptedStreamSnapshot.questions
-                              : undefined,
-                          toolCalls:
-                            interruptedStreamSnapshot.toolCalls.length > 0
-                              ? interruptedStreamSnapshot.toolCalls
-                              : undefined,
-                          warnings: [
-                            ...interruptedStreamSnapshot.warnings,
-                            '本回合中断且暂未完成历史同步，已保留流式部分内容；点击「重新同步」或刷新会话后将拉取持久化记录。'
-                          ],
-                          createdAt: interruptedAt
-                        }
-                      ]
-                    : existingMessages
-                return {
-                  messagesBySession:
-                    nextMessages !== existingMessages
-                      ? { ...cur.messagesBySession, [sessionId]: nextMessages }
-                      : cur.messagesBySession,
-                  sessionLoadErrorBySession: {
-                    ...cur.sessionLoadErrorBySession,
-                    [sessionId]: syncErrorMessage
-                  }
-                }
+                })
               })
-            })
+            } else {
+              const derivedTasks = recomputeSessionBackgroundTasks(
+                sessionId,
+                state.messagesBySession[sessionId],
+                state.streamingBySession[sessionId],
+                false
+              )
+              if (derivedTasks.length > 0) {
+                if (!unsyncedBackgroundTasksBySession) {
+                  unsyncedBackgroundTasksBySession = new Map()
+                }
+                unsyncedBackgroundTasksBySession.set(sessionId, derivedTasks)
+              }
+            }
             void refreshWorkspace().catch(() => undefined)
             return {
               lastSeqBySession: nextLastSeq,
+              ...(willSync ? {} : dropCachedMessagesPatch(state, sessionId)),
               ...clearStallIfNeeded,
               sendingBySession: { ...state.sendingBySession, [sessionId]: false },
               turnStartedAtBySession: { ...state.turnStartedAtBySession, [sessionId]: undefined },
@@ -1742,11 +1839,12 @@ export function createChatStore(deps: ChatStoreDeps) {
             nextPending = updatePendingQuestionMap(
               nextPending,
               sid,
-              computeSessionPendingQuestion(
-                state.messagesBySession[sid],
-                state.streamingBySession[sid],
-                Boolean(state.sendingBySession[sid])
-              )
+              Boolean(unsyncedPendingQuestionSessions?.has(sid)) ||
+                computeSessionPendingQuestion(
+                  state.messagesBySession[sid],
+                  state.streamingBySession[sid],
+                  Boolean(state.sendingBySession[sid])
+                )
             )
           }
           if (nextPending !== state.pendingQuestionBySession) {
@@ -1756,15 +1854,17 @@ export function createChatStore(deps: ChatStoreDeps) {
         if (backgroundTaskDirtySessions) {
           let nextBackground = state.backgroundTasksBySession
           for (const sid of backgroundTaskDirtySessions) {
+            const retained = unsyncedBackgroundTasksBySession?.get(sid)
             nextBackground = updateBackgroundTasksMap(
               nextBackground,
               sid,
-              recomputeSessionBackgroundTasks(
-                sid,
-                state.messagesBySession[sid],
-                state.streamingBySession[sid],
-                Boolean(state.sendingBySession[sid])
-              )
+              retained ??
+                recomputeSessionBackgroundTasks(
+                  sid,
+                  state.messagesBySession[sid],
+                  state.streamingBySession[sid],
+                  Boolean(state.sendingBySession[sid])
+                )
             )
           }
           if (nextBackground !== state.backgroundTasksBySession) {
@@ -1985,7 +2085,11 @@ export function createChatStore(deps: ChatStoreDeps) {
             }))
           }
         }
-        await Promise.allSettled([get().loadSession(input.sessionId), refreshWorkspace()])
+        if (shouldSyncSession(input.sessionId)) {
+          await Promise.allSettled([get().loadSession(input.sessionId), refreshWorkspace()])
+        } else {
+          await Promise.allSettled([refreshWorkspace()])
+        }
       }
       return true
     },

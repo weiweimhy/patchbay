@@ -40,6 +40,26 @@ interface DirtyPreimage {
   sha256: string | null
   /** Buffer = cached pre-turn file bytes; null = confirmed absent before turn; undefined = too large / unreadable */
   bytes: Buffer | null | undefined
+  /** Internal shared preimage pool key when `bytes` is reference-counted in `sharedPreimageByKey`. */
+  poolKey?: string
+}
+
+interface SharedPreimageEntry {
+  key: string
+  bytes: Buffer
+  sha256: string
+  refCount: number
+}
+
+export interface TurnBaselineTrackerOptions {
+  /** Global unique preimage Buffer memory budget across all concurrent turns (default 48 MiB). */
+  maxGlobalPreimageBytes?: number
+}
+
+export interface TurnPreimageStats {
+  activeOrigins: number
+  uniqueBuffers: number
+  totalUniqueBytes: number
 }
 
 interface RecordedTurnBaseline {
@@ -91,6 +111,7 @@ const SKIPPED_SCAN_DIRS = new Set([
 const MAX_NON_VCS_SCAN_FILES = 5000
 const MAX_PREIMAGE_FILE_BYTES = 2 * 1024 * 1024
 const MAX_PREIMAGE_TOTAL_BYTES = 16 * 1024 * 1024
+export const DEFAULT_MAX_GLOBAL_PREIMAGE_BYTES = 48 * 1024 * 1024
 
 function statFingerprint(stat: fs.BigIntStats): string {
   return `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`
@@ -208,12 +229,73 @@ export class TurnBaselineTracker {
   private readonly activeTokens = new Map<string, string | null>()
   private readonly activeSessionsByProject = new Map<string, Set<string>>()
   private readonly discoverQueues = new Map<string, Promise<void>>()
+  private readonly sharedPreimageByKey = new Map<string, SharedPreimageEntry>()
+  private readonly maxGlobalPreimageBytes: number
+  private globalPreimageBytes = 0
 
   constructor(
     private readonly vcs: VcsService,
     private readonly baselines: BaselineManager,
-    private readonly privateRoot: string
-  ) {}
+    private readonly privateRoot: string,
+    options: TurnBaselineTrackerOptions = {}
+  ) {
+    const cap = options.maxGlobalPreimageBytes
+    this.maxGlobalPreimageBytes =
+      cap === undefined
+        ? DEFAULT_MAX_GLOBAL_PREIMAGE_BYTES
+        : Number.isFinite(cap) && cap >= 0
+          ? Math.floor(cap)
+          : Infinity
+  }
+
+  getPreimageStats(): TurnPreimageStats {
+    return {
+      activeOrigins: this.origins.size,
+      uniqueBuffers: this.sharedPreimageByKey.size,
+      totalUniqueBytes: this.globalPreimageBytes
+    }
+  }
+
+  private buildPreimagePoolKey(absPath: string, statKey: string): string {
+    const normalizedPath = process.platform === 'win32' ? absPath.toLowerCase() : absPath
+    return `${normalizedPath}\0${statKey}`
+  }
+
+  private releasePreimage(pre: DirtyPreimage): void {
+    const key = pre.poolKey
+    if (!key) return
+    pre.poolKey = undefined
+    const entry = this.sharedPreimageByKey.get(key)
+    if (!entry) return
+    entry.refCount -= 1
+    if (entry.refCount <= 0) {
+      this.sharedPreimageByKey.delete(key)
+      this.globalPreimageBytes = Math.max(0, this.globalPreimageBytes - entry.bytes.length)
+    }
+  }
+
+  private releaseOriginResources(origin: TurnOrigin): void {
+    for (const pre of origin.dirtyPreimages.values()) {
+      this.releasePreimage(pre)
+    }
+    origin.dirtyPreimages.clear()
+    origin.files.clear()
+    origin.dirty.clear()
+    origin.svnUnversionedFiles.clear()
+    origin.touchedPathKeys.clear()
+    origin.touchedRelPaths.clear()
+    origin.recordedInTurn.clear()
+    origin.overlappingSiblings.clear()
+    origin.siblingTouchedPathKeys.clear()
+  }
+
+  private commitOrigin(id: string, origin: TurnOrigin): void {
+    const prev = this.origins.get(id)
+    if (prev && prev !== origin) {
+      this.releaseOriginResources(prev)
+    }
+    this.origins.set(id, origin)
+  }
 
   private async capturePreimage(
     projectRoot: string,
@@ -243,19 +325,64 @@ export class TurnBaselineTracker {
 
       const size = Number(stat.size)
       const statKey = statFingerprint(stat)
-      if (
-        Number.isFinite(size) &&
-        size <= MAX_PREIMAGE_FILE_BYTES &&
-        budget.totalBytes + size <= MAX_PREIMAGE_TOTAL_BYTES
-      ) {
-        const bytes = await fs.promises.readFile(absPath)
-        if (cancelled()) return null
-        budget.totalBytes += bytes.length
+      const poolKey = this.buildPreimagePoolKey(absPath, statKey)
+
+      // Zero-copy reuse when another active turn already holds an identical preimage Buffer.
+      const existing = this.sharedPreimageByKey.get(poolKey)
+      if (existing) {
+        existing.refCount += 1
         return {
           exists: true,
           statKey,
-          sha256: sha256(bytes),
-          bytes
+          sha256: existing.sha256,
+          bytes: existing.bytes,
+          poolKey
+        }
+      }
+
+      if (
+        Number.isFinite(size) &&
+        size <= MAX_PREIMAGE_FILE_BYTES &&
+        budget.totalBytes + size <= MAX_PREIMAGE_TOTAL_BYTES &&
+        this.globalPreimageBytes + size <= this.maxGlobalPreimageBytes
+      ) {
+        const bytes = await fs.promises.readFile(absPath)
+        if (cancelled()) return null
+
+        // Re-check pool in case a concurrent turn inserted the same preimage during readFile.
+        const raced = this.sharedPreimageByKey.get(poolKey)
+        if (raced) {
+          raced.refCount += 1
+          return {
+            exists: true,
+            statKey,
+            sha256: raced.sha256,
+            bytes: raced.bytes,
+            poolKey
+          }
+        }
+
+        if (
+          bytes.length <= MAX_PREIMAGE_FILE_BYTES &&
+          budget.totalBytes + bytes.length <= MAX_PREIMAGE_TOTAL_BYTES &&
+          this.globalPreimageBytes + bytes.length <= this.maxGlobalPreimageBytes
+        ) {
+          const digest = sha256(bytes)
+          this.sharedPreimageByKey.set(poolKey, {
+            key: poolKey,
+            bytes,
+            sha256: digest,
+            refCount: 1
+          })
+          budget.totalBytes += bytes.length
+          this.globalPreimageBytes += bytes.length
+          return {
+            exists: true,
+            statKey,
+            sha256: digest,
+            bytes,
+            poolKey
+          }
         }
       }
       return {
@@ -286,6 +413,7 @@ export class TurnBaselineTracker {
     this.activeTokens.set(id, turnToken)
 
     const removeIfStillOwner = () => {
+      this.releaseOriginResources(origin)
       if (this.activeTokens.get(id) === turnToken) {
         this.activeTokens.delete(id)
         this.removeActive(project.id, id)
@@ -340,123 +468,114 @@ export class TurnBaselineTracker {
     }
     linkOverlappingSiblings()
 
-    if (project.vcsType === 'none') {
-      const scan = await inventoryAsync(project, this.privateRoot, cancelled)
-      origin.files = scan.files
-      origin.complete = scan.complete
-      if (!cancelled()) {
-        const budget = { totalBytes: 0 }
-        for (const rec of this.baselines.listBaselines(id)) {
-          if (rec.status !== 'accepted' && rec.status !== 'reverted') continue
-          if (cancelled()) break
-          const pre = await this.capturePreimage(project.rootPath, rec.relPath, cancelled, budget)
-          if (pre) origin.dirtyPreimages.set(rec.relPath, pre)
-        }
-      }
-      if (!cancelled()) {
-        this.origins.set(id, origin)
-        linkOverlappingSiblings()
-      } else {
-        removeIfStillOwner()
-      }
-      return
+    let committed = false
+    const commitIfActive = () => {
+      this.commitOrigin(id, origin)
+      committed = true
+      linkOverlappingSiblings()
     }
 
     try {
-      origin.head = project.vcsType === 'git' ? await this.vcs.gitHead(project.rootPath) : null
-      if (cancelled()) {
-        removeIfStillOwner()
-        return
-      }
-      const changes = await this.vcs.getStatus(project.rootPath, project.vcsType)
-      if (cancelled()) {
-        removeIfStillOwner()
-        return
-      }
-      origin.reliableStatus = true
-      origin.complete = true
-      const budget = { totalBytes: 0 }
-      const unversionedBudget = { count: 0 }
-      for (const change of changes) {
-        for (const file of [change.relPath, change.origPath]) {
-          if (!file) continue
-          if (cancelled()) {
-            removeIfStillOwner()
-            return
-          }
-          try {
-            const { absPath, relPath } = resolveProjectFile(project.rootPath, file)
-            if (
-              project.vcsType === 'svn' &&
-              change.status === 'untracked' &&
-              file === change.relPath
-            ) {
-              let entryStat: fs.Stats | null = null
-              try {
-                entryStat = await fs.promises.lstat(absPath)
-              } catch {
-                entryStat = null
-              }
-              if (cancelled()) {
-                removeIfStillOwner()
-                return
-              }
-              if (entryStat?.isDirectory()) {
-                const scan = await collectFilesUnderDirAsync(
-                  project.rootPath,
-                  relPath,
-                  this.privateRoot,
-                  cancelled,
-                  unversionedBudget
-                )
-                if (!scan.complete) origin.svnUnversionedComplete = false
-                for (const subRel of scan.files) {
-                  if (cancelled()) {
-                    removeIfStillOwner()
-                    return
-                  }
-                  origin.svnUnversionedFiles.add(subRel)
-                  if (origin.dirty.has(subRel)) continue
-                  origin.dirty.add(subRel)
-                  if (this.baselines.hasPendingRecord(id, subRel)) continue
-                  const pre = await this.capturePreimage(project.rootPath, subRel, cancelled, budget)
-                  if (cancelled()) {
-                    removeIfStillOwner()
-                    return
-                  }
-                  if (pre) {
-                    origin.dirtyPreimages.set(subRel, pre)
-                  }
-                }
-                continue
-              }
-            }
-            if (origin.dirty.has(relPath)) continue
-            origin.dirty.add(relPath)
-            if (this.baselines.hasPendingRecord(id, relPath)) continue
-
-            const pre = await this.capturePreimage(project.rootPath, relPath, cancelled, budget)
-            if (cancelled()) {
-              removeIfStillOwner()
-              return
-            }
-            if (pre) {
-              origin.dirtyPreimages.set(relPath, pre)
-            }
-          } catch {
-            /* Unreadable dirty files have no trustworthy preimage. */
+      if (project.vcsType === 'none') {
+        const scan = await inventoryAsync(project, this.privateRoot, cancelled)
+        origin.files = scan.files
+        origin.complete = scan.complete
+        if (!cancelled()) {
+          const budget = { totalBytes: 0 }
+          for (const rec of this.baselines.listBaselines(id)) {
+            if (rec.status !== 'accepted' && rec.status !== 'reverted') continue
+            if (cancelled()) break
+            const pre = await this.capturePreimage(project.rootPath, rec.relPath, cancelled, budget)
+            if (pre) origin.dirtyPreimages.set(rec.relPath, pre)
           }
         }
+        if (!cancelled()) {
+          commitIfActive()
+        }
+        return
       }
-    } catch {
-      /* Missing status is never proof of a clean start. */
-    }
 
-    if (!cancelled()) {
-      this.origins.set(id, origin)
-      linkOverlappingSiblings()
-    } else {
-      removeIfStillOwner()
+      try {
+        origin.head = project.vcsType === 'git' ? await this.vcs.gitHead(project.rootPath) : null
+        if (cancelled()) return
+        const changes = await this.vcs.getStatus(project.rootPath, project.vcsType)
+        if (cancelled()) return
+        origin.reliableStatus = true
+        origin.complete = true
+        const budget = { totalBytes: 0 }
+        const unversionedBudget = { count: 0 }
+        for (const change of changes) {
+          for (const file of [change.relPath, change.origPath]) {
+            if (!file) continue
+            if (cancelled()) return
+            try {
+              const { absPath, relPath } = resolveProjectFile(project.rootPath, file)
+              if (
+                project.vcsType === 'svn' &&
+                change.status === 'untracked' &&
+                file === change.relPath
+              ) {
+                let entryStat: fs.Stats | null = null
+                try {
+                  entryStat = await fs.promises.lstat(absPath)
+                } catch {
+                  entryStat = null
+                }
+                if (cancelled()) return
+                if (entryStat?.isDirectory()) {
+                  const scan = await collectFilesUnderDirAsync(
+                    project.rootPath,
+                    relPath,
+                    this.privateRoot,
+                    cancelled,
+                    unversionedBudget
+                  )
+                  if (!scan.complete) origin.svnUnversionedComplete = false
+                  for (const subRel of scan.files) {
+                    if (cancelled()) return
+                    origin.svnUnversionedFiles.add(subRel)
+                    if (origin.dirty.has(subRel)) continue
+                    origin.dirty.add(subRel)
+                    if (this.baselines.hasPendingRecord(id, subRel)) continue
+                    const pre = await this.capturePreimage(
+                      project.rootPath,
+                      subRel,
+                      cancelled,
+                      budget
+                    )
+                    if (pre) {
+                      origin.dirtyPreimages.set(subRel, pre)
+                    }
+                    if (cancelled()) return
+                  }
+                  continue
+                }
+              }
+              if (origin.dirty.has(relPath)) continue
+              origin.dirty.add(relPath)
+              if (this.baselines.hasPendingRecord(id, relPath)) continue
+
+              const pre = await this.capturePreimage(project.rootPath, relPath, cancelled, budget)
+              if (pre) {
+                origin.dirtyPreimages.set(relPath, pre)
+              }
+              if (cancelled()) return
+            } catch {
+              /* Unreadable dirty files have no trustworthy preimage. */
+            }
+          }
+        }
+      } catch {
+        /* Missing status is never proof of a clean start. */
+      }
+
+      if (!cancelled()) {
+        commitIfActive()
+      }
+    } finally {
+      if (!committed) {
+        removeIfStillOwner()
+      }
     }
   }
 
@@ -1005,6 +1124,7 @@ export class TurnBaselineTracker {
     }
     if (origin) {
       this.removeActive(origin.project.id, id)
+      this.releaseOriginResources(origin)
     } else {
       for (const [projId, set] of this.activeSessionsByProject.entries()) {
         if (set.delete(id) && set.size === 0) this.activeSessionsByProject.delete(projId)
@@ -1018,10 +1138,15 @@ export class TurnBaselineTracker {
   }
 
   dispose(): void {
+    for (const origin of this.origins.values()) {
+      this.releaseOriginResources(origin)
+    }
     this.origins.clear()
     this.activeTokens.clear()
     this.activeSessionsByProject.clear()
     this.discoverQueues.clear()
+    this.sharedPreimageByKey.clear()
+    this.globalPreimageBytes = 0
   }
 
   private removeActive(projectId: string, sessionId: string): void {
