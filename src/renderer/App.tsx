@@ -998,6 +998,9 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
       if (!ws.probe || ws.probe.codex.available) {
         void chatStore.loadEngineModels('codex')
       }
+      if (ws.probe?.workbuddy?.available) {
+        void chatStore.loadEngineModels('workbuddy')
+      }
       const targetProjectId =
         launchParams.projectId && ws.projects.some((p) => p.id === launchParams.projectId)
           ? launchParams.projectId

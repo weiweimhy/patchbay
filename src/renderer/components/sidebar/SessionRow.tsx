@@ -319,9 +319,15 @@ const SessionRowInner: React.FC<SessionRowProps> = ({
         {!isRenaming && !statusMeta.badgeText && (
           <span
             className={`pill-engine ${s.engine}`}
-            title={s.engine === 'agy' ? 'Antigravity (AGY)' : 'Codex (CDX)'}
+            title={
+              s.engine === 'agy'
+                ? 'Antigravity (AGY)'
+                : s.engine === 'codex'
+                  ? 'Codex (CDX)'
+                  : 'WorkBuddy (WB)'
+            }
           >
-            {s.engine === 'agy' ? 'AGY' : 'CDX'}
+            {s.engine === 'agy' ? 'AGY' : s.engine === 'codex' ? 'CDX' : 'WB'}
           </span>
         )}
         {!isRenaming && s.pinned && (
@@ -513,7 +519,10 @@ const BoardSessionRowInner: React.FC<BoardSessionRowProps> = ({
         ) : (
           <span
             className="ellipsis board-session-title"
-            title={formatSidebarSessionTooltip(s, s.engine === 'agy' ? 'AGY' : 'CDX')}
+            title={formatSidebarSessionTooltip(
+              s,
+              s.engine === 'agy' ? 'AGY' : s.engine === 'codex' ? 'CDX' : 'WB'
+            )}
           >
             {s.title}
           </span>

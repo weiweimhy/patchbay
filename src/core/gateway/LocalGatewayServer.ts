@@ -5,7 +5,7 @@ import https from 'node:https'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import WebSocket, { WebSocketServer } from 'ws'
-import type { EngineId, UnifiedMode } from '@shared/events'
+import { isEngineId, type UnifiedMode } from '@shared/events'
 import type {
   GatewayAuthErrorCode, GatewayClientFrame, GatewayServerFrame, PairedDeviceInfo,
   RemoteAuditEntry, RemoteDeviceSecurityEvent, RemoteGatewayStatus
@@ -204,10 +204,6 @@ function send(ws: WebSocket, frame: GatewayServerFrame): void {
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function isEngineId(value: unknown): value is EngineId {
-  return value === 'agy' || value === 'codex'
 }
 
 function isUnifiedMode(value: unknown): value is UnifiedMode {
@@ -1044,7 +1040,7 @@ export class LocalGatewayServer {
       } else if (method === 'getSettings') {
         data = policyGuard.redactSettings(core.getSettings())
       } else if (method === 'probeEnvironment') {
-        data = await core.probeEnvironment()
+        data = policyGuard.redactProbeResult(await core.probeEnvironment(), core.getSettings())
       } else {
         await this.validateVcsOperandsAsync(method, args)
         if ((method === 'sendPrompt' || method === 'steerSession') && input.attachments != null) {

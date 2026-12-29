@@ -660,6 +660,7 @@ export const RunbookCenterModal: React.FC = () => {
                         >
                           <option value="agy">AGY</option>
                           <option value="codex">CODEX</option>
+                          <option value="workbuddy">WORKBUDDY</option>
                         </select>
                         <select
                           className="orch-select"

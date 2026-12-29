@@ -797,6 +797,7 @@ export const SettingsDraftProvider: React.FC<SettingsDraftProviderProps> = ({
         defaultModel: draft.defaultModel.trim() || null,
         defaultMode: draft.defaultMode,
         svnPath: draft.svnPath.trim() || null,
+        workbuddyPath: draft.workbuddyPath.trim() || null,
         confirmBeforeDeleteSession: draft.confirmBeforeDeleteSession,
         appearance: {
           colorMode: draft.colorMode,

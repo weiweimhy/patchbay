@@ -321,7 +321,9 @@ const SideChatMessageRow: React.FC<SideChatMessageRowProps> = React.memo(
           <span className={`msg-avatar ${engine}`}>
             <Bot size={11} />
           </span>
-          <strong>{engine === 'agy' ? 'Antigravity' : 'Codex'}</strong>
+          <strong>
+            {engine === 'agy' ? 'Antigravity' : engine === 'codex' ? 'Codex' : 'WorkBuddy'}
+          </strong>
         </div>
 
         {failedAnalysis.isFailedOrRateLimited && failedAnalysis.rootCauseSummary && (
@@ -1293,7 +1295,11 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
           </span>
           <strong className="side-chat-title">侧边聊天</strong>
           <span className={`badge ${mainSession.engine}`}>
-            {mainSession.engine === 'agy' ? 'AGY' : 'CDX'}
+            {mainSession.engine === 'agy'
+              ? 'AGY'
+              : mainSession.engine === 'codex'
+                ? 'CDX'
+                : 'WB'}
           </span>
           <button
             type="button"
@@ -1447,7 +1453,13 @@ export const SideChatDrawer: React.FC<SideChatDrawerProps> = ({
                   <span className={`msg-avatar ${mainSession.engine}`}>
                     <Loader2 size={11} className="spin" />
                   </span>
-                  <strong>{mainSession.engine === 'agy' ? 'Antigravity' : 'Codex'}</strong>
+                  <strong>
+                    {mainSession.engine === 'agy'
+                      ? 'Antigravity'
+                      : mainSession.engine === 'codex'
+                        ? 'Codex'
+                        : 'WorkBuddy'}
+                  </strong>
                   <span className="side-streaming-phase">
                     {creatingSession
                       ? '正在准备侧边上下文…'

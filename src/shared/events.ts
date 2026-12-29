@@ -1,6 +1,23 @@
 import type { PinnedSkillBinding, StagedAttachment } from './types'
 
-export type EngineId = 'agy' | 'codex'
+export const ENGINE_IDS = ['agy', 'codex', 'workbuddy'] as const
+
+export type EngineId = (typeof ENGINE_IDS)[number]
+
+export function isEngineId(value: unknown): value is EngineId {
+  return value === 'agy' || value === 'codex' || value === 'workbuddy'
+}
+
+export function formatEngineLabel(engine: EngineId): string {
+  switch (engine) {
+    case 'agy':
+      return 'AGY'
+    case 'codex':
+      return 'Codex'
+    case 'workbuddy':
+      return 'WorkBuddy'
+  }
+}
 
 export type UnifiedMode = 'read-only' | 'approve-edits' | 'auto' | 'turbo'
 

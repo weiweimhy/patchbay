@@ -31,7 +31,18 @@ const READ_ONLY_TOOL_NAMES = new Set([
   'read_resource',
   'command_status',
   'read_terminal',
-  'websearch'
+  'websearch',
+  'read',
+  'glob',
+  'grep',
+  'ls',
+  'webfetch',
+  'web_fetch',
+  'web_search',
+  'todoread',
+  'todowrite',
+  'todo_read',
+  'todo_write'
 ])
 
 const WRITE_TOOL_NAMES = new Set([
@@ -49,6 +60,11 @@ const WRITE_TOOL_NAMES = new Set([
   'patch_file',
   'str_replace_editor',
   'notebook_edit',
+  'notebookedit',
+  'edit',
+  'write',
+  'multiedit',
+  'multi_edit',
   'filechange'
 ])
 

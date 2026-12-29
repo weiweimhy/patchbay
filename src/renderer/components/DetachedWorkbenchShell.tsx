@@ -218,9 +218,19 @@ export const DetachedWorkbenchShell: React.FC<DetachedWorkbenchShellProps> = ({
                   <ChevronRight size={12} className="breadcrumb-sep" aria-hidden="true" />
                   <span
                     className={`pill-engine ${scopedSession.engine}`}
-                    title={`关联会话引擎：${scopedSession.engine === 'agy' ? 'Antigravity (AGY)' : 'Codex (CDX)'}`}
+                    title={`关联会话引擎：${
+                      scopedSession.engine === 'agy'
+                        ? 'Antigravity (AGY)'
+                        : scopedSession.engine === 'codex'
+                          ? 'Codex (CDX)'
+                          : 'WorkBuddy (WB)'
+                    }`}
                   >
-                    {scopedSession.engine === 'agy' ? 'AGY' : 'CDX'}
+                    {scopedSession.engine === 'agy'
+                      ? 'AGY'
+                      : scopedSession.engine === 'codex'
+                        ? 'CDX'
+                        : 'WB'}
                   </span>
                   <span className="breadcrumb-session ellipsis" title={scopedSession.title}>
                     {scopedSession.title}

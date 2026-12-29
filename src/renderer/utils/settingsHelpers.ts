@@ -58,6 +58,7 @@ export interface SettingsDraftSnapshot {
   defaultModel: string
   defaultMode: UnifiedMode
   svnPath: string
+  workbuddyPath: string
   idePreset: ExternalIdePresetId
   ideExecutablePath: string
   ideArgsText: string
@@ -275,6 +276,7 @@ export function buildSettingsDraftFromSettings(settings: PatchbaySettings): Sett
     defaultModel: settings.defaultModel ?? '',
     defaultMode: settings.defaultMode,
     svnPath: settings.svnPath ?? '',
+    workbuddyPath: settings.workbuddyPath ?? '',
     idePreset: settings.externalIde.preset,
     ideExecutablePath: settings.externalIde.executablePath ?? '',
     ideArgsText: formatArgsTemplateLines(settings.externalIde.argsTemplate),
@@ -382,7 +384,9 @@ export function getDirtySettingsAreas(
     baseline.ttlMaxDiskGb.trim() !== current.ttlMaxDiskGb.trim() ||
     baseline.updateAutoCheckEnabled !== current.updateAutoCheckEnabled ||
     baseline.updateIncludePrerelease !== current.updateIncludePrerelease
-  const svnChanged = baseline.svnPath.trim() !== current.svnPath.trim()
+  const svnChanged =
+    baseline.svnPath.trim() !== current.svnPath.trim() ||
+    baseline.workbuddyPath.trim() !== current.workbuddyPath.trim()
   const baseArgs = JSON.stringify(parseArgsTemplateLines(baseline.ideArgsText))
   const curArgs = JSON.stringify(parseArgsTemplateLines(current.ideArgsText))
   const ideChanged =
@@ -460,6 +464,7 @@ export function getDirtySettingsTabs(
     baseline.worktreeRootDir.trim() !== current.worktreeRootDir.trim() ||
     baseline.maxManagedWorktreesPerProject.trim() !== current.maxManagedWorktreesPerProject.trim() ||
     baseline.svnPath.trim() !== current.svnPath.trim() ||
+    baseline.workbuddyPath.trim() !== current.workbuddyPath.trim() ||
     baseline.idePreset !== current.idePreset ||
     baseline.ideExecutablePath.trim() !== current.ideExecutablePath.trim() ||
     baseArgs !== curArgs
@@ -1260,8 +1265,8 @@ export const SETTINGS_SEARCH_CATALOG: ReadonlyArray<SettingsSearchEntry> = [
     tabLabel: 'Agent 与安全',
     sectionId: 'section-agent-defaults',
     title: '新建会话全局默认（引擎 · 模型 · 权限模式）',
-    description: '默认 agy / codex 引擎、默认模型 ID 与权限安全档位',
-    keywords: ['agent', 'engine', 'model', 'mode', 'agy', 'codex', 'turbo', 'read-only', '引擎', '模型', '权限', '默认', '只读', '自动']
+    description: '默认 AGY / Codex / WorkBuddy 引擎、默认模型 ID 与权限安全档位',
+    keywords: ['agent', 'engine', 'model', 'mode', 'agy', 'codex', 'workbuddy', 'codebuddy', 'turbo', 'read-only', '引擎', '模型', '权限', '默认', '只读', '自动']
   },
   {
     id: 'project-defaults',
@@ -1332,8 +1337,17 @@ export const SETTINGS_SEARCH_CATALOG: ReadonlyArray<SettingsSearchEntry> = [
     tabLabel: '审阅与终端',
     sectionId: 'section-cli-env',
     title: '本地 CLI 健康探针与 SVN 路径',
-    description: '检测 agy / codex / git / svn 环境、首启向导、导入 CLI 历史与手动指定 svn.exe',
+    description: '检测 agy / codex / workbuddy / git / svn 环境、首启向导、导入 CLI 历史与手动指定 CLI 路径',
     keywords: ['cli', 'probe', 'git', 'svn', 'history', 'import', 'onboarding', '探针', '环境', '历史', '导入', '向导']
+  },
+  {
+    id: 'engine-auth',
+    tab: 'workbench',
+    tabLabel: '审阅与终端',
+    sectionId: 'section-engine-auth',
+    title: '引擎官方登录与热重载',
+    description: '通过官方协议登录/登出 Antigravity 与 Codex，外部切号后一键热重载空闲进程并刷新配额',
+    keywords: ['login', 'logout', 'auth', 'account', 'oauth', 'device', 'reload', 'quota', 'cockpit', 'agy', 'codex', '登录', '登出', '认证', '账号', '授权', '设备码', '切号', '热重载', '重载', '配额']
   },
   {
     id: 'doctor',
@@ -1540,6 +1554,7 @@ export const DEFAULT_FALLBACK_DRAFT: SettingsDraftSnapshot = {
   defaultModel: '',
   defaultMode: 'approve-edits',
   svnPath: '',
+  workbuddyPath: '',
   idePreset: 'vscode',
   ideExecutablePath: '',
   ideArgsText: formatArgsTemplateLines(PRESET_DEFAULT_ARGS.vscode),
@@ -1651,6 +1666,7 @@ export function resetSettingsDraftTabToDefaults(
         worktreeRootDir: '',
         maxManagedWorktreesPerProject: String(DEFAULT_MAX_MANAGED_WORKTREES),
         svnPath: '',
+  workbuddyPath: '',
         idePreset: 'vscode',
         ideExecutablePath: '',
         ideArgsText: formatArgsTemplateLines(PRESET_DEFAULT_ARGS.vscode)

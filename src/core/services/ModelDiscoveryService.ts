@@ -4,6 +4,15 @@ import path from 'node:path'
 import type { EngineId, ModelOption, ModelServiceTierOption } from '@shared/events'
 import { asRecord } from '@shared/runtimeGuards'
 import type { InitializeParams } from '@core/adapters/codex/generated/InitializeParams'
+import {
+  isWorkBuddyBenignBannerLine,
+  parseWorkBuddyAvailableModels
+} from '../adapters/workbuddy/WorkBuddyAcpAdapter'
+import {
+  buildWorkBuddyAcpArgs,
+  resolveWorkBuddyCli,
+  type WorkBuddyLaunchSpec
+} from '../adapters/workbuddy/workbuddyCliLocator'
 import { JsonRpcStdioClient, type JsonRpcStdioClientOptions } from '@core/adapters/JsonRpcStdioClient'
 import { runBoundedCommand } from '@core/utils/runBoundedCommand'
 import type { ProbeCommandRunner } from './ProbeService'
@@ -177,9 +186,13 @@ export interface ModelDiscoveryServiceOptions {
   agyRunner?: ProbeCommandRunner
   agySettingsPath?: string | null
   codexClientOptions?: JsonRpcStdioClientOptions
+  workbuddyClientOptions?: JsonRpcStdioClientOptions
+  getWorkBuddyCliPath?: () => string | null | undefined
+  resolveWorkBuddyCliFn?: () => WorkBuddyLaunchSpec | null
   cacheTtlMs?: number
   agyTimeoutMs?: number
   codexTimeoutMs?: number
+  workbuddyTimeoutMs?: number
 }
 
 interface CachedEngineModels {
@@ -195,9 +208,13 @@ export class ModelDiscoveryService {
   private readonly agyRunner: ProbeCommandRunner
   private readonly agySettingsPath?: string | null
   private readonly codexClientOptions?: JsonRpcStdioClientOptions
+  private readonly workbuddyClientOptions?: JsonRpcStdioClientOptions
+  private readonly getWorkBuddyCliPath?: () => string | null | undefined
+  private readonly resolveWorkBuddyCliFn?: () => WorkBuddyLaunchSpec | null
   private readonly cacheTtlMs: number
   private readonly agyTimeoutMs: number
   private readonly codexTimeoutMs: number
+  private readonly workbuddyTimeoutMs: number
   private readonly cache = new Map<EngineId, CachedEngineModels>()
   private readonly cacheEpoch = new Map<EngineId, number>()
   private readonly probeSeq = new Map<EngineId, number>()
@@ -211,9 +228,13 @@ export class ModelDiscoveryService {
     this.agyRunner = options.agyRunner ?? ((cmd, args, timeoutMs) => this.runTrackedCommand(cmd, args, timeoutMs))
     this.agySettingsPath = options.agySettingsPath
     this.codexClientOptions = options.codexClientOptions
+    this.workbuddyClientOptions = options.workbuddyClientOptions
+    this.getWorkBuddyCliPath = options.getWorkBuddyCliPath
+    this.resolveWorkBuddyCliFn = options.resolveWorkBuddyCliFn
     this.cacheTtlMs = options.cacheTtlMs ?? 10 * 60_000
     this.agyTimeoutMs = options.agyTimeoutMs ?? 15_000
     this.codexTimeoutMs = options.codexTimeoutMs ?? 12_000
+    this.workbuddyTimeoutMs = options.workbuddyTimeoutMs ?? 15_000
   }
 
   private async runTrackedCommand(
@@ -280,6 +301,32 @@ export class ModelDiscoveryService {
     this.cache.set(engine, { models, fetchedAt: Date.now() })
   }
 
+  /**
+   * Invalidates cached and in-flight model discovery results for an engine
+   * (e.g. when a custom CLI path setting changes).
+   */
+  invalidate(engine: EngineId): void {
+    this.cacheEpoch.set(engine, (this.cacheEpoch.get(engine) ?? 0) + 1)
+    this.probeSeq.set(engine, (this.probeSeq.get(engine) ?? 0) + 1)
+    this.cache.delete(engine)
+    this.inFlight.delete(engine)
+    this.inFlightForced.delete(engine)
+  }
+
+  clearCache(engine?: EngineId): void {
+    if (engine) {
+      this.cache.delete(engine)
+      this.cacheEpoch.set(engine, (this.cacheEpoch.get(engine) ?? 0) + 1)
+      this.probeSeq.set(engine, (this.probeSeq.get(engine) ?? 0) + 1)
+      return
+    }
+    this.cache.clear()
+    for (const eng of ['agy', 'codex', 'workbuddy'] as const) {
+      this.cacheEpoch.set(eng, (this.cacheEpoch.get(eng) ?? 0) + 1)
+      this.probeSeq.set(eng, (this.probeSeq.get(eng) ?? 0) + 1)
+    }
+  }
+
   async discover(engine: EngineId, options?: { refresh?: boolean }): Promise<ModelOption[]> {
     const forceRefresh = options?.refresh === true
     if (!forceRefresh) {
@@ -297,13 +344,19 @@ export class ModelDiscoveryService {
     const seq = (this.probeSeq.get(engine) ?? 0) + 1
     this.probeSeq.set(engine, seq)
 
-    const promise = (engine === 'agy' ? this.discoverAgy() : this.discoverCodex())
+    const promise = (
+      engine === 'agy'
+        ? this.discoverAgy()
+        : engine === 'codex'
+          ? this.discoverCodex()
+          : this.discoverWorkBuddy()
+    )
       .then((models) => {
         const currentEpoch = this.cacheEpoch.get(engine) ?? 0
         if (currentEpoch !== epochAtStart) {
-          // seedCache() wrote fresher models (e.g. with thoughtLevels) while discovery was in flight
+          // Either seedCache() wrote fresher models OR invalidate() discarded this probe
           const seeded = this.cache.get(engine)?.models
-          if (seeded && seeded.length > 0) return seeded
+          return seeded && seeded.length > 0 ? seeded : []
         }
         if (models.length > 0) {
           if (seq === (this.probeSeq.get(engine) ?? 0)) {
@@ -377,6 +430,66 @@ export class ModelDiscoveryService {
       client.notify('initialized', {})
       const res = await client.request('model/list', { includeHidden: false }, this.codexTimeoutMs)
       return parseCodexModelListResult(res)
+    } finally {
+      this.activeClients.delete(client)
+      await client.kill().catch(() => {})
+    }
+  }
+
+  private async discoverWorkBuddy(): Promise<ModelOption[]> {
+    if (this.disposed) return []
+    const spec =
+      this.resolveWorkBuddyCliFn?.() ??
+      resolveWorkBuddyCli({ customPath: this.getWorkBuddyCliPath?.() ?? null })
+    if (!spec) return []
+
+    const client = new JsonRpcStdioClient(
+      spec.command,
+      buildWorkBuddyAcpArgs(spec, 'read-only'),
+      os.tmpdir(),
+      {
+        onNotification: () => {},
+        onServerRequest: (rpcId) => {
+          client.respondError(rpcId, -32601, 'Not supported during model discovery')
+        }
+      },
+      undefined,
+      {
+        ...this.workbuddyClientOptions,
+        shouldIgnoreNonJsonStdout: (line: string) =>
+          isWorkBuddyBenignBannerLine(line) ||
+          Boolean(this.workbuddyClientOptions?.shouldIgnoreNonJsonStdout?.(line)),
+        env: {
+          ...spec.env,
+          ...(this.workbuddyClientOptions?.env ?? {})
+        }
+      }
+    )
+
+    this.activeClients.add(client)
+    try {
+      await client.startAsync()
+      if (this.disposed) return []
+      await client.request(
+        'initialize',
+        {
+          protocolVersion: 1,
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false
+          },
+          clientInfo: { name: 'patchbay', version: '0.1.0' }
+        },
+        this.workbuddyTimeoutMs
+      )
+      const res = await client.request(
+        'session/new',
+        { cwd: os.tmpdir(), mcpServers: [] },
+        this.workbuddyTimeoutMs
+      )
+      return parseWorkBuddyAvailableModels(
+        res && typeof res === 'object' ? (res as Record<string, unknown>) : {}
+      )
     } finally {
       this.activeClients.delete(client)
       await client.kill().catch(() => {})

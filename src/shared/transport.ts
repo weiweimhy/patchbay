@@ -50,6 +50,11 @@ import type {
   DiagnosticZipExportOptions,
   DiagnosticZipExportResult,
   DoctorDiagnosticsReport,
+  EngineAuthQueryOptions,
+  EngineAuthStatusItem,
+  EngineLoginAttemptSnapshot,
+  EngineLoginStartInput,
+  EngineLogoutResult,
   EngineQuotaQueryOptions,
   EngineQuotaSnapshot,
   EngineSwitchPreview,
@@ -87,6 +92,8 @@ import type {
   ProjectGroup,
   PruneWorktreesResult,
   RebuildSearchIndexResult,
+  ReloadEngineRuntimeInput,
+  ReloadEngineRuntimeResult,
   RelocateProjectOptions,
   RelocateProjectResult,
   RemoveApprovalRuleInput,
@@ -146,7 +153,10 @@ export interface WorkspaceSnapshot {
 
 export interface IPatchbayTransport {
   // Environment & Settings
-  probeEnvironment(options?: { svnPathOverride?: string | null }): Promise<EnvironmentProbeResult>
+  probeEnvironment(options?: {
+    svnPathOverride?: string | null
+    workbuddyPathOverride?: string | null
+  }): Promise<EnvironmentProbeResult>
   runDoctorDiagnostics(): Promise<DoctorDiagnosticsReport>
   exportDiagnosticsZip(options?: DiagnosticZipExportOptions): Promise<DiagnosticZipExportResult>
   getAppUpdateStatus(): Promise<AppUpdateCheckResult | null>
@@ -536,6 +546,15 @@ export interface IPatchbayTransport {
     format: UsageExportFormat,
     saveToDisk?: boolean
   ): Promise<UsageExportResult>
+
+  // Official Engine Auth & Idle Runtime Hot-Reload
+  getEngineAuthStatus(options?: EngineAuthQueryOptions): Promise<EngineAuthStatusItem[]>
+  startEngineLogin(input: EngineLoginStartInput): Promise<EngineLoginAttemptSnapshot>
+  getEngineLoginAttempt(attemptId: string): Promise<EngineLoginAttemptSnapshot | null>
+  submitEngineLoginCode(attemptId: string, code: string): Promise<EngineLoginAttemptSnapshot>
+  cancelEngineLogin(attemptId: string): Promise<EngineLoginAttemptSnapshot | null>
+  logoutEngine(engine: EngineId): Promise<EngineLogoutResult>
+  reloadEngineRuntime(input?: ReloadEngineRuntimeInput): Promise<ReloadEngineRuntimeResult>
 
   // External IDE Deep-Link Launch (P2.5)
   listExternalIdePresets(): Promise<ExternalIdePresetInfo[]>

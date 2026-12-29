@@ -451,10 +451,10 @@ export const ProjectNode: React.FC<ProjectNodeProps> = ({
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 3,
-              padding: '0 5px',
-              height: 17,
-              fontSize: 10,
+              gap: 4,
+              padding: '0 7px',
+              height: 22,
+              fontSize: 11,
               flexShrink: 0,
               color: 'var(--red)',
               borderColor: 'color-mix(in srgb, var(--red) 45%, transparent)',
@@ -468,7 +468,7 @@ export const ProjectNode: React.FC<ProjectNodeProps> = ({
               }
             }}
           >
-            <AlertTriangle size={10} />
+            <AlertTriangle size={11} />
             <span>路径失效</span>
           </button>
         )}
@@ -495,7 +495,7 @@ export const ProjectNode: React.FC<ProjectNodeProps> = ({
               onOpenWorktreeManager(project)
             }}
           >
-            <GitBranch size={10} aria-hidden="true" />
+            <GitBranch size={12} aria-hidden="true" />
             <span>WT {linkedWorktreeCount}</span>
           </button>
         )}

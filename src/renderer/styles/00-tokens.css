@@ -151,6 +151,8 @@
   --sidebar-pill-agy-active: rgba(196, 181, 253, 0.62);
   --sidebar-pill-codex: rgba(52, 211, 153, 0.48);
   --sidebar-pill-codex-active: rgba(110, 231, 183, 0.68);
+  --sidebar-pill-workbuddy: rgba(56, 189, 248, 0.5);
+  --sidebar-pill-workbuddy-active: rgba(125, 211, 252, 0.78);
   --wb-row-hover: #171a22;
   --wb-row-active: #152136;
   --radius-xs: 4px;
@@ -358,6 +360,8 @@
   --sidebar-pill-agy-active: #6d28d9;
   --sidebar-pill-codex: rgba(4, 120, 87, 0.72);
   --sidebar-pill-codex-active: #047857;
+  --sidebar-pill-workbuddy: rgba(2, 132, 199, 0.72);
+  --sidebar-pill-workbuddy-active: #0284c7;
   --wb-row-hover: #eef2f7;
   --wb-row-active: #e0ecff;
   --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.07);

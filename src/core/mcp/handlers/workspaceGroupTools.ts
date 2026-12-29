@@ -109,9 +109,9 @@ export function handleCreateProject(
     args.defaultEngine !== null &&
     args.defaultEngine !== ''
   ) {
-    if (args.defaultEngine !== 'agy' && args.defaultEngine !== 'codex') {
+    if (args.defaultEngine !== 'agy' && args.defaultEngine !== 'codex' && args.defaultEngine !== 'workbuddy') {
       throw new Error(
-        `Unsupported defaultEngine: ${String(args.defaultEngine)} (expected "agy" or "codex")`
+        `Unsupported defaultEngine: ${String(args.defaultEngine)} (expected "agy", "codex", or "workbuddy")`
       )
     }
     defaultEngine = args.defaultEngine
@@ -495,9 +495,9 @@ export function handleUpdateProject(
     patch.sortOrder = parseNonNegativeInt(args.sortOrder, 'sortOrder')
   }
   if (args.defaultEngine !== undefined) {
-    if (args.defaultEngine !== 'agy' && args.defaultEngine !== 'codex') {
+    if (args.defaultEngine !== 'agy' && args.defaultEngine !== 'codex' && args.defaultEngine !== 'workbuddy') {
       throw new Error(
-        `Unsupported defaultEngine: ${String(args.defaultEngine)} (expected "agy" or "codex")`
+        `Unsupported defaultEngine: ${String(args.defaultEngine)} (expected "agy", "codex", or "workbuddy")`
       )
     }
     patch.defaultEngine = args.defaultEngine

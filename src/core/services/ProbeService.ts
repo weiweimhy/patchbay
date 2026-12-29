@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { isEngineId } from '@shared/events'
 import type {
   CliProbeItem,
   CliRemoteUpdateItem,
@@ -19,6 +20,10 @@ import { redactDiagnosticText } from '../diagnostics/DiagnosticRedactor'
 import { stripUtf8Bom } from '../files/FileTreeService'
 import type { FtsHealthCheckResult } from '../search/SessionFtsIndexService'
 import { runBoundedCommand } from '../utils/runBoundedCommand'
+import {
+  resolveWorkBuddyCli,
+  type WorkBuddyLaunchSpec
+} from '../adapters/workbuddy/workbuddyCliLocator'
 import type { UpdateFetchFn } from './AppUpdateService'
 import {
   CLI_VERSION_BASELINES,
@@ -34,6 +39,8 @@ const CLI_UPDATE_MAX_RESPONSE_BYTES = 256 * 1024
 const CODEX_NPM_LATEST_URL = 'https://registry.npmjs.org/@openai/codex/latest'
 const CODEX_GITHUB_LATEST_URL = 'https://api.github.com/repos/openai/codex/releases/latest'
 const CODEX_RELEASES_PAGE_URL = 'https://github.com/openai/codex/releases'
+const WORKBUDDY_NPM_LATEST_URL = 'https://registry.npmjs.org/@tencent-ai/codebuddy-code/latest'
+const WORKBUDDY_RELEASES_PAGE_URL = 'https://www.npmjs.com/package/@tencent-ai/codebuddy-code'
 
 export interface CommandRunnerResult {
   stdout: string
@@ -44,7 +51,8 @@ export interface CommandRunnerResult {
 export type ProbeCommandRunner = (
   command: string,
   args: string[],
-  timeoutMs?: number
+  timeoutMs?: number,
+  env?: NodeJS.ProcessEnv
 ) => Promise<CommandRunnerResult>
 
 export interface DoctorStatfsLike {
@@ -62,6 +70,7 @@ export interface DoctorDiagnosticsOptions {
   settingsPath: string
   dataRoot: string
   svnPath?: string | null
+  workbuddyPath?: string | null
   appVersion?: string
   checkDatabase?: () => { ok: boolean; details: string[] }
   checkSearchIndex?: () => DoctorSearchIndexProbeInput | Promise<DoctorSearchIndexProbeInput>
@@ -119,12 +128,14 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function getUpgradeHint(name: 'agy' | 'codex' | 'git' | 'svn'): string {
+function getUpgradeHint(name: 'agy' | 'codex' | 'workbuddy' | 'git' | 'svn'): string {
   switch (name) {
     case 'agy':
       return 'agy update'
     case 'codex':
       return 'codex update（或 npm i -g @openai/codex@latest）'
+    case 'workbuddy':
+      return 'npm i -g @tencent-ai/codebuddy-code@latest（或在终端执行 codebuddy update）'
     case 'git':
       return process.platform === 'win32'
         ? 'winget upgrade --id Git.Git -e'
@@ -173,8 +184,8 @@ export function inspectSettingsFileForDoctor(settingsPath: string): DoctorSettin
 
   const issues: string[] = []
 
-  if (parsed.defaultEngine !== undefined && parsed.defaultEngine !== 'agy' && parsed.defaultEngine !== 'codex') {
-    issues.push('defaultEngine 值无效（应为 agy 或 codex）')
+  if (parsed.defaultEngine !== undefined && !isEngineId(parsed.defaultEngine)) {
+    issues.push('defaultEngine 值无效（应为 agy、codex 或 workbuddy）')
   }
   if (
     parsed.defaultMode !== undefined &&
@@ -360,6 +371,7 @@ export interface ProbeServiceOptions {
   fetchFn?: UpdateFetchFn
   now?: () => number
   cliUpdateTimeoutMs?: number
+  resolveWorkBuddyCliFn?: (customPath?: string | null) => WorkBuddyLaunchSpec | null
 }
 
 export class ProbeService {
@@ -367,21 +379,26 @@ export class ProbeService {
   private readonly fetchFn: UpdateFetchFn
   private readonly nowFn: () => number
   private readonly cliUpdateTimeoutMs: number
+  private readonly resolveWorkBuddyCliFn: (customPath?: string | null) => WorkBuddyLaunchSpec | null
   private readonly activeControllers = new Set<AbortController>()
   private cliUpdatesInFlight: Promise<CliUpdatesCheckResult> | null = null
   private disposed = false
 
   constructor(runner?: ProbeCommandRunner, options?: ProbeServiceOptions) {
-    this.runner = runner ?? ((cmd, args, timeoutMs) => this.runTrackedCommand(cmd, args, timeoutMs))
+    this.runner =
+      runner ?? ((cmd, args, timeoutMs, env) => this.runTrackedCommand(cmd, args, timeoutMs, env))
     this.fetchFn = options?.fetchFn ?? ((url, init) => globalThis.fetch(url, init))
     this.nowFn = options?.now ?? (() => Date.now())
     this.cliUpdateTimeoutMs = options?.cliUpdateTimeoutMs ?? CLI_UPDATE_FETCH_TIMEOUT_MS
+    this.resolveWorkBuddyCliFn =
+      options?.resolveWorkBuddyCliFn ?? ((customPath) => resolveWorkBuddyCli({ customPath }))
   }
 
   private async runTrackedCommand(
     command: string,
     args: string[],
-    timeoutMs = 8000
+    timeoutMs = 8000,
+    env?: NodeJS.ProcessEnv
   ): Promise<CommandRunnerResult> {
     if (this.disposed) {
       return { stdout: '', stderr: 'ProbeService is disposed', exitCode: 1 }
@@ -393,6 +410,7 @@ export class ProbeService {
         timeoutMs,
         maxStdoutBytes: MAX_PROBE_STDOUT_BYTES,
         maxStderrBytes: MAX_PROBE_STDERR_BYTES,
+        ...(env ? { env: { ...process.env, ...env } } : {}),
         signal: ac.signal
       })
       return { stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode }
@@ -413,10 +431,14 @@ export class ProbeService {
     this.dispose()
   }
 
-  async probeAll(options?: { svnPath?: string | null }): Promise<EnvironmentProbeResult> {
-    const [agy, codex, git, svn] = await Promise.all([
+  async probeAll(options?: {
+    svnPath?: string | null
+    workbuddyPath?: string | null
+  }): Promise<EnvironmentProbeResult> {
+    const [agy, codex, workbuddy, git, svn] = await Promise.all([
       this.probeAgy(),
       this.probeCodex(),
+      this.probeWorkBuddy(options?.workbuddyPath ?? null),
       this.probeGit(),
       this.probeSvn(options?.svnPath ?? null)
     ])
@@ -425,6 +447,7 @@ export class ProbeService {
       checkedAt: Date.now(),
       agy,
       codex,
+      workbuddy,
       git,
       svn
     }
@@ -508,6 +531,74 @@ export class ProbeService {
       minRecommendedVersion,
       compatibility: 'missing',
       upgradeCommand: 'codex update'
+    }
+  }
+
+  async probeWorkBuddy(configuredPath?: string | null): Promise<CliProbeItem> {
+    const minRecommendedVersion = CLI_VERSION_BASELINES.workbuddy
+    const trimmedCustom = configuredPath?.trim() || null
+    const spec = this.resolveWorkBuddyCliFn(trimmedCustom)
+    if (!spec) {
+      return {
+        name: 'workbuddy',
+        available: false,
+        version: null,
+        executablePath: trimmedCustom ? sanitizeDoctorText(trimmedCustom) : null,
+        message: trimmedCustom
+          ? `已配置的 WorkBuddy CLI 路径无效：${sanitizeDoctorText(trimmedCustom)}`
+          : '未检测到 WorkBuddy / CodeBuddy CLI（可选；可执行 npm i -g @tencent-ai/codebuddy-code 安装后运行 codebuddy 登录）',
+        minRecommendedVersion,
+        compatibility: 'missing',
+        upgradeCommand: 'npm i -g @tencent-ai/codebuddy-code@latest'
+      }
+    }
+
+    const res = await this.runner(
+      spec.command,
+      [...spec.argsPrefix, ...spec.versionArgs],
+      undefined,
+      spec.env
+    )
+    if (res.exitCode === 0) {
+      const rawVersion = res.stdout.trim().split(/\r?\n/)[0] || null
+      const version = rawVersion ? sanitizeDoctorText(rawVersion) : null
+      const compatibility = evaluateCliCompatibility(true, version, minRecommendedVersion)
+      const variantLabel =
+        spec.variant === 'desktop-lite-wb'
+          ? '（WorkBuddy 桌面端内置 CLI，推荐安装独立版 codebuddy 完成登录）'
+          : ''
+      const baseMsg = version
+        ? `WorkBuddy CLI 就绪 (${version})${variantLabel}`
+        : `WorkBuddy CLI 就绪${variantLabel}`
+      const message =
+        compatibility === 'outdated'
+          ? `${baseMsg}，低于推荐基线 ${minRecommendedVersion}，建议升级 @tencent-ai/codebuddy-code`
+          : baseMsg
+      return {
+        name: 'workbuddy',
+        available: true,
+        version,
+        executablePath: sanitizeDoctorText(spec.displayPath),
+        message,
+        minRecommendedVersion,
+        compatibility,
+        upgradeCommand: 'npm i -g @tencent-ai/codebuddy-code@latest',
+        details: {
+          variant: spec.variant,
+          source: spec.source
+        }
+      }
+    }
+
+    return {
+      name: 'workbuddy',
+      available: false,
+      version: null,
+      executablePath: sanitizeDoctorText(spec.displayPath),
+      message: `WorkBuddy CLI 检测失败：${sanitizeProbeStderr(res.stderr, '无法读取版本号')}`,
+      minRecommendedVersion,
+      compatibility: 'missing',
+      upgradeCommand: 'npm i -g @tencent-ai/codebuddy-code@latest'
     }
   }
 
@@ -647,16 +738,38 @@ export class ProbeService {
     }
   }
 
+  private async fetchLatestWorkBuddyVersion(): Promise<
+    { ok: true; latestVersion: string; releaseUrl: string } | { ok: false; error: string }
+  > {
+    const npmRes = await this.fetchJsonWithTimeout(WORKBUDDY_NPM_LATEST_URL, {
+      Accept: 'application/json',
+      'User-Agent': 'Patchbay'
+    })
+    if (npmRes.ok) {
+      const ver = normalizeSemverString(
+        typeof npmRes.data.version === 'string' ? npmRes.data.version : null
+      )
+      if (ver) {
+        return { ok: true, latestVersion: ver, releaseUrl: WORKBUDDY_RELEASES_PAGE_URL }
+      }
+    }
+    return {
+      ok: false,
+      error: npmRes.ok ? '未解析到有效版本号' : npmRes.error
+    }
+  }
+
   /**
    * Manually triggered, strictly read-only CLI remote update check:
    * - `codex`: queries public npm registry (with GitHub Releases fallback) via HTTP without running updates.
    * - `agy`: explicitly reports `unsupported` because `agy update` has no read-only check flag and no public version API.
+   * - `workbuddy`: queries public npm registry for `@tencent-ai/codebuddy-code`.
    */
-  async checkCliUpdates(): Promise<CliUpdatesCheckResult> {
+  async checkCliUpdates(options?: { workbuddyPath?: string | null }): Promise<CliUpdatesCheckResult> {
     if (this.cliUpdatesInFlight) {
       return this.cliUpdatesInFlight
     }
-    const promise = this.performCheckCliUpdates().finally(() => {
+    const promise = this.performCheckCliUpdates(options?.workbuddyPath ?? null).finally(() => {
       if (this.cliUpdatesInFlight === promise) {
         this.cliUpdatesInFlight = null
       }
@@ -665,11 +778,13 @@ export class ProbeService {
     return promise
   }
 
-  private async performCheckCliUpdates(): Promise<CliUpdatesCheckResult> {
-    const [agyProbe, codexProbe, codexRemote] = await Promise.all([
+  private async performCheckCliUpdates(workbuddyPath?: string | null): Promise<CliUpdatesCheckResult> {
+    const [agyProbe, codexProbe, workbuddyProbe, codexRemote, workbuddyRemote] = await Promise.all([
       this.probeAgy(),
       this.probeCodex(),
-      this.fetchLatestCodexVersion()
+      this.probeWorkBuddy(workbuddyPath),
+      this.fetchLatestCodexVersion(),
+      this.fetchLatestWorkBuddyVersion()
     ])
     const checkedAt = this.nowFn()
 
@@ -759,17 +874,89 @@ export class ProbeService {
       checkedAt
     }
 
+    const wbCurrent = normalizeSemverString(workbuddyProbe.version) ?? workbuddyProbe.version
+    const wbCompat = workbuddyProbe.compatibility ?? 'missing'
+    let workbuddyItem: CliRemoteUpdateItem
+    if (!workbuddyRemote.ok) {
+      workbuddyItem = {
+        name: 'workbuddy',
+        availableLocally: workbuddyProbe.available,
+        currentVersion: wbCurrent,
+        minRecommendedVersion: CLI_VERSION_BASELINES.workbuddy,
+        compatibility: wbCompat,
+        remoteStatus: 'error',
+        latestVersion: null,
+        releaseUrl: WORKBUDDY_RELEASES_PAGE_URL,
+        upgradeCommand: 'npm i -g @tencent-ai/codebuddy-code@latest',
+        alternativeUpgradeCommand: 'codebuddy update',
+        message: `WorkBuddy 远端版本查询失败：${workbuddyRemote.error}`,
+        checkedAt
+      }
+    } else if (!workbuddyProbe.available) {
+      workbuddyItem = {
+        name: 'workbuddy',
+        availableLocally: false,
+        currentVersion: null,
+        minRecommendedVersion: CLI_VERSION_BASELINES.workbuddy,
+        compatibility: 'missing',
+        remoteStatus: 'update-available',
+        latestVersion: workbuddyRemote.latestVersion,
+        releaseUrl: workbuddyRemote.releaseUrl,
+        upgradeCommand: 'npm i -g @tencent-ai/codebuddy-code@latest',
+        alternativeUpgradeCommand: 'codebuddy update',
+        message: `本机未安装 WorkBuddy / CodeBuddy CLI；官方最新版本为 ${workbuddyRemote.latestVersion}`,
+        checkedAt
+      }
+    } else if (isVersionNewer(workbuddyRemote.latestVersion, wbCurrent)) {
+      workbuddyItem = {
+        name: 'workbuddy',
+        availableLocally: true,
+        currentVersion: wbCurrent,
+        minRecommendedVersion: CLI_VERSION_BASELINES.workbuddy,
+        compatibility: wbCompat,
+        remoteStatus: 'update-available',
+        latestVersion: workbuddyRemote.latestVersion,
+        releaseUrl: workbuddyRemote.releaseUrl,
+        upgradeCommand: 'npm i -g @tencent-ai/codebuddy-code@latest',
+        alternativeUpgradeCommand: 'codebuddy update',
+        message: `发现 WorkBuddy CLI 新版本：${wbCurrent ?? '未知'} → ${workbuddyRemote.latestVersion}`,
+        checkedAt
+      }
+    } else {
+      workbuddyItem = {
+        name: 'workbuddy',
+        availableLocally: true,
+        currentVersion: wbCurrent,
+        minRecommendedVersion: CLI_VERSION_BASELINES.workbuddy,
+        compatibility: wbCompat,
+        remoteStatus: 'up-to-date',
+        latestVersion: workbuddyRemote.latestVersion,
+        releaseUrl: workbuddyRemote.releaseUrl,
+        upgradeCommand: 'npm i -g @tencent-ai/codebuddy-code@latest',
+        alternativeUpgradeCommand: 'codebuddy update',
+        message: `WorkBuddy CLI 已是最新版本 (${wbCurrent ?? workbuddyRemote.latestVersion})`,
+        checkedAt
+      }
+    }
+
     return {
       checkedAt,
       codex: codexItem,
-      agy: agyItem
+      agy: agyItem,
+      workbuddy: workbuddyItem
     }
   }
 
   async runDoctorDiagnostics(options: DoctorDiagnosticsOptions): Promise<DoctorDiagnosticsReport> {
-    const probe = await this.probeAll({ svnPath: options.svnPath ?? null })
+    const probe = await this.probeAll({
+      svnPath: options.svnPath ?? null,
+      workbuddyPath: options.workbuddyPath ?? null
+    })
+    const workbuddyProbe: CliProbeItem =
+      probe.workbuddy ?? (await this.probeWorkBuddy(options.workbuddyPath ?? null))
     const checkedAt = Date.now()
-    const bothEnginesMissing = !probe.agy.available && !probe.codex.available
+    const allEnginesMissing =
+      !probe.agy.available && !probe.codex.available && !workbuddyProbe.available
 
     const toDoctorCli = (item: CliProbeItem, severity: DoctorCheckSeverity): DoctorCliCheckItem => ({
       name: item.name,
@@ -786,14 +973,20 @@ export class ProbeService {
     })
 
     const hasConfiguredSvn = Boolean(options.svnPath && options.svnPath.trim())
-    const resolveEngineSeverity = (item: CliProbeItem): DoctorCheckSeverity => {
-      if (!item.available) return bothEnginesMissing ? 'error' : 'warn'
+    const hasConfiguredWorkBuddy = Boolean(options.workbuddyPath && options.workbuddyPath.trim())
+    const resolveEngineSeverity = (item: CliProbeItem, optional = false): DoctorCheckSeverity => {
+      if (!item.available) {
+        if (allEnginesMissing) return 'error'
+        if (optional) return hasConfiguredWorkBuddy ? 'warn' : 'ok'
+        return 'warn'
+      }
       if (item.compatibility === 'outdated') return 'warn'
       return 'ok'
     }
     const cli = {
       agy: toDoctorCli(probe.agy, resolveEngineSeverity(probe.agy)),
       codex: toDoctorCli(probe.codex, resolveEngineSeverity(probe.codex)),
+      workbuddy: toDoctorCli(workbuddyProbe, resolveEngineSeverity(workbuddyProbe, true)),
       git: toDoctorCli(probe.git, probe.git.available ? 'ok' : 'warn'),
       svn: toDoctorCli(probe.svn, probe.svn.available ? 'ok' : hasConfiguredSvn ? 'warn' : 'ok')
     }
@@ -898,6 +1091,7 @@ export class ProbeService {
     const severities: DoctorCheckSeverity[] = [
       cli.agy.severity,
       cli.codex.severity,
+      cli.workbuddy.severity,
       cli.git.severity,
       cli.svn.severity,
       settings.severity,
@@ -920,7 +1114,7 @@ export class ProbeService {
       `App: Patchbay ${appVersion} | Platform: ${platform} | Node: ${nodeVersion}`,
       '',
       '[CLI]',
-      ...(['agy', 'codex', 'git', 'svn'] as const).map((k) => {
+      ...(['agy', 'codex', 'workbuddy', 'git', 'svn'] as const).map((k) => {
         const c = cli[k]
         const ver = c.version ?? 'n/a'
         const statusLabel = c.severity.toUpperCase()

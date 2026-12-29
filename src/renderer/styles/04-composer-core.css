@@ -677,6 +677,11 @@
   color: var(--tone-success-text);
 }
 
+.composer-session-chip-engine.is-workbuddy {
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+}
+
 .composer-session-chip-remove {
   display: inline-flex;
   align-items: center;
@@ -991,6 +996,10 @@
   background: #34d399;
 }
 
+.composer-engine-trigger.engine-workbuddy .composer-engine-dot {
+  background: #38bdf8;
+}
+
 .composer-model-trigger {
   max-width: 240px;
   flex: 0 1 auto;
@@ -1003,6 +1012,10 @@
 
 .composer-model-sparkle.codex {
   color: var(--green);
+}
+
+.composer-model-sparkle.workbuddy {
+  color: #38bdf8;
 }
 
 .composer-picker-primary {

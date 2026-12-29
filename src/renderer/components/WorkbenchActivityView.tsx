@@ -1042,7 +1042,11 @@ export const WorkbenchActivityView: React.FC<WorkbenchActivityViewProps> = ({
                   </span>
                   {selectedTask.engineHint && (
                     <span className="subagent-meta-chip">
-                      {selectedTask.engineHint === 'agy' ? 'AGY' : 'Codex'}
+                      {selectedTask.engineHint === 'agy'
+                        ? 'AGY'
+                        : selectedTask.engineHint === 'codex'
+                          ? 'Codex'
+                          : 'WorkBuddy'}
                     </span>
                   )}
                   <span>开始于 {formatTimeShort(selectedTask.startedAt)}</span>

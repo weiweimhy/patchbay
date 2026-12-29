@@ -38,7 +38,7 @@ export const CliUpdateControls: React.FC<CliUpdateControlsProps> = ({
   const [result, setResult] = useState<CliUpdatesCheckResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null)
-  const [launchingEngine, setLaunchingEngine] = useState<'codex' | 'agy' | null>(null)
+  const [launchingEngine, setLaunchingEngine] = useState<'codex' | 'agy' | 'workbuddy' | null>(null)
 
   const mountedRef = useRef(true)
   const reqSeqRef = useRef(0)
@@ -263,7 +263,7 @@ export const CliUpdateControls: React.FC<CliUpdateControlsProps> = ({
     <div className="cli-update-controls">
       <div className="cli-update-controls-bar">
         <span className="cli-update-controls-hint">
-          仅手动按需只读查询 <code>codex</code> 最新发行版并核对本地协议基线，绝不后台静默升级 CLI。
+          仅手动按需只读查询 <code>codex</code> / <code>workbuddy</code> 最新发行版并核对本地协议基线，绝不后台静默升级 CLI。
         </span>
         <button
           type="button"
@@ -271,7 +271,7 @@ export const CliUpdateControls: React.FC<CliUpdateControlsProps> = ({
           title={
             isReadOnlyRemote
               ? disabledReason ?? '远端只读模式不可检查本机 CLI 新版'
-              : '按需查询 codex 官方最新发行版并复核 agy/codex 协议兼容基线'
+              : '按需查询 codex / workbuddy 官方最新发行版并复核协议兼容基线'
           }
           onClick={() => void handleCheckCliUpdates()}
         >
@@ -291,6 +291,7 @@ export const CliUpdateControls: React.FC<CliUpdateControlsProps> = ({
         <div className="cli-update-result-card">
           {renderItem(result.codex)}
           {renderItem(result.agy)}
+          {result.workbuddy && renderItem(result.workbuddy)}
         </div>
       )}
     </div>

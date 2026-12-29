@@ -39,6 +39,7 @@ export interface SwitchEngineModalProps {
   open: boolean
   session: Session
   targetEngineModels?: ModelOption[]
+  targetEngineModelsByEngine?: Partial<Record<EngineId, ModelOption[]>>
   onClose: () => void
   onSwitched: (
     result: SwitchSessionEngineResult,
@@ -49,23 +50,47 @@ export interface SwitchEngineModalProps {
 }
 
 function engineDisplayName(engine: EngineId): string {
-  return engine === 'agy' ? 'Antigravity (AGY ACP)' : 'Codex (App-Server)'
+  switch (engine) {
+    case 'agy':
+      return 'Antigravity (AGY ACP)'
+    case 'codex':
+      return 'Codex (App-Server)'
+    case 'workbuddy':
+      return 'WorkBuddy (CodeBuddy ACP)'
+  }
 }
 
 function engineShortLabel(engine: EngineId): string {
-  return engine === 'agy' ? 'AGY' : 'Codex'
+  switch (engine) {
+    case 'agy':
+      return 'AGY'
+    case 'codex':
+      return 'Codex'
+    case 'workbuddy':
+      return 'WorkBuddy'
+  }
 }
 
 export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
   open,
   session,
   targetEngineModels = [],
+  targetEngineModelsByEngine,
   onClose,
   onSwitched,
   onMarkdownLinkClick,
   onMarkdownContextMenu
 }) => {
-  const targetEngine: EngineId = session.engine === 'agy' ? 'codex' : 'agy'
+  const candidateTargets = useMemo<EngineId[]>(
+    () => (['agy', 'codex', 'workbuddy'] as const).filter((e) => e !== session.engine),
+    [session.engine]
+  )
+  const [targetEngine, setTargetEngine] = useState<EngineId>(candidateTargets[0] ?? 'codex')
+  useEffect(() => {
+    if (!candidateTargets.includes(targetEngine)) {
+      setTargetEngine(candidateTargets[0] ?? 'codex')
+    }
+  }, [candidateTargets, targetEngine])
   const caps = useRemoteCapabilities()
 
   const [preview, setPreview] = useState<EngineSwitchPreview | null>(null)
@@ -84,9 +109,14 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
   const [diffFilesOpen, setDiffFilesOpen] = useState(false)
 
   const previewReqIdRef = useRef(0)
-  const prevOpenSessionRef = useRef<{ open: boolean; sessionId: string | null }>({
+  const prevOpenSessionRef = useRef<{
+    open: boolean
+    sessionId: string | null
+    targetEngine: EngineId | null
+  }>({
     open: false,
-    sessionId: null
+    sessionId: null,
+    targetEngine: null
   })
   const closingConfirmRef = useRef(false)
   const regeneratingRef = useRef(false)
@@ -111,17 +141,22 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
     }
   }, [])
 
+  const activeTargetModels = useMemo(
+    () => targetEngineModelsByEngine?.[targetEngine] ?? targetEngineModels,
+    [targetEngineModelsByEngine, targetEngine, targetEngineModels]
+  )
+
   const dedupedModels = useMemo(() => {
     const seen = new Set<string>()
     const list: ModelOption[] = []
-    for (const m of targetEngineModels) {
+    for (const m of activeTargetModels) {
       if (m.id && !seen.has(m.id)) {
         seen.add(m.id)
         list.push(m)
       }
     }
     return list
-  }, [targetEngineModels])
+  }, [activeTargetModels])
 
   const isHandoffDirty = Boolean(preview && handoffMarkdown !== preview.handoffMarkdown)
 
@@ -149,14 +184,14 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
   useEffect(() => {
     if (!open) {
       previewReqIdRef.current += 1
-      prevOpenSessionRef.current = { open: false, sessionId: null }
+      prevOpenSessionRef.current = { open: false, sessionId: null, targetEngine: null }
       return
     }
     const prev = prevOpenSessionRef.current
-    if (prev.open && prev.sessionId === session.id) {
+    if (prev.open && prev.sessionId === session.id && prev.targetEngine === targetEngine) {
       return
     }
-    prevOpenSessionRef.current = { open: true, sessionId: session.id }
+    prevOpenSessionRef.current = { open: true, sessionId: session.id, targetEngine }
     const initialMode: UnifiedMode =
       !canUseAutoModeRef.current &&
       (sessionModeRef.current === 'auto' || sessionModeRef.current === 'turbo')
@@ -309,7 +344,23 @@ export const SwitchEngineModal: React.FC<SwitchEngineModalProps> = ({
           <strong>切换引擎继续</strong>
           <span className={`badge ${session.engine}`}>{engineShortLabel(session.engine)}</span>
           <ArrowRight size={13} className="switch-modal-arrow" />
-          <span className={`badge ${targetEngine}`}>{engineShortLabel(targetEngine)}</span>
+          <select
+            aria-label="选择目标切换引擎"
+            value={targetEngine}
+            disabled={submitting || loading}
+            style={{ fontSize: 12, padding: '2px 6px', height: 24 }}
+            onChange={(e) => {
+              setTargetEngine(e.target.value as EngineId)
+              setModelMode('default')
+              setModel('')
+            }}
+          >
+            {candidateTargets.map((eng) => (
+              <option key={eng} value={eng}>
+                {engineShortLabel(eng)}
+              </option>
+            ))}
+          </select>
         </div>
         <button
           type="button"

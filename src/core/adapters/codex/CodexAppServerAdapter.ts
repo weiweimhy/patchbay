@@ -32,8 +32,6 @@ import type { InitializeParams } from './generated/InitializeParams'
 import type { ReasoningEffort } from './generated/ReasoningEffort'
 import type { ReasoningSummary } from './generated/ReasoningSummary'
 import type { ReviewDecision } from './generated/ReviewDecision'
-import type { CommandExecutionRequestApprovalResponse } from './generated/v2/CommandExecutionRequestApprovalResponse'
-import type { FileChangeRequestApprovalResponse } from './generated/v2/FileChangeRequestApprovalResponse'
 import type { GrantedPermissionProfile } from './generated/v2/GrantedPermissionProfile'
 import type { PermissionsRequestApprovalResponse } from './generated/v2/PermissionsRequestApprovalResponse'
 import type { ServerRequestResolvedNotification } from './generated/v2/ServerRequestResolvedNotification'
@@ -64,7 +62,10 @@ import {
   upsertTrackedCodexSubagent
 } from './codexSubagentTracker'
 import {
+  buildAbortedCodexServerResponse,
+  buildCodexApprovalResponse,
   buildCodexHostMcpConfig,
+  buildCodexUserInputResponse,
   buildCodexUserInputs,
   classifyCodexSteerError,
   classifyCodexTurnError,
@@ -131,9 +132,13 @@ interface PendingCodexUserInput {
   optionLabelMap: Map<string, string>
 }
 
+const DEFAULT_ABORT_GRACE_MS = 3_000
+
 export interface CodexAppServerAdapterOptions extends StdioAdapterOptions {
   resolveHostMcp?: (sessionId: string) => Promise<HostMcpEndpoint | null>
   isApprovalForced?: (sessionId: string) => boolean
+  /** Grace window in ms after abortTurn before force-killing an unresponsive process. */
+  abortGraceMs?: number
 }
 
 interface CodexToolSnapshot {
@@ -168,6 +173,7 @@ interface CodexSessionRuntime {
   compactPendingCompletion?: boolean
   compactTurnId?: string | null
   compactPendingTimer?: ReturnType<typeof setTimeout>
+  abortTimer?: ReturnType<typeof setTimeout>
   startingTurnPromise?: Promise<void>
   usageTracker: CodexThreadUsageTracker
   toolMutations?: Map<string, ToolMutationScope>
@@ -204,12 +210,49 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     return Boolean(runtime.inFlightTurnStarts && [...runtime.inFlightTurnStarts].some((seq) => seq !== runtime.activePromptSeq))
   }
 
-  private interruptTurnBestEffort(runtime: CodexSessionRuntime, turnId: string): void {
+  private interruptTurnBestEffort(runtime: CodexSessionRuntime, turnId: string, targetSeq?: number): void {
     if (!runtime.client.isRunning()) return
-    void runtime.client.request('turn/interrupt', { threadId: runtime.threadId, turnId }, 5_000).catch(() => {})
+    this.clearAbortTimer(runtime)
+    const seq = targetSeq ?? runtime.activePromptSeq ?? (this.promptSeq.get(runtime.sessionId) ?? 0)
+    void runtime.client
+      .request('turn/interrupt', { threadId: runtime.threadId, turnId }, 5_000)
+      .catch(() => {})
+      .finally(() => this.armAbortGraceKillTimer(runtime, seq))
+  }
+
+  private clearAbortTimer(runtime: CodexSessionRuntime): void {
+    if (runtime.abortTimer) { clearTimeout(runtime.abortTimer); runtime.abortTimer = undefined }
+  }
+
+  private armAbortGraceKillTimer(runtime: CodexSessionRuntime, targetSeq: number, delayMs = this.abortGraceMs): void {
+    const hasPendingTurn =
+      runtime.activeTurnId !== null || runtime.pendingTurnResolve !== undefined || runtime.startingTurnPromise !== undefined
+    if (runtime.abortTimer || runtime.activePromptSeq !== targetSeq || typeof runtime.client.kill !== 'function' || !runtime.client.isRunning() || !hasPendingTurn) {
+      return
+    }
+    runtime.abortTimer = setTimeout(() => {
+      runtime.abortTimer = undefined
+      const stillPending =
+        runtime.activeTurnId !== null || runtime.pendingTurnResolve !== undefined || runtime.startingTurnPromise !== undefined
+      if (this.sessions.get(runtime.sessionId) === runtime && runtime.activePromptSeq === targetSeq && (this.promptSeq.get(runtime.sessionId) ?? 0) === targetSeq && stillPending && runtime.client.isRunning()) {
+        runtime.terminalErrorEmitted = true
+        this.retireRuntime(runtime, 'Codex turn abort timed out; process terminated')
+        this.clients.delete(runtime.client)
+        void runtime.client.kill().catch(() => {})
+      }
+    }, delayMs)
+    runtime.abortTimer.unref?.()
+  }
+
+  private isRuntimeTurnAborted(runtime: CodexSessionRuntime): boolean {
+    return !runtime.compacting && (
+      this.abortRequested.has(runtime.sessionId) ||
+      (runtime.activePromptSeq !== undefined && this.isPromptAbortedOrSuperseded(runtime.sessionId, runtime.activePromptSeq))
+    )
   }
 
   private finishActiveTurn(runtime: CodexSessionRuntime, turnId: string, stopReason: string, usage?: UnifiedUsage, model?: string): void {
+    this.clearAbortTimer(runtime)
     if (model) runtime.confirmedModel = model
     runtime.activeTurnModel = null
     runtime.toolMutations?.clear()
@@ -242,6 +285,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   private readonly inFlightOps = new Map<string, number>()
   private readonly retiredSubagentsBySession = new Map<string, SubagentWorkItem[]>()
   private readonly idleReaper: IdleRuntimeReaper
+  private readonly abortGraceMs: number
 
   private beginInFlightOp(sessionId: string): () => void {
     this.inFlightOps.set(sessionId, (this.inFlightOps.get(sessionId) ?? 0) + 1)
@@ -259,6 +303,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   }
 
   constructor(private readonly options: CodexAppServerAdapterOptions = {}) {
+    this.abortGraceMs = options.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS
     this.idleReaper = new IdleRuntimeReaper({
       idleTtlMs: options.idleSessionTtlMs,
       maxIdleSessions: options.maxIdleSessions,
@@ -648,22 +693,28 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     this.promptSeq.set(params.sessionId, myPromptSeq)
     this.abortRequested.delete(params.sessionId)
     const modeSeqBeforeEnsure = this.modeUpdateSeq.get(params.sessionId) ?? 0
-    await this.ensureSession(
-      {
-        sessionId: params.sessionId,
-        cwd: params.cwd,
-        mode: params.mode,
-        model: params.model,
-        serviceTier: params.serviceTier,
-        reasoningSummary: params.reasoningSummary,
-        externalSessionId: params.externalSessionId
-      },
-      callbacks
-    )
+    try {
+      await this.ensureSession(
+        {
+          sessionId: params.sessionId,
+          cwd: params.cwd,
+          mode: params.mode,
+          model: params.model,
+          serviceTier: params.serviceTier,
+          reasoningSummary: params.reasoningSummary,
+          externalSessionId: params.externalSessionId
+        },
+        callbacks
+      )
+    } catch (err) {
+      if (this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)) return
+      throw err
+    }
     if (this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)) return
     this.assertPromptNotClosed(params.sessionId, myPromptSeq)
     const runtime = this.sessions.get(params.sessionId)
     if (!runtime) throw new Error('codex session runtime missing after initialization')
+    this.clearAbortTimer(runtime)
     // If an aborted earlier turn has not yet received turn/completed, quarantine its turnId
     // and unblock its promise before taking ownership of single-slot runtime turn state.
     if (runtime.activeTurnId) {
@@ -772,7 +823,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
                 runtime.client.stopHeartbeat()
                 resolve?.()
               } else {
-                this.interruptTurnBestEffort(runtime, serverTurnId)
+                this.interruptTurnBestEffort(runtime, serverTurnId, myPromptSeq)
               }
             }
             return
@@ -823,6 +874,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       throw err
     } finally {
       if (runtime.activePromptSeq === myPromptSeq) {
+        this.clearAbortTimer(runtime)
         this.cancelPendingTurnRequests(runtime)
         runtime.usageTracker.onTurnEndedWithoutCompletion()
         runtime.startingTurnPromise = undefined
@@ -926,54 +978,18 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       })
     }
 
-    if (pending.method === 'item/commandExecution/requestApproval') {
-      const resp: CommandExecutionRequestApprovalResponse = {
-        decision: effectiveDecision === 'allow' ? 'accept' : 'decline'
-      }
-      runtime.client.respond(pending.rpcId, resp)
-      return
+    if (
+      effectiveDecision === 'allow' &&
+      (pending.method === 'item/fileChange/requestApproval' || pending.method === 'applyPatchApproval') &&
+      pending.filePaths &&
+      pending.filePaths.length > 0
+    ) {
+      runtime.callbacks.onTurnDiffPaths?.(runtime.sessionId, pending.filePaths)
     }
-
-    if (pending.method === 'item/fileChange/requestApproval') {
-      if (effectiveDecision === 'allow' && pending.filePaths && pending.filePaths.length > 0) {
-        runtime.callbacks.onTurnDiffPaths?.(runtime.sessionId, pending.filePaths)
-      }
-      const resp: FileChangeRequestApprovalResponse = {
-        decision: effectiveDecision === 'allow' ? 'accept' : 'decline'
-      }
-      runtime.client.respond(pending.rpcId, resp)
-      return
-    }
-
-    if (pending.method === 'item/permissions/requestApproval') {
-      const resp: PermissionsRequestApprovalResponse = {
-        permissions: effectiveDecision === 'allow' ? (pending.requestedPermissions ?? {}) : {},
-        scope: 'turn'
-      }
-      runtime.client.respond(pending.rpcId, resp)
-      return
-    }
-
-    if (pending.method === 'execCommandApproval' || pending.method === 'applyPatchApproval') {
-      if (
-        pending.method === 'applyPatchApproval' &&
-        effectiveDecision === 'allow' &&
-        pending.filePaths &&
-        pending.filePaths.length > 0
-      ) {
-        runtime.callbacks.onTurnDiffPaths?.(runtime.sessionId, pending.filePaths)
-      }
-      const legacyDecision: ReviewDecision =
-        effectiveDecision === 'allow'
-          ? 'approved'
-          : { denied: { rejection: '审批已拒绝或处于只读模式锁' } }
-      runtime.client.respond(pending.rpcId, { decision: legacyDecision })
-      return
-    }
-
-    runtime.client.respond(pending.rpcId, {
-      decision: effectiveDecision === 'allow' ? 'accept' : 'decline'
-    })
+    runtime.client.respond(
+      pending.rpcId,
+      buildCodexApprovalResponse(pending.method, effectiveDecision, pending.requestedPermissions)
+    )
   }
 
   async respondUserInput(
@@ -986,30 +1002,11 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     const pending = runtime.pendingUserInputs.get(requestId)
     if (!pending) return
 
-    const safeAnswers = answers && typeof answers === 'object' ? answers : {}
-    const formatted: ToolRequestUserInputResponse = { answers: {} }
-    for (const qId of pending.questionIds) {
-      const rawVals = Array.isArray(safeAnswers[qId]) ? safeAnswers[qId] : []
-      const mapped = rawVals
-        .filter((v): v is string => typeof v === 'string')
-        .map((v) => pending.optionLabelMap.get(`${qId}::${v}`) ?? v)
-        .map((v) => v.trim())
-        .filter(Boolean)
-      formatted.answers[qId] = { answers: mapped }
-    }
-    for (const [qId, vals] of Object.entries(safeAnswers)) {
-      if (!(qId in formatted.answers) && Array.isArray(vals)) {
-        formatted.answers[qId] = {
-          answers: vals
-            .filter((v): v is string => typeof v === 'string')
-            .map((v) => v.trim())
-            .filter(Boolean)
-        }
-      }
-    }
-
     runtime.pendingUserInputs.delete(requestId)
-    runtime.client.respond(pending.rpcId, formatted)
+    runtime.client.respond(
+      pending.rpcId,
+      buildCodexUserInputResponse(pending.questionIds, pending.optionLabelMap, answers)
+    )
     runtime.callbacks.onEvent(sessionId, { type: 'questions.updated', questions: [] })
   }
 
@@ -1020,24 +1017,16 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     runtime.pendingUserInputs.clear()
     if (!runtime.client.isRunning()) return
     for (const pending of pendingApprovals) {
-      if (pending.method === 'item/permissions/requestApproval') {
-        const resp: PermissionsRequestApprovalResponse = { permissions: {}, scope: 'turn' }
-        runtime.client.respond(pending.rpcId, resp)
-      } else if (pending.method === 'execCommandApproval' || pending.method === 'applyPatchApproval') {
-        const legacyDecision: ReviewDecision = {
-          denied: { rejection: '回合已中止或结束，挂起审批已自动拒绝' }
-        }
-        runtime.client.respond(pending.rpcId, { decision: legacyDecision })
-      } else {
-        runtime.client.respond(pending.rpcId, { decision: 'decline' })
-      }
+      runtime.client.respond(
+        pending.rpcId,
+        buildCodexApprovalResponse(pending.method, 'deny', undefined, '回合已中止或结束，挂起审批已自动拒绝')
+      )
     }
     for (const pending of pendingInputs) {
-      const formatted: ToolRequestUserInputResponse = { answers: {} }
-      for (const qId of pending.questionIds) {
-        formatted.answers[qId] = { answers: [] }
-      }
-      runtime.client.respond(pending.rpcId, formatted)
+      runtime.client.respond(
+        pending.rpcId,
+        buildCodexUserInputResponse(pending.questionIds, pending.optionLabelMap)
+      )
     }
   }
 
@@ -1046,20 +1035,29 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     const currentSeq = this.promptSeq.get(sessionId) ?? 0
     this.abortedUpToSeq.set(sessionId, Math.max(this.abortedUpToSeq.get(sessionId) ?? 0, currentSeq))
     const runtime = this.sessions.get(sessionId)
-    if (!runtime) return
+    if (!runtime) {
+      const starting = this.startingClients.get(sessionId)
+      if (starting) {
+        this.closedGenerations.set(sessionId, (this.closedGenerations.get(sessionId) ?? 0) + 1)
+        this.startingClients.delete(sessionId)
+        this.clients.delete(starting)
+        await starting.kill().catch(() => {})
+      }
+      return
+    }
     this.cancelPendingTurnRequests(runtime)
-    if (!runtime.client.isRunning() || !runtime.activeTurnId) return
+    if (!runtime.client.isRunning()) return
+    if (!runtime.activeTurnId) {
+      this.armAbortGraceKillTimer(runtime, currentSeq, 5_000 + this.abortGraceMs)
+      return
+    }
+    this.clearAbortTimer(runtime)
     try {
-      await runtime.client.request(
-        'turn/interrupt',
-        {
-          threadId: runtime.threadId,
-          turnId: runtime.activeTurnId
-        },
-        5_000
-      )
+      await runtime.client.request('turn/interrupt', { threadId: runtime.threadId, turnId: runtime.activeTurnId }, 5_000)
     } catch {
       // ignore
+    } finally {
+      this.armAbortGraceKillTimer(runtime, currentSeq)
     }
   }
 
@@ -1302,6 +1300,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   }
 
   private retireRuntime(runtime: CodexSessionRuntime, message: string): void {
+    this.clearAbortTimer(runtime)
     runtime.client.stopHeartbeat()
     if (runtime.subagents && runtime.subagents.size > 0) {
       if (
@@ -1332,6 +1331,16 @@ export class CodexAppServerAdapter implements IAgentAdapter {
       clearTimeout(runtime.compactPendingTimer)
       runtime.compactPendingTimer = undefined
     }
+  }
+
+  getTrackedSessionIds(): string[] {
+    return [
+      ...new Set<string>([
+        ...this.sessions.keys(),
+        ...this.startingClients.keys(),
+        ...this.ensuringSessions.keys()
+      ])
+    ]
   }
 
   async closeSession(sessionId: string): Promise<void> {
@@ -1542,7 +1551,10 @@ export class CodexAppServerAdapter implements IAgentAdapter {
           runtime.usageTracker.onTurnStarted(turnId)
           runtime.toolMutations?.clear()
           this.clearTurnReviewState(runtime)
-          if (this.abortRequested.has(runtime.sessionId)) void this.abortTurn(runtime.sessionId)
+          if (this.isRuntimeTurnAborted(runtime)) {
+            this.interruptTurnBestEffort(runtime, turnId, runtime.activePromptSeq)
+            break
+          }
           runtime.callbacks.onEvent(runtime.sessionId, { type: 'turn.started', turnId })
         }
         break
@@ -2018,6 +2030,14 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     rawParams: unknown
   ): void {
     const params = asRecord(rawParams)
+
+    if (this.isRuntimeTurnAborted(runtime)) {
+      const aborted = buildAbortedCodexServerResponse(method, rawParams)
+      if (aborted.handled) {
+        runtime.client.respond(rpcId, aborted.response)
+        return
+      }
+    }
 
     if (method === 'item/permissions/requestApproval') {
       const parsed = formatCodexPermissionsApprovalSummary(params)

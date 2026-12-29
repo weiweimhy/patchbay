@@ -1,4 +1,4 @@
-import type { UnifiedMode } from '@shared/events'
+import { isEngineId, type UnifiedMode } from '@shared/events'
 import type {
   RunbookCheckPresetId,
   RunbookGuardrails,
@@ -356,7 +356,7 @@ export function validateAndNormalizeRunbookInput(
       throw new Error(`步骤 ${safeStepId} 标题不能为空。`)
     }
 
-    if (step.engine !== 'agy' && step.engine !== 'codex') {
+    if (!isEngineId(step.engine)) {
       throw new Error(`步骤 ${safeStepId} 引擎无效：${String(step.engine)}`)
     }
 

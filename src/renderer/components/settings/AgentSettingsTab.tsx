@@ -331,6 +331,9 @@ export const AgentSettingsTab: React.FC = () => {
                 <option value="codex">
                   OpenAI Codex (codex) {probe?.codex.available ? '· 已就绪' : '· 未检测到'}
                 </option>
+                <option value="workbuddy">
+                  WorkBuddy (codebuddy) {probe?.workbuddy?.available ? '· 已就绪' : '· 未检测到'}
+                </option>
               </select>
             </label>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -358,7 +361,9 @@ export const AgentSettingsTab: React.FC = () => {
               placeholder={
                 defaultEngine === 'agy'
                   ? '留空使用 Antigravity CLI 默认模型'
-                  : '留空使用 Codex CLI 默认模型'
+                  : defaultEngine === 'codex'
+                    ? '留空使用 Codex CLI 默认模型'
+                    : '留空使用 WorkBuddy CLI 默认模型'
               }
               value={defaultModel}
               onChange={(e) => setDraftField('defaultModel', e.target.value)}
@@ -424,6 +429,7 @@ export const AgentSettingsTab: React.FC = () => {
                   >
                     <option value="agy">Antigravity (agy)</option>
                     <option value="codex">OpenAI Codex (codex)</option>
+                    <option value="workbuddy">WorkBuddy (codebuddy)</option>
                   </select>
                 </label>
               </div>
@@ -492,7 +498,13 @@ export const AgentSettingsTab: React.FC = () => {
                     placeholder={
                       projectDefaultEngine === defaultEngine && defaultModel.trim()
                         ? `留空继承全局：${defaultModel.trim()}`
-                        : `留空使用 ${projectDefaultEngine === 'agy' ? 'AGY' : 'Codex'} CLI 默认`
+                        : `留空使用 ${
+                            projectDefaultEngine === 'agy'
+                              ? 'AGY'
+                              : projectDefaultEngine === 'codex'
+                                ? 'Codex'
+                                : 'WorkBuddy'
+                          } CLI 默认`
                     }
                     value={projectDefaultModel}
                     onChange={(e) => {

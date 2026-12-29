@@ -1,4 +1,4 @@
-import type { EngineId, ModelOption, RateLimitInfo } from '@shared/events'
+import { isEngineId, type EngineId, type ModelOption, type RateLimitInfo } from '@shared/events'
 import type {
   ChatToolCallItem,
   EngineQuotaQueryOptions,
@@ -141,9 +141,7 @@ export async function fetchEngineQuotasFromCore(deps: {
   const forceRefresh = options?.forceRefresh === true
   const requestedEngines =
     Array.isArray(options?.engines) && options.engines.length > 0
-      ? new Set<EngineId>(
-          options.engines.filter((e): e is EngineId => e === 'agy' || e === 'codex')
-        )
+      ? new Set<EngineId>(options.engines.filter((e): e is EngineId => isEngineId(e)))
       : null
   const shouldQueryAgy = !requestedEngines || requestedEngines.has('agy')
   const shouldQueryCodex = !requestedEngines || requestedEngines.has('codex')

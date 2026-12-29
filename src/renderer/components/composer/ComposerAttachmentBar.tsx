@@ -593,7 +593,8 @@ export const ComposerAttachmentBar: React.FC<ComposerAttachmentBarProps> = ({
       })}
 
       {referencedSessions.map((ref) => {
-        const engLabel = ref.engine === 'agy' ? 'AGY' : 'Codex'
+        const engLabel =
+          ref.engine === 'agy' ? 'AGY' : ref.engine === 'codex' ? 'Codex' : 'WorkBuddy'
         const metaTip = ref.projectName
           ? `${ref.title}（${ref.projectName} · ${engLabel}）`
           : `${ref.title}（${engLabel}）`

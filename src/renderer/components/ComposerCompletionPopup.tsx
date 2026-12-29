@@ -210,7 +210,8 @@ export const ComposerCompletionPopup: React.FC<ComposerCompletionPopupProps> = (
 
   // '/' slash command palette or '$' skill palette
   const isSkillMode = activeToken.kind === '$'
-  const engineLabel = engine === 'agy' ? 'Antigravity' : 'Codex'
+  const engineLabel =
+    engine === 'agy' ? 'Antigravity' : engine === 'codex' ? 'Codex' : 'WorkBuddy'
   let lastSection = ''
 
   return (

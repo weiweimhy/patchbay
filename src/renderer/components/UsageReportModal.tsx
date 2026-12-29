@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import '../styles/11-plugins-usage-remote.css'
 import { useShallow } from 'zustand/react/shallow'
-import { BarChart3, RefreshCw, TrendingUp, X } from 'lucide-react'
+import { BarChart3, RefreshCw, RotateCcw, TrendingUp, X } from 'lucide-react'
 import type { EngineId, RateLimitWindow } from '@shared/events'
 import type {
   EngineQuotaSnapshot,
@@ -12,6 +12,7 @@ import type {
   UsageTrendBucket
 } from '@shared/types'
 import { useRemoteCapabilities, useRemoteHostStore } from '../stores/remoteHostStore'
+import { pushToast } from '../stores/toastStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { transport } from '../transport/ElectronIpcTransport'
 import { copyToClipboard } from '../utils/clipboard'
@@ -34,6 +35,7 @@ import {
   formatWindowDurationMins,
   getPaginationInfo,
   isQuotaLowWatermark,
+  isSingleDayDateSelection,
   resolveBucketDrillDateRange,
   resolveDateRange,
   resolveModelsForEngine,
@@ -48,7 +50,8 @@ import {
 } from '../utils/usageReportHelpers'
 import { LocalGlobalUsagePanel } from './LocalGlobalUsagePanel'
 import { ModalShell } from './ModalShell'
-import { UsageTrendLineChart } from './UsageTrendLineChart'
+import { UsageCompositionRing } from './UsageCompositionRing'
+import { UsageTrendLineChart, type UsageTrendMetric } from './UsageTrendLineChart'
 
 type ReportTab = 'projects' | 'models' | 'sessions' | 'records'
 type UsageViewScope = 'ledger' | 'local-global'
@@ -84,9 +87,10 @@ interface TableSortState {
 
 const DATE_PRESETS: Array<{ id: UsageDatePreset; label: string }> = [
   { id: 'all', label: '全部' },
-  { id: 'today', label: '今日' },
+  { id: 'today', label: '今日 (24h)' },
   { id: '7d', label: '近 7 天' },
   { id: '30d', label: '近 30 天' },
+  { id: 'month', label: '本月' },
   { id: 'custom', label: '自定义' }
 ]
 
@@ -147,7 +151,9 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   const caps = useRemoteCapabilities()
   const hostSessionKey = useRemoteHostStore((s) => `${s.mode}:${s.activeProfileId ?? 'local'}`)
 
-  const [viewScope, setViewScope] = useState<UsageViewScope>('ledger')
+  const [viewScope, setViewScope] = useState<UsageViewScope>(() =>
+    caps.isRemote ? 'ledger' : 'local-global'
+  )
   const [datePreset, setDatePreset] = useState<UsageDatePreset>('all')
   const [customFromDate, setCustomFromDate] = useState('')
   const [customToDate, setCustomToDate] = useState('')
@@ -155,8 +161,9 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   const [engine, setEngine] = useState<EngineId | ''>('')
   const [model, setModel] = useState<string>('')
   const [sessionId, setSessionId] = useState<string>('')
-  const [granularity, setGranularity] = useState<UsageTimeGranularity>('day')
+  const [granularity, setGranularity] = useState<Exclude<UsageTimeGranularity, 'hour'>>('day')
   const [trendChartMode, setTrendChartMode] = useState<'line' | 'bar'>('line')
+  const [trendMetric, setTrendMetric] = useState<UsageTrendMetric>('totalTokens')
   const [tokenUnitMode, setTokenUnitMode] = useState<'compact' | 'exact'>('compact')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
@@ -175,21 +182,24 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   const [reportLoading, setReportLoading] = useState(false)
   const [quotaLoadingByEngine, setQuotaLoadingByEngine] = useState<Record<EngineId, boolean>>({
     agy: false,
-    codex: false
+    codex: false,
+    workbuddy: false
   })
+  const [reloadingQuotaEngine, setReloadingQuotaEngine] = useState<EngineId | null>(null)
   const [exporting, setExporting] = useState<UsageExportFormat | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const requestSeqRef = useRef(0)
-  const quotaSeqByEngineRef = useRef<Record<EngineId, number>>({ agy: 0, codex: 0 })
+  const quotaSeqByEngineRef = useRef<Record<EngineId, number>>({ agy: 0, codex: 0, workbuddy: 0 })
   const quotasLoadedRef = useRef(false)
   const mountedRef = useRef(true)
   const exportInFlightRef = useRef(false)
   const hostSessionKeyRef = useRef(hostSessionKey)
   hostSessionKeyRef.current = hostSessionKey
 
-  const isAnyQuotaLoading = quotaLoadingByEngine.agy || quotaLoadingByEngine.codex
+  const isAnyQuotaLoading =
+    quotaLoadingByEngine.agy || quotaLoadingByEngine.codex || quotaLoadingByEngine.workbuddy
   const loading = reportLoading || isAnyQuotaLoading
 
   useEffect(() => {
@@ -200,6 +210,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
       requestSeqRef.current += 1
       quotaSeqByEngine.agy += 1
       quotaSeqByEngine.codex += 1
+      quotaSeqByEngine.workbuddy += 1
     }
   }, [])
 
@@ -208,8 +219,9 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
     requestSeqRef.current += 1
     quotaSeqByEngineRef.current.agy += 1
     quotaSeqByEngineRef.current.codex += 1
+    quotaSeqByEngineRef.current.workbuddy += 1
     quotasLoadedRef.current = false
-    setViewScope('ledger')
+    setViewScope(caps.isRemote ? 'ledger' : 'local-global')
     setDatePreset('all')
     setCustomFromDate('')
     setCustomToDate('')
@@ -222,7 +234,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
     setKnownEngineModels([])
     setQuotas(INITIAL_ENGINE_QUOTAS)
     setReportLoading(false)
-    setQuotaLoadingByEngine({ agy: false, codex: false })
+    setQuotaLoadingByEngine({ agy: false, codex: false, workbuddy: false })
     setNotice(null)
     setError(null)
   }, [hostSessionKey])
@@ -241,6 +253,12 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
     [datePreset, customFromDate, customToDate]
   )
 
+  const isSingleDay = useMemo(
+    () => isSingleDayDateSelection(datePreset, customFromDate, customToDate),
+    [datePreset, customFromDate, customToDate]
+  )
+  const effectiveGranularity: UsageTimeGranularity = isSingleDay ? 'hour' : granularity
+
   const activeQuery = useMemo<UsageAnalyticsQuery>(() => {
     const { fromTs, toTs } = resolveDateRange(datePreset, customFromDate, customToDate)
     return {
@@ -250,12 +268,12 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
       sessionId: sessionId || null,
       engine: engine || null,
       model: model.trim() || null,
-      granularity,
+      granularity: effectiveGranularity,
       tzOffsetMinutes: new Date().getTimezoneOffset(),
       page,
       pageSize
     }
-  }, [datePreset, customFromDate, customToDate, projectId, sessionId, engine, model, granularity, page, pageSize])
+  }, [datePreset, customFromDate, customToDate, projectId, sessionId, engine, model, effectiveGranularity, page, pageSize])
 
   const loadQuotas = useCallback(
     async (forceRefresh = false, targetEngines?: EngineId[]) => {
@@ -267,9 +285,10 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
       if (caps.isRemote) {
         const seqs: Record<EngineId, number> = {
           agy: ++quotaSeqByEngineRef.current.agy,
-          codex: ++quotaSeqByEngineRef.current.codex
+          codex: ++quotaSeqByEngineRef.current.codex,
+          workbuddy: ++quotaSeqByEngineRef.current.workbuddy
         }
-        setQuotaLoadingByEngine({ agy: true, codex: true })
+        setQuotaLoadingByEngine({ agy: true, codex: true, workbuddy: false })
         try {
           const nextQuotas = await transport.getEngineQuotas()
           if (!mountedRef.current || hostKey !== hostSessionKeyRef.current) return
@@ -292,7 +311,8 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
           if (mountedRef.current && hostKey === hostSessionKeyRef.current) {
             setQuotaLoadingByEngine((prev) => ({
               agy: seqs.agy === quotaSeqByEngineRef.current.agy ? false : prev.agy,
-              codex: seqs.codex === quotaSeqByEngineRef.current.codex ? false : prev.codex
+              codex: seqs.codex === quotaSeqByEngineRef.current.codex ? false : prev.codex,
+              workbuddy: seqs.workbuddy === quotaSeqByEngineRef.current.workbuddy ? false : prev.workbuddy
             }))
           }
         }
@@ -419,7 +439,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
       quotaSeqByEngineRef.current.agy += 1
       quotaSeqByEngineRef.current.codex += 1
       quotasLoadedRef.current = false
-      setQuotaLoadingByEngine({ agy: false, codex: false })
+      setQuotaLoadingByEngine({ agy: false, codex: false, workbuddy: false })
       return
     }
     // Always fetch fresh quotas on opening the Usage view in local mode so Codex / AGY windows
@@ -625,6 +645,44 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
 
   if (!active) return null
 
+  const handleReloadQuotaEngine = useCallback(
+    async (targetEngine: EngineId) => {
+      if (caps.isRemote || reloadingQuotaEngine !== null) return
+      const hostKey = hostSessionKeyRef.current
+      setReloadingQuotaEngine(targetEngine)
+      try {
+        const res = await transport.reloadEngineRuntime({
+          engines: [targetEngine],
+          refreshAuth: true,
+          refreshQuotas: false,
+          refreshModels: false
+        })
+        if (!mountedRef.current || hostKey !== hostSessionKeyRef.current) return
+        await loadQuotas(true, [targetEngine])
+        if (!mountedRef.current || hostKey !== hostSessionKeyRef.current) return
+        pushToast({
+          id: `usage-reload-${targetEngine}`,
+          tone: 'success',
+          message: res.summary,
+          durationMs: 3200
+        })
+      } catch (err) {
+        if (!mountedRef.current || hostKey !== hostSessionKeyRef.current) return
+        pushToast({
+          id: `usage-reload-err-${targetEngine}`,
+          tone: 'error',
+          message: `热重载 ${targetEngine.toUpperCase()} 失败：${err instanceof Error ? err.message : String(err)}`,
+          durationMs: 3600
+        })
+      } finally {
+        if (mountedRef.current && hostKey === hostSessionKeyRef.current) {
+          setReloadingQuotaEngine(null)
+        }
+      }
+    },
+    [caps.isRemote, reloadingQuotaEngine, loadQuotas]
+  )
+
   const handleExport = async (format: UsageExportFormat) => {
     if (exporting !== null || exportInFlightRef.current) return
     if (dateRangeError) {
@@ -676,7 +734,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
   }
 
   const handleDrillTrendBucket = (bucket: UsageTrendBucket) => {
-    const range = resolveBucketDrillDateRange(bucket, granularity)
+    const range = resolveBucketDrillDateRange(bucket, effectiveGranularity)
     if (!range) return
     setDatePreset('custom')
     setCustomFromDate(range.fromDate)
@@ -807,21 +865,21 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
               <button
                 type="button"
                 role="tab"
+                aria-selected={viewScope === 'local-global'}
+                className={viewScope === 'local-global' ? 'primary' : ''}
+                title="对齐 Cockpit Tools 口径：只读解析 Antigravity SQLite/Protobuf 与 Codex 全量日志（含子 Agent、Swarm 与外部会话）"
+                onClick={() => setViewScope('local-global')}
+              >
+                本机全局用量（对齐 Cockpit Tools）
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={viewScope === 'ledger'}
                 className={viewScope === 'ledger' ? 'primary' : ''}
                 onClick={() => setViewScope('ledger')}
               >
                 Patchbay 已结算账本
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewScope === 'local-global'}
-                className={viewScope === 'local-global' ? 'primary' : ''}
-                title="独立只读扫描本机 Antigravity CLI / Desktop 与 Codex CLI 全部日志（不与 Patchbay 账本混算）"
-                onClick={() => setViewScope('local-global')}
-              >
-                本机全局来源（只读）
               </button>
             </div>
             {viewScope === 'local-global' && (
@@ -840,7 +898,11 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
           </div>
 
           {viewScope === 'local-global' ? (
-            <LocalGlobalUsagePanel active={active} tokenUnitMode={tokenUnitMode} />
+            <LocalGlobalUsagePanel
+              active={active}
+              tokenUnitMode={tokenUnitMode}
+              firstFilterBtnRef={firstFilterBtnRef}
+            />
           ) : (
             <>
           {/* Filter Toolbar */}
@@ -909,6 +971,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
               <option value="">全部引擎</option>
               <option value="agy">AGY</option>
               <option value="codex">Codex</option>
+              <option value="workbuddy">WorkBuddy</option>
             </select>
 
             <select
@@ -1064,6 +1127,21 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                         <span className="badge">{rl.limitName}</span>
                       ) : (
                         rl?.limitId && <span className="badge">{rl.limitId}</span>
+                      )}
+                      {!caps.isRemote && (
+                        <button
+                          type="button"
+                          className="icon-btn usage-quota-refresh-btn"
+                          disabled={cardRefreshing || reloadingQuotaEngine !== null}
+                          title={`释放 ${snap.engine === 'agy' ? 'AGY' : 'Codex'} 空闲引擎进程并刷新账号与配额（外部切号后使用，不中断运行中会话）`}
+                          aria-label={`热重载 ${snap.engine === 'agy' ? 'AGY' : 'Codex'} 空闲引擎并刷新配额`}
+                          onClick={() => void handleReloadQuotaEngine(snap.engine)}
+                        >
+                          <RotateCcw
+                            size={12}
+                            className={reloadingQuotaEngine === snap.engine ? 'spin' : undefined}
+                          />
+                        </button>
                       )}
                       <button
                         type="button"
@@ -1250,7 +1328,11 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                       <span className={`badge ${item.engine}`}>
-                        {item.engine === 'agy' ? 'AGY' : 'CODEX'}
+                        {item.engine === 'agy'
+                          ? 'AGY'
+                          : item.engine === 'codex'
+                            ? 'CODEX'
+                            : 'WB'}
                       </span>
                       <span
                         style={{
@@ -1372,23 +1454,18 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
             </div>
           </div>
 
-          {/* Trend Chart (Interactive Line Chart & Bar Chart Switcher) */}
-          <div className="usage-section-card">
+          {/* Trend Chart & Token Composition Split */}
+          <div className="usage-overview-split">
+          <div className="usage-section-card usage-overview-trend-card">
             <div className="usage-trend-header">
               <div className="usage-trend-title-row">
                 <span style={{ flexShrink: 0, whiteSpace: 'nowrap', fontWeight: 600 }}>
-                  {granularity === 'week' ? '按周消耗趋势' : '按日消耗趋势'}
+                  {isSingleDay
+                    ? '每日使用曲线（24h 分时）'
+                    : granularity === 'week'
+                      ? '按周消耗趋势'
+                      : '多日消耗趋势'}
                 </span>
-                <div className="usage-trend-legend">
-                  <span className="usage-legend-item">
-                    <i style={{ background: 'var(--accent)' }} />
-                    总消耗 Tokens
-                  </span>
-                  <span className="usage-legend-item">
-                    <i style={{ background: 'var(--green)' }} />
-                    缓存读取 (Cache Read)
-                  </span>
-                </div>
                 <div className="usage-chart-mode-toggle" role="group" aria-label="趋势图表类型">
                   <button
                     type="button"
@@ -1396,7 +1473,7 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                     onClick={() => setTrendChartMode('line')}
                   >
                     <TrendingUp size={12} />
-                    折线图
+                    曲线图
                   </button>
                   <button
                     type="button"
@@ -1413,12 +1490,12 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                 title={
                   hoveredBucket
                     ? `${hoveredBucket.bucketKey} · ${hoveredBucket.turnCount} 轮 · 总计 ${formatTokenExact(hoveredBucket.totalTokens)} · 缓存读取 ${formatTokenExact(hoveredBucket.cachedReadTokens)} (${formatPercent(hoveredBucket.cacheHitRate, 1)})`
-                    : `共 ${trend.length} 个时间桶（悬停查看明细，点击数据点下钻对应日期）`
+                    : `共 ${trend.length} 个时间桶（悬停查看明细${isSingleDay ? '' : '，点击数据点下钻当日 24h 曲线'}）`
                 }
               >
                 {hoveredBucket
                   ? `${hoveredBucket.bucketKey} · ${hoveredBucket.turnCount} 轮 · 总计 ${formatDisplayTokens(hoveredBucket.totalTokens)} · 缓存读取 ${formatDisplayTokens(hoveredBucket.cachedReadTokens)} (${formatPercent(hoveredBucket.cacheHitRate, 1)})`
-                  : `共 ${trend.length} 个时间桶（悬停或聚焦查看明细，点击${trendChartMode === 'line' ? '数据点' : '柱子'}按${granularity === 'week' ? '周' : '日'}下钻）`}
+                  : `共 ${trend.length} 个时间桶（悬停或聚焦查看明细${isSingleDay ? '' : `，点击${trendChartMode === 'line' ? '数据点' : '柱子'}按${granularity === 'week' ? '周' : '日'}下钻`}）`}
               </span>
             </div>
             {trendChart.bars.length === 0 ? (
@@ -1437,6 +1514,12 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                 formatTokens={formatDisplayTokens}
                 onHoverBucket={setHoveredBucket}
                 onDrillBucket={handleDrillTrendBucket}
+                metric={trendMetric}
+                onMetricChange={setTrendMetric}
+                showCumulative
+                showMetricSelector
+                isHourly={isSingleDay}
+                allowDrill={!isSingleDay}
               />
             ) : (
               <div className="usage-chart-wrap">
@@ -1499,6 +1582,13 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                 </div>
               </div>
             )}
+          </div>
+          <UsageCompositionRing
+            totals={totals}
+            activeMetric={trendMetric}
+            onSelectMetric={setTrendMetric}
+            formatTokens={formatDisplayTokens}
+          />
           </div>
 
           {/* Multi-Dimensional Breakdown Tabs */}
@@ -1642,7 +1732,11 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                         >
                           <td>
                             <span className={`badge ${row.engine}`}>
-                              {row.engine === 'agy' ? 'AGY' : 'CDX'}
+                              {row.engine === 'agy'
+                                ? 'AGY'
+                                : row.engine === 'codex'
+                                  ? 'CDX'
+                                  : 'WB'}
                             </span>
                           </td>
                           <td className="usage-mono">{row.model}</td>
@@ -1714,7 +1808,11 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                           <td>{projectNameById.get(row.projectId) ?? row.projectId.slice(0, 8)}</td>
                           <td>
                             <span className={`badge ${row.engine}`} style={{ marginRight: 5 }}>
-                              {row.engine === 'agy' ? 'AGY' : 'CDX'}
+                              {row.engine === 'agy'
+                                ? 'AGY'
+                                : row.engine === 'codex'
+                                  ? 'CDX'
+                                  : 'WB'}
                             </span>
                             <span className="usage-mono">{row.model ?? 'default'}</span>
                           </td>
@@ -1774,7 +1872,11 @@ export const UsageAnalyticsContent: React.FC<UsageAnalyticsContentProps> = ({
                             </td>
                             <td>
                               <span className={`badge ${rec.engine}`} style={{ marginRight: 5 }}>
-                                {rec.engine === 'agy' ? 'AGY' : 'CDX'}
+                                {rec.engine === 'agy'
+                                  ? 'AGY'
+                                  : rec.engine === 'codex'
+                                    ? 'CDX'
+                                    : 'WB'}
                               </span>
                               <span className="usage-mono">{rec.model ?? 'default'}</span>
                             </td>

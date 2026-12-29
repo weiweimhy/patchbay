@@ -80,8 +80,8 @@ export const MCP_TOOL_DEFINITIONS = [
         },
         engine: {
           type: 'string',
-          enum: ['agy', 'codex'],
-          description: 'Optional agent engine ("agy" or "codex"). Defaults to the target project default.'
+          enum: ['agy', 'codex', 'workbuddy'],
+          description: 'Optional agent engine ("agy", "codex", or "workbuddy"). Defaults to the target project default.'
         },
         model: {
           type: 'string',
@@ -242,8 +242,8 @@ export const MCP_TOOL_DEFINITIONS = [
         },
         engine: {
           type: 'string',
-          enum: ['agy', 'codex'],
-          description: 'Optional engine filter ("agy" or "codex").'
+          enum: ['agy', 'codex', 'workbuddy'],
+          description: 'Optional engine filter ("agy", "codex", or "workbuddy").'
         },
         includeArchived: {
           type: 'boolean',
@@ -365,7 +365,7 @@ export const MCP_TOOL_DEFINITIONS = [
         },
         targetEngine: {
           type: 'string',
-          enum: ['agy', 'codex'],
+          enum: ['agy', 'codex', 'workbuddy'],
           description: 'Optional target engine for the forked session (defaults to source session engine).'
         },
         mode: {
@@ -430,7 +430,7 @@ export const MCP_TOOL_DEFINITIONS = [
         },
         defaultEngine: {
           type: 'string',
-          enum: ['agy', 'codex'],
+          enum: ['agy', 'codex', 'workbuddy'],
           description:
             'Optional default agent engine for new sessions in this project (defaults to global default).'
         },
@@ -530,7 +530,7 @@ export const MCP_TOOL_DEFINITIONS = [
         },
         defaultEngine: {
           type: 'string',
-          enum: ['agy', 'codex'],
+          enum: ['agy', 'codex', 'workbuddy'],
           description: 'Default agent engine for new sessions in this project.'
         },
         defaultModel: {
@@ -736,14 +736,14 @@ export const MCP_TOOL_DEFINITIONS = [
     name: 'get_engine_status',
     title: 'Get Engine Models, Quotas & Usage',
     description:
-      'Read cached (or refreshed on demand) model catalogs and rate-limit quota snapshots for Patchbay engines ("agy" / "codex"), plus token usage summary for a session.',
+      'Read cached (or refreshed on demand) model catalogs and rate-limit quota snapshots for Patchbay engines ("agy" / "codex" / "workbuddy"), plus token usage summary for a session.',
     inputSchema: {
       type: 'object',
       properties: {
         engine: {
           type: 'string',
-          enum: ['agy', 'codex'],
-          description: 'Optional filter for a single engine; omit to inspect both "agy" and "codex".'
+          enum: ['agy', 'codex', 'workbuddy'],
+          description: 'Optional filter for a single engine; omit to inspect all engines ("agy", "codex", and "workbuddy").'
         },
         refreshModels: {
           type: 'boolean',

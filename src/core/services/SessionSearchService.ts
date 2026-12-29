@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import { SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
+import { isEngineId } from '@shared/events'
 import type {
   ChatMessage,
   RebuildSearchIndexResult,
@@ -481,8 +482,7 @@ export class SessionSearchService {
       typeof input.projectId === 'string' && input.projectId.trim().length > 0
         ? input.projectId.trim()
         : null
-    const engineFilter =
-      input.engine === 'agy' || input.engine === 'codex' ? input.engine : null
+    const engineFilter = isEngineId(input.engine) ? input.engine : null
     const includeSideChats = input.includeSideChats === true
     const includeArchived = input.includeArchived !== false
 

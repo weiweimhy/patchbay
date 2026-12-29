@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { sanitizeApprovalRulesByProject } from '../approval/ApprovalRuleEngine'
+import { isEngineId } from '@shared/events'
 import { stripUtf8Bom } from '../files/FileTreeService'
 import type {
   AccentThemeId,
@@ -421,6 +422,7 @@ export function recordPreviousProjectRootPath(
 export const DEFAULT_SETTINGS: PatchbaySettings = {
   remoteGateway: DEFAULT_REMOTE_GATEWAY,
   svnPath: null,
+  workbuddyPath: null,
   defaultEngine: 'agy',
   defaultModel: null,
   defaultMode: 'approve-edits',
@@ -707,7 +709,11 @@ function mergeSettings(raw: Partial<PatchbaySettings> | null | undefined): Patch
   return {
     remoteGateway: gatewayConfig(input.remoteGateway ?? {}),
     svnPath: typeof input.svnPath === 'string' && input.svnPath.trim() ? input.svnPath.trim() : null,
-    defaultEngine: input.defaultEngine === 'codex' ? 'codex' : 'agy',
+    workbuddyPath:
+      typeof input.workbuddyPath === 'string' && input.workbuddyPath.trim()
+        ? input.workbuddyPath.trim()
+        : null,
+    defaultEngine: isEngineId(input.defaultEngine) ? input.defaultEngine : 'agy',
     defaultModel:
       typeof input.defaultModel === 'string' && input.defaultModel.trim()
         ? input.defaultModel.trim()

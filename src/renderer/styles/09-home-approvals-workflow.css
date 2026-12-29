@@ -2210,6 +2210,12 @@
   color: var(--tone-success-text-strong);
 }
 
+.quick-engine-btn.engine-workbuddy.active {
+  background: rgba(56, 189, 248, 0.15);
+  border-color: rgba(56, 189, 248, 0.38);
+  color: #38bdf8;
+}
+
 .quick-engine-btn.is-unavailable {
   opacity: 0.58;
 }
@@ -2227,6 +2233,10 @@
 
 .quick-engine-dot.codex {
   background: #34d399;
+}
+
+.quick-engine-dot.workbuddy {
+  background: #38bdf8;
 }
 
 .quick-engine-dot.missing {

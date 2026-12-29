@@ -47,6 +47,7 @@ export interface DiagnosticBundleDatabaseCounts {
 export interface DiagnosticBundleAdapterRuntimeStats {
   agy: { liveSessions: number; activeTurns: number; liveClients: number }
   codex: { liveSessions: number; activeTurns: number; liveClients: number }
+  workbuddy?: { liveSessions: number; activeTurns: number; liveClients: number }
 }
 
 export interface DiagnosticBundleServiceDeps {
@@ -114,6 +115,53 @@ export function collectDatabaseTableCounts(db: Database.Database): DiagnosticBun
  * - Empties `recentProjects`, `previousRootPathsByProject`, `approvalRulesByProject`,
  *   `promptTemplates`, retaining only counts
  */
+function redactDoctorReportHostPaths(
+  report: DoctorDiagnosticsReport,
+  settings: PatchbaySettings
+): DoctorDiagnosticsReport {
+  const copy = structuredClone(report)
+  const configuredPaths = [settings.workbuddyPath, settings.svnPath]
+    .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+    .map((p) => p.trim())
+
+  const hasPathLikeChars = (value: string): boolean => /[\\/]/.test(value) || /^[a-zA-Z]:/.test(value)
+  const replaceAllPaths = (text: string, paths: string[]): string => {
+    let out = text
+    for (const raw of paths) {
+      if (!raw) continue
+      for (const variant of [raw, raw.replace(/\\/g, '/'), raw.replace(/\//g, '\\')]) {
+        if (variant && out.includes(variant)) {
+          out = out.split(variant).join('[configured]')
+        }
+      }
+    }
+    return out
+  }
+
+  const extraPaths: string[] = [...configuredPaths]
+  const cliItems = [copy.cli.agy, copy.cli.codex, copy.cli.workbuddy, copy.cli.git, copy.cli.svn]
+  for (const item of cliItems) {
+    if (!item) continue
+    if (typeof item.executablePath === 'string' && item.executablePath.trim()) {
+      const trimmed = item.executablePath.trim()
+      if (hasPathLikeChars(trimmed)) {
+        extraPaths.push(trimmed)
+        item.executablePath = '[configured]'
+      }
+    }
+  }
+  for (const item of cliItems) {
+    if (!item) continue
+    if (typeof item.message === 'string' && item.message) {
+      item.message = replaceAllPaths(item.message, extraPaths)
+    }
+  }
+  if (typeof copy.redactedSummaryText === 'string' && copy.redactedSummaryText) {
+    copy.redactedSummaryText = replaceAllPaths(copy.redactedSummaryText, extraPaths)
+  }
+  return copy
+}
+
 export function projectRedactedSettingsSummary(
   settings: PatchbaySettings,
   redactorOptions?: DiagnosticRedactorOptions
@@ -130,6 +178,8 @@ export function projectRedactedSettingsSummary(
     defaultModel: settings.defaultModel ?? null,
     defaultMode: settings.defaultMode,
     svnPath: settings.svnPath && settings.svnPath.trim() ? '[configured]' : null,
+    workbuddyPath:
+      settings.workbuddyPath && settings.workbuddyPath.trim() ? '[configured]' : null,
     onboardingCompleted: Boolean(settings.onboardingCompleted),
     confirmBeforeDeleteSession: settings.confirmBeforeDeleteSession !== false,
     worktreeRootDir:
@@ -596,8 +646,12 @@ export class DiagnosticBundleService {
     let totalRedactions = 0
     let totalPostAuditRedactions = 0
 
-    // 1. Live Doctor report
-    const doctorReport = await this.deps.runDoctorDiagnostics()
+    // 1. Live Doctor report (explicitly redact configured/host executable paths before general text redaction)
+    const currentSettings = this.deps.getSettings()
+    const doctorReport = redactDoctorReportHostPaths(
+      await this.deps.runDoctorDiagnostics(),
+      currentSettings
+    )
     const sanitizedDoctorRes = redactDiagnosticValue(doctorReport, redactorOptions)
     totalRedactions += sanitizedDoctorRes.redactions
     const doctorSummaryRes = redactDiagnosticTextWithStats(
@@ -628,7 +682,8 @@ export class DiagnosticBundleService {
       ? this.deps.getRuntimeDiagnostics()
       : {
           agy: { liveSessions: 0, activeTurns: 0, liveClients: 0 },
-          codex: { liveSessions: 0, activeTurns: 0, liveClients: 0 }
+          codex: { liveSessions: 0, activeTurns: 0, liveClients: 0 },
+          workbuddy: { liveSessions: 0, activeTurns: 0, liveClients: 0 }
         }
     const dbCounts = this.deps.getDatabaseTableCounts ? this.deps.getDatabaseTableCounts() : null
     const rawSearchStatus = this.deps.getSearchIndexStatus

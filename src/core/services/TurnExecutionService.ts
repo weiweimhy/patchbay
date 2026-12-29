@@ -1703,6 +1703,48 @@ export class TurnExecutionService {
       if (turnToken) {
         this.deps.turnBaselines.markInterrupted(sessionId, turnToken)
       }
+      // Finalize partial output, detach `activeTurns`, transition session to `idle`, and emit
+      // `turn.completed(cancelled)` immediately BEFORE awaiting slow adapter RPCs or VCS scans
+      // so desktop/remote UIs exit running state right away while process & diff cleanup finish.
+      if (turn) {
+        const finalUsage = this.resolveFinalTurnUsage(turn)
+        const didFinalize = this.finalizeTurnOnce(
+          project,
+          sessionId,
+          turn,
+          'cancelled',
+          turn.assistantMessageId,
+          finalUsage.billable
+        )
+        // Allow an authoritative post-cancel usage reply from the same prompt owner within 5s
+        // without blocking UI cancel release or stalling fake timers.
+        if (!turn.usagePersisted) {
+          turn.lateUsageDeadline = Date.now() + 5_000
+        }
+        // Detach the aborted turn by reference equality even if the hung CLI prompt has not yet
+        // settled, so the session never gets permanently locked in `activeTurns`.
+        if (this.activeTurns.get(sessionId) === turn) {
+          this.activeTurns.delete(sessionId)
+        }
+        const stillOwnsSession =
+          !this.activeTurns.has(sessionId) || this.activeTurns.get(sessionId) === turn
+        if (
+          !this.deps.isDbClosed() &&
+          this.deps.repo.getSession(sessionId) &&
+          !this.recoverableErrorsBySession.has(sessionId) &&
+          stillOwnsSession
+        ) {
+          this.deps.repo.updateSession(sessionId, { status: 'idle', lastActiveAt: Date.now() })
+        }
+        if (didFinalize && stillOwnsSession && !this.deps.isDbClosed()) {
+          this.deps.emitSessionEvent(sessionId, {
+            type: 'turn.completed',
+            turnId: turn.assistantMessageId,
+            stopReason: 'cancelled',
+            usage: finalUsage.display
+          })
+        }
+      }
       const preAbortDiscover = turnToken
         ? Promise.resolve(
             this.deps.turnBaselines.discover(sessionId, {
@@ -1748,37 +1790,6 @@ export class TurnExecutionService {
               turnToken
             })
             .catch(() => {})
-        }
-        if (turn) {
-          const finalUsage = this.resolveFinalTurnUsage(turn)
-          const didFinalize = this.finalizeTurnOnce(
-            project,
-            sessionId,
-            turn,
-            'cancelled',
-            turn.assistantMessageId,
-            finalUsage.billable
-          )
-          // Allow an authoritative post-cancel usage reply from the same prompt owner within 5s
-          // without blocking UI cancel release or stalling fake timers.
-          if (!turn.usagePersisted) {
-            turn.lateUsageDeadline = Date.now() + 5_000
-          }
-          // Detach the aborted turn by reference equality even if the hung CLI prompt has not yet
-          // settled, so the session never gets permanently locked in `activeTurns`.
-          if (this.activeTurns.get(sessionId) === turn) {
-            this.activeTurns.delete(sessionId)
-          }
-          const stillOwnsSession =
-            !this.activeTurns.has(sessionId) || this.activeTurns.get(sessionId) === turn
-          if (didFinalize && stillOwnsSession && !this.deps.isDbClosed()) {
-            this.deps.emitSessionEvent(sessionId, {
-              type: 'turn.completed',
-              turnId: turn.assistantMessageId,
-              stopReason: 'cancelled',
-              usage: finalUsage.display
-            })
-          }
         }
         if (
           !this.deps.isDbClosed() &&

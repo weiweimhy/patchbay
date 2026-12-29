@@ -1,4 +1,4 @@
-import type { EngineId, ModelOption, UnifiedEvent, UnifiedMode } from '@shared/events'
+import { ENGINE_IDS, type EngineId, type ModelOption, type UnifiedEvent, type UnifiedMode } from '@shared/events'
 import { resolveProjectSessionDefaults } from '@shared/sessionDefaults'
 import type {
   EngineQuotaQueryOptions,
@@ -177,7 +177,7 @@ export function createHostMcpCoreBridge(deps: HostMcpBridgeDeps): PatchbayHostMc
     getCachedEngineModels: (engine) => modelsByEngine.get(engine) ?? [],
     listEngineModels: (engine, opts) => core.listEngineModels(engine, opts),
     getCachedEngineQuotas: () =>
-      (['agy', 'codex'] as EngineId[]).map((engine) => {
+      ([...ENGINE_IDS]).map((engine) => {
         const snap = engineQuotas.get(engine)
         if (!snap) {
           return { engine, rateLimit: null, updatedAt: null, sourceSessionId: null }

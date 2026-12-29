@@ -103,7 +103,7 @@ export function buildWorkbenchSlashCommands(params: {
       command: '/switch',
       label: '切换引擎续接',
       description: `从 ${engine.toUpperCase()} 生成交接包并切换到另一引擎`,
-      keywords: ['switch', 'engine', '切换', '引擎', 'agy', 'codex'],
+      keywords: ['switch', 'engine', '切换', '引擎', 'agy', 'codex', 'workbuddy', 'codebuddy'],
       disabled: isSending || isCompacting
     },
     {

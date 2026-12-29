@@ -1918,6 +1918,42 @@ export class WebSocketTransport implements IPatchbayTransport {
       'getEngineQuotas',
       options
     )
+  getEngineAuthStatus = (options?: Parameters<IPatchbayTransport['getEngineAuthStatus']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getEngineAuthStatus']>>>(
+      'getEngineAuthStatus',
+      options
+    )
+  startEngineLogin = (input: Parameters<IPatchbayTransport['startEngineLogin']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['startEngineLogin']>>>(
+      'startEngineLogin',
+      input
+    )
+  getEngineLoginAttempt = (attemptId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['getEngineLoginAttempt']>>>(
+      'getEngineLoginAttempt',
+      attemptId
+    )
+  submitEngineLoginCode = (attemptId: string, code: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['submitEngineLoginCode']>>>(
+      'submitEngineLoginCode',
+      attemptId,
+      code
+    )
+  cancelEngineLogin = (attemptId: string) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['cancelEngineLogin']>>>(
+      'cancelEngineLogin',
+      attemptId
+    )
+  logoutEngine = (engine: Parameters<IPatchbayTransport['logoutEngine']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['logoutEngine']>>>(
+      'logoutEngine',
+      engine
+    )
+  reloadEngineRuntime = (input?: Parameters<IPatchbayTransport['reloadEngineRuntime']>[0]) =>
+    this.invokeRpc<Awaited<ReturnType<IPatchbayTransport['reloadEngineRuntime']>>>(
+      'reloadEngineRuntime',
+      input
+    )
   exportUsageReport = (
     query: Parameters<IPatchbayTransport['exportUsageReport']>[0],
     format: Parameters<IPatchbayTransport['exportUsageReport']>[1],

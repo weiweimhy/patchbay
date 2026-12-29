@@ -38,6 +38,7 @@ import {
 import { TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN } from '../../utils/vcsUiHelpers'
 import { CliUpdateControls } from './CliUpdateControls'
 import { DoctorDiagnosticZipControls } from './DoctorDiagnosticZipControls'
+import { EngineAuthControls } from './EngineAuthControls'
 import { SearchIndexStatusCard } from './SearchIndexStatusCard'
 import { useSettingsDraft } from './SettingsDraftContext'
 
@@ -83,6 +84,7 @@ export const WorkbenchSettingsTab: React.FC = () => {
     maxManagedWorktreesPerProject,
     shortcuts,
     svnPath,
+    workbuddyPath,
     idePreset,
     ideExecutablePath,
     ideArgsText
@@ -97,6 +99,8 @@ export const WorkbenchSettingsTab: React.FC = () => {
   const [probingCli, setProbingCli] = useState(false)
   const [svnVerifying, setSvnVerifying] = useState(false)
   const [svnVerifyNotice, setSvnVerifyNotice] = useState<{ ok: boolean; text: string } | null>(null)
+  const [wbVerifying, setWbVerifying] = useState(false)
+  const [wbVerifyNotice, setWbVerifyNotice] = useState<{ ok: boolean; text: string } | null>(null)
 
   const [doctorReport, setDoctorReport] = useState<DoctorDiagnosticsReport | null>(null)
   const [doctorLoading, setDoctorLoading] = useState(false)
@@ -110,6 +114,7 @@ export const WorkbenchSettingsTab: React.FC = () => {
   const doctorAttemptedRef = useRef(false)
   const browseInFlightRef = useRef(false)
   const svnVerifyInFlightRef = useRef(false)
+  const wbVerifyInFlightRef = useRef(false)
   const doctorCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const hostSessionKeyRef = useRef(hostSessionKey)
   hostSessionKeyRef.current = hostSessionKey
@@ -379,6 +384,74 @@ export const WorkbenchSettingsTab: React.FC = () => {
       }
     } finally {
       browseInFlightRef.current = false
+    }
+  }
+
+  const handleBrowseWorkBuddy = async () => {
+    if (isReadOnlyRemote || browseInFlightRef.current) return
+    browseInFlightRef.current = true
+    try {
+      const picked = await transport.pickExecutable('选择 WorkBuddy / CodeBuddy CLI 可执行文件')
+      if (picked && mountedRef.current) {
+        setDraftField('workbuddyPath', picked)
+        setWbVerifyNotice(null)
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setWbVerifyNotice({
+          ok: false,
+          text: `选择 WorkBuddy CLI 失败：${err instanceof Error ? err.message : String(err)}`
+        })
+      }
+    } finally {
+      browseInFlightRef.current = false
+    }
+  }
+
+  const handleQuickVerifyWorkBuddy = async () => {
+    if (!settings || isReadOnlyRemote || wbVerifying || wbVerifyInFlightRef.current) return
+    wbVerifyInFlightRef.current = true
+    const hostKey = hostSessionKeyRef.current
+    setWbVerifying(true)
+    setWbVerifyNotice(null)
+    const prevPath = settings.workbuddyPath ?? null
+    const candidatePath = workbuddyPath.trim() || null
+    const temporarilySwapped = candidatePath !== prevPath
+    try {
+      let latestWb = useWorkspaceStore.getState().probe?.workbuddy
+      if (temporarilySwapped) {
+        const probed = await transport.probeEnvironment({ workbuddyPathOverride: candidatePath })
+        if (!mountedRef.current || hostKey !== hostSessionKeyRef.current) return
+        latestWb = probed.workbuddy
+      } else {
+        await refreshProbe()
+        if (!mountedRef.current || hostKey !== hostSessionKeyRef.current) return
+        latestWb = useWorkspaceStore.getState().probe?.workbuddy
+      }
+      if (latestWb?.available) {
+        setWbVerifyNotice({
+          ok: true,
+          text: `WorkBuddy CLI 可用${latestWb.version ? ` (${latestWb.version})` : ''} · ${
+            latestWb.executablePath ?? latestWb.message
+          }${temporarilySwapped ? '（仅探测未落盘，点击「保存设置」生效）' : ''}`
+        })
+      } else {
+        setWbVerifyNotice({
+          ok: false,
+          text: latestWb?.message ?? '未检测到可用 WorkBuddy / CodeBuddy CLI，请检查路径或安装 @tencent-ai/codebuddy-code。'
+        })
+      }
+    } catch (err) {
+      if (!mountedRef.current || hostKey !== hostSessionKeyRef.current) return
+      setWbVerifyNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err)
+      })
+    } finally {
+      wbVerifyInFlightRef.current = false
+      if (mountedRef.current) {
+        setWbVerifying(false)
+      }
     }
   }
 
@@ -871,7 +944,7 @@ export const WorkbenchSettingsTab: React.FC = () => {
 
         <div className="settings-probe-grid">
           {probe &&
-            [probe.agy, probe.codex, probe.git, probe.svn].map((item) => {
+            [probe.agy, probe.codex, ...(probe.workbuddy ? [probe.workbuddy] : []), probe.git, probe.svn].map((item) => {
               const isOutdated = item.compatibility === 'outdated'
               const dotColor = !item.available || isOutdated ? 'var(--amber)' : 'var(--green)'
               return (
@@ -960,7 +1033,73 @@ export const WorkbenchSettingsTab: React.FC = () => {
               <span>{svnVerifyNotice.text}</span>
             </div>
           )}
+
+          <div className="settings-svn-row" style={{ marginTop: 10 }}>
+            <input
+              style={{ flex: 1, fontFamily: 'var(--mono)', fontSize: 12 }}
+              placeholder="WorkBuddy / CodeBuddy CLI 路径（留空自动探测 PATH 与桌面端内置 CLI）"
+              value={workbuddyPath}
+              onChange={(e) => {
+                setDraftField('workbuddyPath', e.target.value)
+                setWbVerifyNotice(null)
+              }}
+            />
+            <button
+              type="button"
+              disabled={isReadOnlyRemote}
+              title={isReadOnlyRemote ? caps.hostSettingsReason ?? undefined : undefined}
+              onClick={() => void handleBrowseWorkBuddy()}
+            >
+              浏览...
+            </button>
+            {workbuddyPath.trim().length > 0 && (
+              <button
+                type="button"
+                disabled={isReadOnlyRemote}
+                title="清空自定义路径，改由自动探测查找 WorkBuddy / CodeBuddy CLI"
+                onClick={() => {
+                  setDraftField('workbuddyPath', '')
+                  setWbVerifyNotice(null)
+                }}
+              >
+                清空自动探测
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isReadOnlyRemote || wbVerifying}
+              title="验证当前 WorkBuddy CLI 路径与版本"
+              onClick={() => void handleQuickVerifyWorkBuddy()}
+            >
+              <RefreshCw size={12} className={wbVerifying ? 'spin' : undefined} />
+              {wbVerifying ? '验证中...' : '快速验证'}
+            </button>
+          </div>
+          {wbVerifyNotice && (
+            <div
+              className={`settings-inline-notice ${wbVerifyNotice.ok ? 'ok' : 'error'}`}
+              style={{ marginTop: 8 }}
+            >
+              {wbVerifyNotice.ok ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
+              <span>{wbVerifyNotice.text}</span>
+            </div>
+          )}
         </fieldset>
+      </div>
+
+      <div className="settings-divider" />
+
+      <div
+        className={sectionClass('section-engine-auth')}
+        data-settings-section="section-engine-auth"
+      >
+        <EngineAuthControls
+          settingsOpen={settingsOpen}
+          isReadOnlyRemote={isReadOnlyRemote}
+          disabledReason={caps.hostSettingsReason}
+          hostSessionKey={hostSessionKey}
+          onRefreshProbe={handleRefreshCliProbe}
+        />
       </div>
 
       <div className="settings-divider" />
@@ -1148,8 +1287,9 @@ export const WorkbenchSettingsTab: React.FC = () => {
                 </div>
 
                 <div className="doctor-cli-list">
-                  {(['agy', 'codex', 'git', 'svn'] as const).map((toolKey) => {
+                  {(['agy', 'codex', 'workbuddy', 'git', 'svn'] as const).map((toolKey) => {
                     const item = doctorReport.cli[toolKey]
+                    if (!item) return null
                     return (
                       <div key={toolKey} className="doctor-cli-row">
                         <span className={`doctor-dot is-${item.severity}`} aria-hidden="true" />

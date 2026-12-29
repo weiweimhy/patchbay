@@ -2,8 +2,8 @@ import fs from 'node:fs'
 import type { PatchbayPaths } from '../paths'
 import { formatDiagnosticError, type DiagnosticLogger } from '../utils/DiagnosticLogger'
 import { asRecordOrNull } from '@shared/runtimeGuards'
-import type { PatchbaySettings } from '@shared/types'
-import type { UnifiedMode } from '@shared/events'
+import type { CliProbeItem, EnvironmentProbeResult, PatchbaySettings } from '@shared/types'
+import { isEngineId, type UnifiedMode } from '@shared/events'
 import type {
   RemoteAuditEntry,
   RemoteAuditEventType,
@@ -20,7 +20,7 @@ const readOnly = new Set([
   'getVcsBranch', 'getVcsStatus', 'getVcsLog', 'getVcsCommitDiff', 'getVcsBlame', 'listWorktrees', 'getCacheStats',
   'listSessionHandoffs', 'readSessionHandoff', 'getSessionLineage', 'getSessionSubagents',
   'getOrchestrationTree', 'listActiveOrchestrationTrees', 'listRunbooks', 'listRunbookRuns', 'getRunbookRun',
-  'listGlobalPlugins', 'getPluginRuntimeStates', 'getUsageReport', 'getEngineQuotas', 'listExternalIdePresets',
+  'listGlobalPlugins', 'getPluginRuntimeStates', 'getUsageReport', 'getEngineQuotas', 'getEngineAuthStatus', 'listExternalIdePresets',
   'exportSessionMarkdown', 'exportUsageReport', 'readSessionAttachment', 'getAppUpdateStatus',
   'createFileTransferTicket'
 ])
@@ -50,6 +50,7 @@ const hostOnly = new Set([
   'readExternalFile', 'openLocalPath',
   'runDoctorDiagnostics', 'exportDiagnosticsZip', 'getSearchIndexStatus', 'rebuildSearchIndex',
   'checkAppUpdates', 'getAppUpdateDownloadState', 'downloadAppUpdate', 'cancelAppUpdateDownload', 'installDownloadedAppUpdate', 'checkCliUpdates',
+  'startEngineLogin', 'getEngineLoginAttempt', 'submitEngineLoginCode', 'cancelEngineLogin', 'logoutEngine', 'reloadEngineRuntime',
   'getGatewayStatus', 'startGateway', 'stopGateway', 'createPairingCode', 'listPairedDevices',
   'revokePairedDevice', 'probeTunnels', 'configureTailscaleServe', 'removeTailscaleServe', 'listLanInterfaces', 'rotateLanTlsCert', 'listRemoteAuditLogs', 'diagnoseRemoteConnectivity', 'listSessionApprovalRules',
   'getBackupStatus', 'listBackups', 'createBackupNow', 'exportBackupArchive', 'restoreBackupArchive',
@@ -433,7 +434,7 @@ export class RemotePolicyGuard {
         ) {
           return deny('L0')
         }
-        if (input.engine != null && input.engine !== 'agy' && input.engine !== 'codex') {
+        if (input.engine != null && input.engine !== 'agy' && input.engine !== 'codex' && input.engine !== 'workbuddy') {
           return deny('L0')
         }
         if (
@@ -466,8 +467,9 @@ export class RemotePolicyGuard {
           }
         ])
       }
-      // Enforce host TTL cache for remote quota queries to prevent forced CLI probe spam.
+      // Enforce host TTL cache for remote quota / auth status queries to prevent forced CLI probe spam.
       if (method === 'getEngineQuotas') return allow('L0', [])
+      if (method === 'getEngineAuthStatus') return allow('L0', [])
       if (method === 'getOrchestrationTree') {
         if (
           typeof args[0] !== 'string' ||
@@ -703,7 +705,10 @@ export class RemotePolicyGuard {
         if (method === 'createSession') {
           if (
             Object.keys(input).some((key) => !sessionCreate.has(key)) ||
-            (input.engine != null && input.engine !== 'codex' && input.engine !== 'agy')
+            (input.engine != null &&
+              input.engine !== 'codex' &&
+              input.engine !== 'agy' &&
+              input.engine !== 'workbuddy')
           ) {
             return deny('L1')
           }
@@ -762,6 +767,13 @@ export class RemotePolicyGuard {
           return deny('L1')
         }
         if (
+          method === 'switchSessionEngine' &&
+          input.targetEngine != null &&
+          !isEngineId(input.targetEngine)
+        ) {
+          return deny('L1')
+        }
+        if (
           method === 'forkSessionFromMessage' &&
           (Object.keys(input).some((key) => !sessionFork.has(key)) ||
             typeof input.sourceSessionId !== 'string' ||
@@ -774,7 +786,8 @@ export class RemotePolicyGuard {
               config.allowRemoteWorktree !== true) ||
             (input.targetEngine != null &&
               input.targetEngine !== 'codex' &&
-              input.targetEngine !== 'agy'))
+              input.targetEngine !== 'agy' &&
+              input.targetEngine !== 'workbuddy'))
         ) {
           return deny('L1')
         }
@@ -985,7 +998,11 @@ export class RemotePolicyGuard {
         break
       }
       case 'switchEmptySessionEngine':
-        if (typeof args[0] !== 'string' || (args[1] !== 'codex' && args[1] !== 'agy')) return deny('L1')
+        if (
+          typeof args[0] !== 'string' ||
+          (args[1] !== 'codex' && args[1] !== 'agy' && args[1] !== 'workbuddy')
+        )
+          return deny('L1')
         break
       case 'respondApproval':
         if (!record(input) || typeof input.sessionId !== 'string' || typeof input.requestId !== 'string' ||
@@ -1196,6 +1213,9 @@ export class RemotePolicyGuard {
   redactSettings(settings: PatchbaySettings): PatchbaySettings {
     const copy = structuredClone(settings)
     copy.svnPath = copy.svnPath ? '[configured]' : null
+    if ('workbuddyPath' in copy) {
+      copy.workbuddyPath = copy.workbuddyPath ? '[configured]' : null
+    }
     copy.externalIde.executablePath = copy.externalIde.executablePath ? '[configured]' : null
     if ('worktreeRootDir' in copy && copy.worktreeRootDir) {
       copy.worktreeRootDir = '[configured]'
@@ -1203,6 +1223,53 @@ export class RemotePolicyGuard {
     if ('recentProjects' in copy) {
       copy.recentProjects = []
     }
+    return copy
+  }
+
+  redactProbeResult(
+    probe: EnvironmentProbeResult,
+    settings?: Pick<PatchbaySettings, 'svnPath' | 'workbuddyPath'> | null
+  ): EnvironmentProbeResult {
+    const copy = structuredClone(probe)
+    const configuredPaths = [settings?.workbuddyPath, settings?.svnPath]
+      .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+      .map((p) => p.trim())
+
+    const hasPathLikeChars = (value: string): boolean => /[\\/]/.test(value) || /^[a-zA-Z]:/.test(value)
+    const stripConfiguredPaths = (text: string, extraPaths: string[]): string => {
+      let out = text
+      for (const raw of [...extraPaths, ...configuredPaths]) {
+        if (!raw) continue
+        const candidates = [raw, raw.replace(/\\/g, '/'), raw.replace(/\//g, '\\')]
+        for (const candidate of candidates) {
+          if (candidate && out.includes(candidate)) {
+            out = out.split(candidate).join('[configured]')
+          }
+        }
+      }
+      return out
+    }
+
+    const redactItem = (item: CliProbeItem | undefined): void => {
+      if (!item) return
+      const extraPaths: string[] = []
+      if (typeof item.executablePath === 'string' && item.executablePath.trim()) {
+        const trimmed = item.executablePath.trim()
+        if (hasPathLikeChars(trimmed)) {
+          extraPaths.push(trimmed)
+          item.executablePath = '[configured]'
+        }
+      }
+      if (typeof item.message === 'string' && item.message) {
+        item.message = stripConfiguredPaths(item.message, extraPaths)
+      }
+    }
+
+    redactItem(copy.agy)
+    redactItem(copy.codex)
+    redactItem(copy.workbuddy)
+    redactItem(copy.git)
+    redactItem(copy.svn)
     return copy
   }
 

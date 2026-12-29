@@ -61,8 +61,10 @@ export async function handleCreateSession(
 
   let engine: EngineId | undefined = undefined
   if (args.engine !== undefined && args.engine !== null && args.engine !== '') {
-    if (args.engine !== 'agy' && args.engine !== 'codex') {
-      throw new Error(`Unsupported engine: ${String(args.engine)} (expected "agy" or "codex")`)
+    if (args.engine !== 'agy' && args.engine !== 'codex' && args.engine !== 'workbuddy') {
+      throw new Error(
+        `Unsupported engine: ${String(args.engine)} (expected "agy", "codex", or "workbuddy")`
+      )
     }
     engine = args.engine
   }
@@ -394,9 +396,9 @@ export async function handleForkSession(
 
   let targetEngine: EngineId | undefined
   if (args.targetEngine !== undefined && args.targetEngine !== null && args.targetEngine !== '') {
-    if (args.targetEngine !== 'agy' && args.targetEngine !== 'codex') {
+    if (args.targetEngine !== 'agy' && args.targetEngine !== 'codex' && args.targetEngine !== 'workbuddy') {
       throw new Error(
-        `Unsupported targetEngine: ${String(args.targetEngine)} (expected "agy" or "codex")`
+        `Unsupported targetEngine: ${String(args.targetEngine)} (expected "agy", "codex", or "workbuddy")`
       )
     }
     targetEngine = args.targetEngine
@@ -658,8 +660,10 @@ export async function handleSearchSessions(
 
   let engine: EngineId | null = null
   if (args.engine !== undefined && args.engine !== null && args.engine !== '') {
-    if (args.engine !== 'agy' && args.engine !== 'codex') {
-      throw new Error(`Unsupported engine: ${String(args.engine)} (expected "agy" or "codex")`)
+    if (args.engine !== 'agy' && args.engine !== 'codex' && args.engine !== 'workbuddy') {
+      throw new Error(
+        `Unsupported engine: ${String(args.engine)} (expected "agy", "codex", or "workbuddy")`
+      )
     }
     engine = args.engine
   }

@@ -1060,7 +1060,12 @@ export function matchesSidebarSessionFilter(
   if (opts.activeTagFilter && !session.tags.includes(opts.activeTagFilter)) return false
   const q = opts.searchQuery.trim().toLowerCase()
   if (!q) return true
-  const engineAlias = session.engine === 'codex' ? 'codex cdx' : 'agy antigravity'
+  const engineAlias =
+    session.engine === 'codex'
+      ? 'codex cdx'
+      : session.engine === 'workbuddy'
+        ? 'workbuddy codebuddy wb cbc'
+        : 'agy antigravity'
   const hay = `${session.title} ${session.tags.join(' ')} ${opts.projectName ?? ''} ${engineAlias} ${
     session.model ?? ''
   }`.toLowerCase()

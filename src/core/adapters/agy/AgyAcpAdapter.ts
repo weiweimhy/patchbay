@@ -106,9 +106,13 @@ export {
   normalizeAgyUsage
 }
 
+const DEFAULT_ABORT_GRACE_MS = 3_000
+
 export interface AgyAcpAdapterOptions extends StdioAdapterOptions {
   resolveHostMcp?: (sessionId: string) => Promise<HostMcpEndpoint | null>
   isApprovalForced?: (sessionId: string) => boolean
+  /** Grace window in ms after sending session/cancel before force-killing an unresponsive process. */
+  abortGraceMs?: number
 }
 
 export class AgyAcpAdapter implements IAgentAdapter {
@@ -153,6 +157,43 @@ export class AgyAcpAdapter implements IAgentAdapter {
   private discoveredDefaultModelId: string | null = null
   private lastKnownSupportsNativeFork: boolean | null = null
   private readonly idleReaper: IdleRuntimeReaper
+  private readonly abortGraceMs: number
+
+  private clearAbortTimer(runtime: AgySessionRuntime): void {
+    if (runtime.abortTimer) {
+      clearTimeout(runtime.abortTimer)
+      runtime.abortTimer = undefined
+    }
+  }
+
+  private armAbortGraceKillTimer(runtime: AgySessionRuntime, targetSeq: number): void {
+    if (
+      runtime.abortTimer ||
+      !runtime.hasActiveTurn ||
+      runtime.activeTurnSeq !== targetSeq ||
+      typeof runtime.client.kill !== 'function' ||
+      !runtime.client.isRunning()
+    ) {
+      return
+    }
+    const targetRuntime = runtime
+    targetRuntime.abortTimer = setTimeout(() => {
+      targetRuntime.abortTimer = undefined
+      if (
+        this.sessions.get(targetRuntime.sessionId) === targetRuntime &&
+        targetRuntime.hasActiveTurn &&
+        targetRuntime.activeTurnSeq === targetSeq &&
+        (this.promptSeq.get(targetRuntime.sessionId) ?? 0) === targetSeq &&
+        targetRuntime.client.isRunning()
+      ) {
+        targetRuntime.terminalErrorEmitted = true
+        this.retireRuntime(targetRuntime)
+        this.clients.delete(targetRuntime.client)
+        void targetRuntime.client.kill().catch(() => {})
+      }
+    }, this.abortGraceMs)
+    targetRuntime.abortTimer.unref?.()
+  }
 
   private beginInFlightOp(sessionId: string): () => void {
     this.inFlightOps.set(sessionId, (this.inFlightOps.get(sessionId) ?? 0) + 1)
@@ -170,6 +211,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
   }
 
   constructor(private readonly options: AgyAcpAdapterOptions = {}) {
+    this.abortGraceMs = options.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS
     this.idleReaper = new IdleRuntimeReaper({
       idleTtlMs: options.idleSessionTtlMs,
       maxIdleSessions: options.maxIdleSessions,
@@ -644,21 +686,27 @@ export class AgyAcpAdapter implements IAgentAdapter {
     const { model: resolvedModel, thoughtLevel: resolvedThoughtLevel } =
       resolveAdapterModelAndEffort(params.model, params.thoughtLevel)
     const preExistingRuntime = this.sessions.get(params.sessionId)
-    await this.ensureSession(
-      {
-        sessionId: params.sessionId,
-        cwd: params.cwd,
-        mode: params.mode,
-        model: resolvedModel,
-        thoughtLevel: resolvedThoughtLevel,
-        externalSessionId: params.externalSessionId
-      },
-      callbacks
-    )
+    try {
+      await this.ensureSession(
+        {
+          sessionId: params.sessionId,
+          cwd: params.cwd,
+          mode: params.mode,
+          model: resolvedModel,
+          thoughtLevel: resolvedThoughtLevel,
+          externalSessionId: params.externalSessionId
+        },
+        callbacks
+      )
+    } catch (err) {
+      if (this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)) return
+      throw err
+    }
     if (this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)) return
     this.assertPromptNotClosed(params.sessionId, myPromptSeq)
     let runtime = this.sessions.get(params.sessionId)
     if (!runtime) throw new Error('agy session runtime missing after initialization')
+    this.clearAbortTimer(runtime)
     runtime.callbacks = callbacks
     let reusedExistingRuntime = Boolean(preExistingRuntime && runtime === preExistingRuntime)
     const turnId = crypto.randomUUID()
@@ -670,6 +718,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
       try {
         // Protect runtime from idle eviction and mid-turn setMode process restarts while pre-prompt RPCs run.
         runtime.hasActiveTurn = true
+        runtime.activeTurnSeq = myPromptSeq
         if (
           (this.modeUpdateSeq.get(params.sessionId) ?? 0) === modeSeqBeforeEnsure &&
           runtime.mode !== params.mode
@@ -766,6 +815,10 @@ export class AgyAcpAdapter implements IAgentAdapter {
 
         if (usage) {
           callbacks.onEvent(params.sessionId, { type: 'usage.updated', usage })
+        }
+
+        if (this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)) {
+          return
         }
 
         const stopReason = typeof res.stopReason === 'string' ? res.stopReason : 'end_turn'
@@ -887,8 +940,10 @@ export class AgyAcpAdapter implements IAgentAdapter {
       } finally {
         const ownsPrompt = this.promptSeq.get(params.sessionId) === myPromptSeq
         if (!retryWithReloadedRuntime && ownsPrompt) {
+          this.clearAbortTimer(runtime)
           this.cancelPendingApprovals(runtime)
           runtime.hasActiveTurn = false
+          runtime.activeTurnSeq = undefined
           runtime.activeTurnForceApproval = false
           runtime.client.stopHeartbeat()
           if (this.sessions.get(params.sessionId) === runtime) {
@@ -1007,10 +1062,24 @@ export class AgyAcpAdapter implements IAgentAdapter {
     const currentSeq = this.promptSeq.get(sessionId) ?? 0
     this.abortedUpToSeq.set(sessionId, Math.max(this.abortedUpToSeq.get(sessionId) ?? 0, currentSeq))
     const runtime = this.sessions.get(sessionId)
-    if (!runtime) return
+    if (!runtime) {
+      const starting = this.startingClients.get(sessionId)
+      if (starting) {
+        this.closedGenerations.set(sessionId, (this.closedGenerations.get(sessionId) ?? 0) + 1)
+        this.startingClients.delete(sessionId)
+        this.clients.delete(starting)
+        await starting.kill().catch(() => {})
+      }
+      return
+    }
     this.cancelPendingApprovals(runtime)
     if (!runtime.client.isRunning()) return
-    runtime.client.notify('session/cancel', { sessionId: runtime.externalSessionId })
+    try {
+      runtime.client.notify('session/cancel', { sessionId: runtime.externalSessionId })
+    } catch {
+      // Ignore notification failure on dying process
+    }
+    this.armAbortGraceKillTimer(runtime, currentSeq)
   }
 
   async compactSession(
@@ -1358,12 +1427,24 @@ export class AgyAcpAdapter implements IAgentAdapter {
   }
 
   private retireRuntime(runtime: AgySessionRuntime): void {
+    this.clearAbortTimer(runtime)
     runtime.client.stopHeartbeat()
     runtime.approvals.clear()
     runtime.activeTurnForceApproval = false
     if (this.sessions.get(runtime.sessionId) === runtime) this.sessions.delete(runtime.sessionId)
     this.idleReaper.delete(runtime.sessionId)
     runtime.hasActiveTurn = false
+    runtime.activeTurnSeq = undefined
+  }
+
+  getTrackedSessionIds(): string[] {
+    return [
+      ...new Set<string>([
+        ...this.sessions.keys(),
+        ...this.startingClients.keys(),
+        ...this.ensuringSessions.keys()
+      ])
+    ]
   }
 
   async closeSession(sessionId: string): Promise<void> {
@@ -1525,6 +1606,11 @@ export class AgyAcpAdapter implements IAgentAdapter {
     rpcId: string | number,
     rawParams: unknown
   ): void {
-    handleAgyPermissionRequest(runtime, rpcId, rawParams, this.isApprovalForced(runtime))
+    const isTurnAborted =
+      !this.compactingSessions.has(runtime.sessionId) &&
+      (this.abortRequested.has(runtime.sessionId) ||
+        (runtime.activeTurnSeq !== undefined &&
+          this.isPromptAbortedOrSuperseded(runtime.sessionId, runtime.activeTurnSeq)))
+    handleAgyPermissionRequest(runtime, rpcId, rawParams, this.isApprovalForced(runtime), isTurnAborted)
   }
 }

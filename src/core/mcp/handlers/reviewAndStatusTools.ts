@@ -231,10 +231,12 @@ export async function handleGetEngineStatus(
 ): Promise<unknown> {
   ctx.requireCallingSession(callingSessionId)
 
-  let targetEngines: EngineId[] = ['agy', 'codex']
+  let targetEngines: EngineId[] = ['agy', 'codex', 'workbuddy']
   if (args.engine !== undefined && args.engine !== null && args.engine !== '') {
-    if (args.engine !== 'agy' && args.engine !== 'codex') {
-      throw new Error(`Unsupported engine: ${String(args.engine)} (expected "agy" or "codex")`)
+    if (args.engine !== 'agy' && args.engine !== 'codex' && args.engine !== 'workbuddy') {
+      throw new Error(
+        `Unsupported engine: ${String(args.engine)} (expected "agy", "codex", or "workbuddy")`
+      )
     }
     targetEngines = [args.engine]
   }

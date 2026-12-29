@@ -518,14 +518,20 @@ export const GlobalSessionSearchModal: React.FC = () => {
 
           <div className="global-search-filter-group">
             <div className="global-search-engine-seg" role="group" aria-label="按引擎筛选">
-              {(['all', 'agy', 'codex'] as const).map((eng) => (
+              {(['all', 'agy', 'codex', 'workbuddy'] as const).map((eng) => (
                 <button
                   key={eng}
                   type="button"
                   className={`global-search-seg-btn ${engineFilter === eng ? 'is-active' : ''}`}
                   onClick={() => setEngineFilter(eng)}
                 >
-                  {eng === 'all' ? '全部' : eng === 'agy' ? 'Agy' : 'Codex'}
+                  {eng === 'all'
+                    ? '全部'
+                    : eng === 'agy'
+                      ? 'Agy'
+                      : eng === 'codex'
+                        ? 'Codex'
+                        : 'WorkBuddy'}
                 </button>
               ))}
             </div>

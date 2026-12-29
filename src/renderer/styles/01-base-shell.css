@@ -378,6 +378,11 @@ input[type='checkbox'] {
   color: var(--tone-success-text);
 }
 
+.pill-engine.workbuddy {
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+}
+
 .titlebar-pill-btn {
   height: 26px;
   padding: 0 9px;
@@ -592,6 +597,11 @@ input[type='checkbox'] {
 .badge.codex {
   background: rgba(52, 211, 153, 0.15);
   color: var(--tone-success-text);
+}
+
+.badge.workbuddy {
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
 }
 
 .badge.git {

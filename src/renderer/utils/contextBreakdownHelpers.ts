@@ -1,4 +1,5 @@
 import type { EngineId } from '@shared/events'
+import { getEngineDisplayName } from './engineLabels'
 import type { AutoCompactConfig, SessionUsageSummary } from '@shared/types'
 import { createChatQuoteItem, type ChatQuoteItem } from './chatSelectionHelpers'
 import { formatContextWindow, formatPercent, formatTokenCompact, formatTokenExact } from './usageReportHelpers'
@@ -313,7 +314,7 @@ export function buildContextSlimmingAnalysisPrompt(input: {
   breakdown: SessionContextBreakdown
 }): { prompt: string; quote: ChatQuoteItem | null } {
   const { window: win, cumulative: cum } = input.breakdown
-  const engineLabel = input.engine === 'agy' ? 'Antigravity' : 'Codex'
+  const engineLabel = getEngineDisplayName(input.engine)
 
   const windowLines: string[] = ['【当前上下文窗口（单轮实时占用）】']
   if (win.isStale) {

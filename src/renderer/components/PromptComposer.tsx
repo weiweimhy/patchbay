@@ -427,12 +427,16 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     hasConversation
   })
 
-  // Reset aborting transition once sending settles
+  // Reset aborting transition once sending settles or when switching active sessions
   useEffect(() => {
     if (!isSending) {
       setAborting(false)
     }
   }, [isSending])
+
+  useEffect(() => {
+    setAborting(false)
+  }, [session.id])
 
   const handleAbortClick = useCallback(async () => {
     if (aborting || !isSending) return
@@ -440,11 +444,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
     try {
       await onAbort()
     } catch (err) {
-      setAborting(false)
       pushToast({
         tone: 'error',
         message: `停止生成失败：${err instanceof Error ? err.message : String(err)}`
       })
+    } finally {
+      setAborting(false)
     }
   }, [aborting, isSending, onAbort])
 
@@ -828,7 +833,13 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                         : '正在生成中，可提前起草下一条指令…'
                     : quotes.length > 0
                       ? '针对以上引用内容继续提问或下达指令…（Enter 发送，Shift+Enter 换行）'
-                      : `给 ${session.engine === 'agy' ? 'Antigravity' : 'Codex'} 发送指令…  @ 文件与规则 · / 模板与命令（支持中文搜索）· Ctrl+/ 模板`
+                      : `给 ${
+                          session.engine === 'agy'
+                            ? 'Antigravity'
+                            : session.engine === 'codex'
+                              ? 'Codex'
+                              : 'WorkBuddy'
+                        } 发送指令…  @ 文件与规则 · / 模板与命令（支持中文搜索）· Ctrl+/ 模板`
                 }
                 value={value}
                 onChange={handleTextChange}

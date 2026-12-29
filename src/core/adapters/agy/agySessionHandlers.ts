@@ -52,6 +52,8 @@ export interface PendingAgyApproval {
 export interface AgySessionRuntime {
   terminalErrorEmitted: boolean
   hasActiveTurn: boolean
+  activeTurnSeq?: number
+  abortTimer?: ReturnType<typeof setTimeout>
   activeTurnForceApproval?: boolean
   sessionId: string
   cwd: string
@@ -428,8 +430,13 @@ export function handleAgyPermissionRequest(
   runtime: AgySessionRuntime,
   rpcId: string | number,
   rawParams: unknown,
-  forceApprovalActive: boolean
+  forceApprovalActive: boolean,
+  isTurnAborted = false
 ): void {
+  if (isTurnAborted) {
+    runtime.client.respond(rpcId, { outcome: { outcome: 'cancelled' } })
+    return
+  }
   const params = asRecord(rawParams)
   const options = Array.isArray(params.options) ? params.options.map(asRecord) : []
   const once = (o: Record<string, unknown>, kind: RegExp): boolean => {

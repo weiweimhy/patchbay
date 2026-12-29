@@ -169,7 +169,7 @@ export const ContextSettingsTab: React.FC = () => {
                 {overrideRows.length === 0 ? (
                   <div className="settings-override-empty">
                     暂无引擎/模型覆写规则，全部会话均使用上方全局阈值。点击下方可按{' '}
-                    <code>agy</code> / <code>codex</code> 或具体模型名单独覆写。
+                    <code>agy</code> / <code>codex</code> / <code>workbuddy</code> 或具体模型名单独覆写。
                   </div>
                 ) : (
                   <>
@@ -243,6 +243,7 @@ export const ContextSettingsTab: React.FC = () => {
                 <datalist id="patchbay-override-targets">
                   <option value="agy" />
                   <option value="codex" />
+                  <option value="workbuddy" />
                 </datalist>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <button type="button" onClick={handleAddOverrideRow}>

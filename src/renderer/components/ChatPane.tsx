@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { getEngineBadgeText, getEngineDisplayName } from '../utils/engineLabels'
 import '../styles/03-chat-markdown.css'
 import '../styles/04-composer-core.css'
 import '../styles/05-composer-extensions.css'
@@ -14,6 +15,7 @@ import {
   ExternalLink,
   FileDiff,
   FileText,
+  KeyRound,
   Loader2,
   RotateCcw,
   Square,
@@ -93,7 +95,8 @@ export const ChatPane: React.FC = () => {
     workspaceLoading,
     selectSession,
     updateSession,
-    openSettingsTab
+    openSettingsTab,
+    openSettingsSection
   } = useWorkspaceStore(
     useShallow((s) => ({
       projects: s.projects,
@@ -104,7 +107,8 @@ export const ChatPane: React.FC = () => {
       workspaceLoading: s.loading,
       selectSession: s.selectSession,
       updateSession: s.updateSession,
-      openSettingsTab: s.openSettingsTab
+      openSettingsTab: s.openSettingsTab,
+      openSettingsSection: s.openSettingsSection
     }))
   )
 
@@ -588,7 +592,7 @@ export const ChatPane: React.FC = () => {
                     <ChevronRight size={12} />
                     <span>{isForkHandoff ? '分叉自' : '续接自'}</span>
                     <span className={`badge ${lineage.parent.engine}`}>
-                      {lineage.parent.engine === 'agy' ? 'AGY' : 'CDX'}
+                      {getEngineBadgeText(lineage.parent.engine)}
                     </span>
                     <span className="ellipsis" style={{ maxWidth: 160 }}>
                       {lineage.parent.title}
@@ -629,7 +633,7 @@ export const ChatPane: React.FC = () => {
                         onClick={() => void selectSession(child.id)}
                       >
                         <span className={`badge ${child.engine}`}>
-                          {child.engine === 'agy' ? 'AGY' : 'CDX'}
+                          {getEngineBadgeText(child.engine)}
                         </span>
                         <span className="ellipsis" style={{ maxWidth: 150 }}>
                           {child.title}
@@ -792,7 +796,7 @@ export const ChatPane: React.FC = () => {
                                   <Loader2 size={12} className="spin" />
                                 </span>
                                 <strong style={{ color: 'var(--text-0)', fontSize: 12 }}>
-                                  {activeSession.engine === 'agy' ? 'Antigravity' : 'Codex'}
+                                  {getEngineDisplayName(activeSession.engine)}
                                 </strong>
                                 <span style={{ color: 'var(--tone-info-text)' }}>
                                   {resolveStreamingPhaseLabel(streaming)}
@@ -873,7 +877,7 @@ export const ChatPane: React.FC = () => {
                                   <Loader2 size={12} className="spin" />
                                 </span>
                                 <strong style={{ color: 'var(--text-0)', fontSize: 12 }}>
-                                  {activeSession.engine === 'agy' ? 'Antigravity' : 'Codex'}
+                                  {getEngineDisplayName(activeSession.engine)}
                                 </strong>
                                 <span style={{ color: 'var(--tone-info-text)' }}>正在启动…</span>
                                 <TurnElapsedBadge
@@ -1005,6 +1009,19 @@ export const ChatPane: React.FC = () => {
                           </div>
 
                           <div className="chat-error-actions">
+                            {recoverableError?.code === 'unauthorized' && !caps.isRemote && (
+                              <button
+                                type="button"
+                                className="primary chat-watchdog-btn"
+                                title="打开引擎官方登录与热重载面板重新授权"
+                                onClick={() =>
+                                  openSettingsSection('workbench', 'section-engine-auth')
+                                }
+                              >
+                                <KeyRound size={12} />
+                                <span>前往引擎登录</span>
+                              </button>
+                            )}
                             {approvalFlow.canResumeSession && approvalFlow.errorRetryTarget ? (
                               <>
                                 <button

@@ -1163,6 +1163,19 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                   <span className={`home-env-dot ${probe.codex.available ? 'ok' : 'missing'}`} />
                   <span>Codex</span>
                 </button>
+                {probe.workbuddy && (
+                  <button
+                    type="button"
+                    className="home-env-pill"
+                    title={probe.workbuddy.message}
+                    onClick={() => setOnboardingOpen(true)}
+                  >
+                    <span
+                      className={`home-env-dot ${probe.workbuddy.available ? 'ok' : 'optional'}`}
+                    />
+                    <span>WorkBuddy</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="home-env-pill"
@@ -1249,6 +1262,7 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
   // ============================================================================
   const agyReady = probe ? probe.agy.available : true
   const codexReady = probe ? probe.codex.available : true
+  const workbuddyReady = probe ? Boolean(probe.workbuddy?.available) : true
   const qModeMeta = getComposerModeMeta(quickMode)
   const canSendQuick = !quickLaunching && (quickPrompt.trim().length > 0 || pendingImages.length > 0)
 
@@ -1574,7 +1588,13 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
               ref={quickTextareaRef}
               rows={1}
               className="composer-textarea"
-              placeholder={`向 ${quickEngine === 'agy' ? 'Antigravity' : 'Codex'} 描述任务…（@ 文件与规则 · / 模板与命令，支持中文搜索 · Ctrl+/ 模板）`}
+              placeholder={`向 ${
+                quickEngine === 'agy'
+                  ? 'Antigravity'
+                  : quickEngine === 'codex'
+                    ? 'Codex'
+                    : 'WorkBuddy'
+              } 描述任务…（@ 文件与规则 · / 模板与命令，支持中文搜索 · Ctrl+/ 模板）`}
               value={quickPrompt}
               disabled={quickLaunching}
               onChange={(e) => {
@@ -1767,6 +1787,29 @@ export const HomeStage: React.FC<HomeStageProps> = ({ activeProject, onRestoreDr
                   >
                     <span className={`quick-engine-dot ${codexReady ? 'codex' : 'missing'}`} />
                     <span>Codex</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`quick-engine-btn engine-workbuddy ${quickEngine === 'workbuddy' ? 'active' : ''} ${
+                      !workbuddyReady ? 'is-unavailable' : ''
+                    }`}
+                    title={
+                      workbuddyReady
+                        ? 'WorkBuddy (codebuddy --acp)'
+                        : 'WorkBuddy (未检测到 codebuddy CLI)'
+                    }
+                    onClick={() => {
+                      setEngineTouched(true)
+                      if (quickEngine !== 'workbuddy') {
+                        setQuickEngine('workbuddy')
+                        setQuickModel(null)
+                      }
+                    }}
+                  >
+                    <span
+                      className={`quick-engine-dot ${workbuddyReady ? 'workbuddy' : 'missing'}`}
+                    />
+                    <span>WorkBuddy</span>
                   </button>
                 </div>
 

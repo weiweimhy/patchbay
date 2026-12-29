@@ -8,7 +8,7 @@ import type {
   UsageTrendBucket
 } from '@shared/types'
 
-export type UsageDatePreset = 'all' | 'today' | '7d' | '30d' | 'custom'
+export type UsageDatePreset = 'all' | 'today' | '7d' | '30d' | 'month' | 'custom'
 
 export interface TokenSegmentItem {
   key: 'uncachedInput' | 'cachedRead' | 'cachedWrite' | 'output' | 'reasoning'
@@ -129,11 +129,33 @@ export function resolveDateRange(
     const start = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 29, 0, 0, 0, 0).getTime()
     return { fromTs: start, toTs: endOfToday }
   }
+  if (preset === 'month') {
+    const start = new Date(d.getFullYear(), d.getMonth(), 1, 0, 0, 0, 0).getTime()
+    return { fromTs: start, toTs: endOfToday }
+  }
 
   return {
     fromTs: parseLocalDateInput(customFromDate, false),
     toTs: parseLocalDateInput(customToDate, true)
   }
+}
+
+/**
+ * Returns true when the active date selection represents a single calendar day
+ * (enabling automatic 24-hour intraday curve mode, matching Cockpit Tools).
+ */
+export function isSingleDayDateSelection(
+  preset: UsageDatePreset,
+  customFromDate: string,
+  customToDate: string
+): boolean {
+  if (preset === 'today') return true
+  if (preset === 'custom') {
+    const from = customFromDate.trim()
+    const to = customToDate.trim()
+    return /^\d{4}-\d{2}-\d{2}$/.test(from) && from === to
+  }
+  return false
 }
 
 export function validateCustomDateRange(
@@ -322,7 +344,10 @@ export function buildTrendChartModel(trend: ReadonlyArray<UsageTrendBucket>): Tr
     const cachedRatio = safeTotal > 0 ? Math.max(0, Math.min(1, safeCached / safeTotal)) : 0
     const cachedHeightPct = Math.round(cachedRatio * 1000) / 10
     let shortLabel: string
-    if (spansMultipleYears && /^\d{4}-/.test(bucket.bucketKey)) {
+    const hourMatch = /^\d{4}-\d{2}-\d{2}\s+(\d{2}:\d{2})$/.exec(bucket.bucketKey)
+    if (hourMatch) {
+      shortLabel = hourMatch[1]!
+    } else if (spansMultipleYears && /^\d{4}-/.test(bucket.bucketKey)) {
       shortLabel = bucket.bucketKey.slice(2)
     } else {
       shortLabel = bucket.bucketKey.length > 7 ? bucket.bucketKey.slice(5) : bucket.bucketKey
@@ -719,6 +744,9 @@ export function resolveBucketDrillDateRange(
   bucket: Pick<UsageTrendBucket, 'bucketKey' | 'bucketStartTs'>,
   granularity: UsageTimeGranularity
 ): { fromDate: string; toDate: string } | null {
+  if (granularity === 'hour') {
+    return null
+  }
   if (granularity === 'day') {
     if (/^\d{4}-\d{2}-\d{2}$/.test(bucket.bucketKey.trim())) {
       const dateStr = bucket.bucketKey.trim()

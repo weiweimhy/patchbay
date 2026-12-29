@@ -1,14 +1,15 @@
 import crypto from 'node:crypto'
 import path from 'node:path'
-import type {
-  EngineId,
-  EventEnvelope,
-  EventReplayResult,
-  ModelOption,
-  RateLimitInfo,
-  TerminalEvent,
-  UnifiedEvent,
-  UnifiedMode
+import {
+  isEngineId,
+  type EngineId,
+  type EventEnvelope,
+  type EventReplayResult,
+  type ModelOption,
+  type RateLimitInfo,
+  type TerminalEvent,
+  type UnifiedEvent,
+  type UnifiedMode
 } from '@shared/events'
 import type { WorkspaceSnapshot } from '@shared/transport'
 import type {
@@ -38,13 +39,16 @@ import type {
   BackupArchiveInfo, BackupExportResult, BackupStatus, CacheStats, ChatMessage, ChatMessageFeedback,
   CliHistoryImportInput, CliHistoryImportResult, CliHistoryScanInput, CliHistoryScanResult, CliUpdatesCheckResult,
   ComposerCatalogResult, CreateGlobalPluginInput, CreateWorktreeInput, DiffBaselineSource, DiffMutationResult,
-  DiagnosticZipExportOptions, DiagnosticZipExportResult, DoctorDiagnosticsReport, EngineQuotaQueryOptions,
+  DiagnosticZipExportOptions, DiagnosticZipExportResult, DoctorDiagnosticsReport,
+  EngineAuthQueryOptions, EngineAuthStatusItem, EngineLoginAttemptSnapshot, EngineLoginStartInput,
+  EngineLogoutResult, EngineQuotaQueryOptions,
   EngineQuotaSnapshot, EngineSwitchPreview, EnvironmentProbeResult, ExternalIdeConfig, ExternalIdePresetInfo,
   ExternalFileContentResult, FileContentResult, FileDiffSummary, FileDiffView, FileSearchMatch, FileTreeEntry,
   ForkSessionInput, ForkSessionResult, GlobalPlugin, GlobalPluginState, HandoffFileContent, HandoffFileMeta,
   InterruptedSessionRecoveryItem, ListOrchestrationTreesOptions, MarkdownExportOptions, MarkdownExportResult, OpenInExternalIdeInput,
   OpenInExternalIdeResult, OrchestrationTreeSnapshot, OrchestrationTreeSummary, PatchbaySettings, PinnedSkillBinding, Project, ProjectGroup, PruneWorktreesResult,
-  RebuildSearchIndexResult, RelocateProjectOptions, RelocateProjectResult, RemoveApprovalRuleInput,
+  RebuildSearchIndexResult, ReloadEngineRuntimeInput, ReloadEngineRuntimeItem, ReloadEngineRuntimeResult,
+  RelocateProjectOptions, RelocateProjectResult, RemoveApprovalRuleInput,
   RemoveWorktreeInput, RemoveWorktreeResult, RestoreBackupResult, RestoreBackupSource, RunbookRunRecord,
   RunbookTemplate, SaveRunbookInput, Session, SessionBatchAction,
   SessionGroup, SessionLineage, SessionMessageSearchQuery, SessionMessageSearchResult, SessionSearchIndexStatus,
@@ -58,6 +62,7 @@ import type {
 import { EventRingBuffer } from '../adapters/EventRingBuffer'
 import { AgyAcpAdapter } from '../adapters/agy/AgyAcpAdapter'
 import { CodexAppServerAdapter } from '../adapters/codex/CodexAppServerAdapter'
+import { WorkBuddyAcpAdapter } from '../adapters/workbuddy/WorkBuddyAcpAdapter'
 import type { IAgentAdapter } from '../adapters/types'
 import { LocalUsageScannerService } from '../analytics/LocalUsageScannerService'
 import { UsageAnalyticsService } from '../analytics/UsageAnalyticsService'
@@ -103,6 +108,7 @@ import {
 import { mergeEngineQuotaRateLimit } from './engineQuotaMerge'
 import { ApprovalPolicyService } from './ApprovalPolicyService'
 import { CodexQuotaService } from './CodexQuotaService'
+import { EngineAuthService } from './EngineAuthService'
 import { AppUpdateService, type UpdateFetchFn } from './AppUpdateService'
 import type { AppInstallEnvironment, UpdateDownloadFetchFn } from './AppUpdateInstallerService'
 import { ComposerCatalogService } from './ComposerCatalogService'
@@ -152,6 +158,7 @@ export interface PatchbayCoreOptions {
   modelDiscoveryService?: ModelDiscoveryService
   agyQuotaService?: AgyQuotaService
   codexQuotaService?: CodexQuotaService
+  engineAuthService?: EngineAuthService
   tunnelProbeService?: TunnelProbeService; tailscaleServeService?: TailscaleServeService; remoteDiagnosticsService?: RemoteDiagnosticsService
   externalIdeService?: ExternalIdeService
   externalIdeDeps?: ExternalIdeServiceDeps
@@ -180,6 +187,7 @@ export class PatchbayCore {
   public readonly modelDiscovery: ModelDiscoveryService
   public readonly agyQuota: AgyQuotaService
   public readonly codexQuota: CodexQuotaService
+  public readonly engineAuth: EngineAuthService
   public readonly tunnelProbe: TunnelProbeService
   public readonly tailscaleServe: TailscaleServeService
   public readonly remoteDiagnostics: RemoteDiagnosticsService
@@ -232,7 +240,8 @@ export class PatchbayCore {
   private readonly rateLimitBySession = new Map<string, RateLimitInfo>()
   private readonly engineQuotas = new Map<EngineId, EngineQuotaSnapshot>([
     ['agy', { engine: 'agy', rateLimit: null, updatedAt: null, sourceSessionId: null }],
-    ['codex', { engine: 'codex', rateLimit: null, updatedAt: null, sourceSessionId: null }]
+    ['codex', { engine: 'codex', rateLimit: null, updatedAt: null, sourceSessionId: null }],
+    ['workbuddy', { engine: 'workbuddy', rateLimit: null, updatedAt: null, sourceSessionId: null }]
   ])
   private readonly turnBaselines: TurnBaselineTracker
   private readonly closingBaselines = new Map<string, ClosingBaselineEntry>()
@@ -343,9 +352,18 @@ export class PatchbayCore {
       ...(options?.appUpdateFetchFn ? { fetchFn: options.appUpdateFetchFn } : {}), ...(updateDownloadFetchFn ? { downloadFetchFn: updateDownloadFetchFn } : {}), ...(options?.appInstallEnvironment ? { installEnvironment: options.appInstallEnvironment } : {}),
       getSkippedVersion: () => this.settings.get().updates?.skippedVersion ?? null, getIncludePrerelease: () => this.settings.get().updates?.includePrerelease === true
     })
-    this.modelDiscovery = options?.modelDiscoveryService ?? new ModelDiscoveryService()
+    this.modelDiscovery = options?.modelDiscoveryService ?? new ModelDiscoveryService({ getWorkBuddyCliPath: () => this.settings.get().workbuddyPath ?? null })
     this.agyQuota = options?.agyQuotaService ?? new AgyQuotaService()
     this.codexQuota = options?.codexQuotaService ?? new CodexQuotaService()
+    this.engineAuth =
+      options?.engineAuthService ??
+      new EngineAuthService({
+        getWorkBuddyCliPath: () => this.settings.get().workbuddyPath ?? null,
+        now: this.nowFn,
+        onAuthChanged: (engine) => {
+          this.invalidateEngineCaches(engine)
+        }
+      })
     this.composerCatalog = new ComposerCatalogService()
     this.tunnelProbe = options?.tunnelProbeService ?? new TunnelProbeService(); this.tailscaleServe = options?.tailscaleServeService ?? new TailscaleServeService(); this.remoteDiagnostics = options?.remoteDiagnosticsService ?? new RemoteDiagnosticsService()
     this.files = new FileTreeService(this.paths, {
@@ -381,7 +399,10 @@ export class PatchbayCore {
     })
     this.plugins = new PluginService(this.repo)
     this.analytics = new UsageAnalyticsService(this.database.db)
-    this.localUsageScanner = new LocalUsageScannerService({ now: options?.now })
+    this.localUsageScanner = new LocalUsageScannerService({
+      now: options?.now,
+      cacheFilePath: path.join(this.paths.dataRoot, 'local-usage-scan-cache-v1.json')
+    })
     this.externalIde =
       options?.externalIdeService ??
       new ExternalIdeService(this.settings, options?.externalIdeDeps)
@@ -426,8 +447,8 @@ export class PatchbayCore {
 
     this.adapters = {
       agy: options?.adapters?.agy ?? new AgyAcpAdapter({ resolveHostMcp, isApprovalForced }),
-      codex:
-        options?.adapters?.codex ?? new CodexAppServerAdapter({ resolveHostMcp, isApprovalForced })
+      codex: options?.adapters?.codex ?? new CodexAppServerAdapter({ resolveHostMcp, isApprovalForced }),
+      workbuddy: options?.adapters?.workbuddy ?? new WorkBuddyAcpAdapter({ resolveHostMcp, isApprovalForced, getCustomCliPath: () => this.settings.get().workbuddyPath ?? null })
     }
 
     this.turnWatchdog = new TurnWatchdog({
@@ -797,13 +818,12 @@ export class PatchbayCore {
 
   // ---------------- Environment & Settings ----------------
 
-  async probeEnvironment(options?: { svnPathOverride?: string | null }): Promise<EnvironmentProbeResult> {
+  async probeEnvironment(options?: { svnPathOverride?: string | null; workbuddyPathOverride?: string | null }): Promise<EnvironmentProbeResult> {
     const cfg = this.settings.get()
-    const svnPath =
-      options && Object.prototype.hasOwnProperty.call(options, 'svnPathOverride')
-        ? options.svnPathOverride ?? null
-        : cfg.svnPath
-    return this.probe.probeAll({ svnPath })
+    const svnPath = options && Object.prototype.hasOwnProperty.call(options, 'svnPathOverride') ? options.svnPathOverride ?? null : cfg.svnPath
+    const hasWbOverride = Boolean(options) && Object.prototype.hasOwnProperty.call(options, 'workbuddyPathOverride')
+    const workbuddyPath = hasWbOverride ? options?.workbuddyPathOverride ?? null : cfg.workbuddyPath ?? null
+    return this.probe.probeAll({ svnPath, ...(hasWbOverride || workbuddyPath !== null ? { workbuddyPath } : {}) })
   }
 
   async runDoctorDiagnostics(): Promise<DoctorDiagnosticsReport> {
@@ -812,6 +832,7 @@ export class PatchbayCore {
       settingsPath: this.paths.settingsPath,
       dataRoot: this.paths.dataRoot,
       svnPath: cfg.svnPath,
+      workbuddyPath: cfg.workbuddyPath ?? null,
       appVersion: this.appVersion,
       checkDatabase: () =>
         this.dbClosed
@@ -827,7 +848,7 @@ export class PatchbayCore {
 
   getAppUpdateStatus(): AppUpdateCheckResult | null { return this.appUpdates.getCachedStatus() }
   checkAppUpdates(options?: AppUpdateCheckOptions): Promise<AppUpdateCheckResult> { this.assertNotClosing(); return this.appUpdates.checkForUpdates(options) }
-  checkCliUpdates(): Promise<CliUpdatesCheckResult> { this.assertNotClosing(); return this.probe.checkCliUpdates() }
+  checkCliUpdates(): Promise<CliUpdatesCheckResult> { this.assertNotClosing(); return this.probe.checkCliUpdates({ workbuddyPath: this.settings.get().workbuddyPath ?? null }) }
 
   async listEngineModels(
     engine: EngineId,
@@ -856,7 +877,12 @@ export class PatchbayCore {
   }
 
   updateSettings(patch: Partial<PatchbaySettings>): PatchbaySettings {
+    const prevWorkBuddyPath = this.settings.get().workbuddyPath ?? null
     const updated = this.settings.update(patch)
+    if ((updated.workbuddyPath ?? null) !== prevWorkBuddyPath) {
+      this.modelsByEngine.delete('workbuddy')
+      this.modelDiscovery.invalidate('workbuddy')
+    }
     this.turnWatchdog.syncConfig()
     if (patch.remoteGateway !== undefined) {
       this.gateway.broadcastPolicyUpdated()
@@ -1493,6 +1519,215 @@ export class PatchbayCore {
     })
   }
 
+  // ---------------- Official Engine Auth & Idle Runtime Hot-Reload ----------------
+
+  private invalidateEngineCaches(engine: EngineId): void {
+    this.modelsByEngine.delete(engine)
+    this.modelDiscovery.clearCache(engine)
+    this.engineAuth.clearCache(engine)
+    if (engine === 'agy') {
+      this.agyQuota.clearCache()
+    } else if (engine === 'codex') {
+      this.codexQuota.clearCache()
+    }
+    this.engineQuotas.set(engine, {
+      engine,
+      rateLimit: null,
+      updatedAt: null,
+      sourceSessionId: null
+    })
+  }
+
+  getEngineAuthStatus(options?: EngineAuthQueryOptions): Promise<EngineAuthStatusItem[]> {
+    this.assertNotClosing()
+    return this.engineAuth.getStatus(options)
+  }
+
+  startEngineLogin(input: EngineLoginStartInput): Promise<EngineLoginAttemptSnapshot> {
+    this.assertNotClosing()
+    return this.engineAuth.startLogin(input)
+  }
+
+  getEngineLoginAttempt(attemptId: string): EngineLoginAttemptSnapshot | null {
+    this.assertNotClosing()
+    return this.engineAuth.getAttempt(attemptId)
+  }
+
+  submitEngineLoginCode(attemptId: string, code: string): Promise<EngineLoginAttemptSnapshot> {
+    this.assertNotClosing()
+    return this.engineAuth.submitLoginCode(attemptId, code)
+  }
+
+  cancelEngineLogin(attemptId: string): Promise<EngineLoginAttemptSnapshot | null> {
+    this.assertNotClosing()
+    return this.engineAuth.cancelLogin(attemptId)
+  }
+
+  async logoutEngine(engine: EngineId): Promise<EngineLogoutResult> {
+    this.assertNotClosing()
+    const result = await this.engineAuth.logout(engine)
+    if (result.ok) {
+      await this.closeIdleSessionsForEngine(engine)
+      this.invalidateEngineCaches(engine)
+    }
+    return result
+  }
+
+  private async closeIdleSessionsForEngine(engine: EngineId): Promise<{
+    closedIdleSessionCount: number
+    skippedActiveSessionIds: string[]
+  }> {
+    const adapter = this.adapters[engine] as IAgentAdapter & {
+      getTrackedSessionIds?: () => string[]
+    }
+    const trackedIds = new Set<string>(
+      typeof adapter.getTrackedSessionIds === 'function' ? adapter.getTrackedSessionIds() : []
+    )
+    const engineSessions = this.repo.listSessions().filter((s) => s.engine === engine)
+    const activeIds = new Set<string>()
+    for (const session of engineSessions) {
+      const isBusy =
+        session.status === 'running' ||
+        this.turnExecution.hasActiveTurn(session.id) ||
+        this.approvalPolicy.getPendingApprovals(session.id).length > 0
+      if (isBusy) {
+        activeIds.add(session.id)
+      }
+    }
+    for (const sid of trackedIds) {
+      if (
+        this.turnExecution.hasActiveTurn(sid) ||
+        this.approvalPolicy.getPendingApprovals(sid).length > 0
+      ) {
+        activeIds.add(sid)
+      }
+    }
+
+    const idleTrackedIds = [...trackedIds].filter((sid) => !activeIds.has(sid))
+    let closedIdleSessionCount = 0
+    if (idleTrackedIds.length > 0) {
+      const results = await Promise.allSettled(
+        idleTrackedIds.map(async (sid) => {
+          await adapter.closeSession(sid)
+          this.modelsBySession.delete(sid)
+          this.rateLimitBySession.delete(sid)
+        })
+      )
+      closedIdleSessionCount = results.filter((r) => r.status === 'fulfilled').length
+    }
+
+    // Also clear stale per-session rate-limit / model snapshots for non-running sessions of this engine
+    for (const session of engineSessions) {
+      if (!activeIds.has(session.id)) {
+        this.modelsBySession.delete(session.id)
+        this.rateLimitBySession.delete(session.id)
+      }
+    }
+
+    return {
+      closedIdleSessionCount,
+      skippedActiveSessionIds: [...activeIds]
+    }
+  }
+
+  async reloadEngineRuntime(
+    input?: ReloadEngineRuntimeInput
+  ): Promise<ReloadEngineRuntimeResult> {
+    this.assertNotClosing()
+    const requested =
+      Array.isArray(input?.engines) && input.engines.length > 0
+        ? [...new Set(input.engines.filter((e): e is EngineId => isEngineId(e)))]
+        : (['agy', 'codex', 'workbuddy'] as EngineId[])
+    const engines: EngineId[] =
+      requested.length > 0 ? requested : ['agy', 'codex', 'workbuddy']
+    const shouldRefreshAuth = input?.refreshAuth !== false
+    const shouldRefreshQuotas = input?.refreshQuotas !== false
+    const shouldRefreshModels = input?.refreshModels === true
+
+    const items: ReloadEngineRuntimeItem[] = await Promise.all(
+      engines.map(async (engine) => {
+        const { closedIdleSessionCount, skippedActiveSessionIds } =
+          await this.closeIdleSessionsForEngine(engine)
+        this.invalidateEngineCaches(engine)
+
+        const [authRes, quotaRes, modelRes] = await Promise.allSettled([
+          shouldRefreshAuth
+            ? this.engineAuth.getStatus({ engines: [engine], forceRefresh: true })
+            : Promise.resolve(null),
+          shouldRefreshQuotas && (engine === 'agy' || engine === 'codex')
+            ? this.getEngineQuotas({ engines: [engine], forceRefresh: true })
+            : Promise.resolve(null),
+          shouldRefreshModels
+            ? this.listEngineModels(engine, { refresh: true })
+            : Promise.resolve(null)
+        ])
+
+        const authStatus =
+          authRes.status === 'fulfilled' && Array.isArray(authRes.value)
+            ? (authRes.value[0] ?? null)
+            : null
+        const quotaRefreshed =
+          quotaRes.status === 'fulfilled' &&
+          Array.isArray(quotaRes.value) &&
+          Boolean(quotaRes.value.find((q) => q.engine === engine)?.rateLimit)
+        const modelsRefreshed =
+          modelRes.status === 'fulfilled' &&
+          Array.isArray(modelRes.value) &&
+          modelRes.value.length > 0
+
+        return {
+          engine,
+          closedIdleSessionCount,
+          skippedActiveSessionIds,
+          quotaRefreshed,
+          modelsRefreshed,
+          authStatus
+        }
+      })
+    )
+
+    const totalClosed = items.reduce((sum, item) => sum + item.closedIdleSessionCount, 0)
+    const totalSkipped = items.reduce((sum, item) => sum + item.skippedActiveSessionIds.length, 0)
+    const authRefreshedCount = items.filter((item) => item.authStatus !== null && item.authStatus !== undefined).length
+    const quotaExpectedCount = shouldRefreshQuotas
+      ? items.filter((item) => item.engine === 'agy' || item.engine === 'codex').length
+      : 0
+    const quotaRefreshedCount = items.filter((item) => item.quotaRefreshed).length
+
+    const engineLabels = items.map((i) => i.engine.toUpperCase()).join(' / ')
+    const parts: string[] = [`已重载 ${engineLabels}`]
+    parts.push(
+      totalClosed > 0
+        ? `释放 ${totalClosed} 个空闲引擎进程`
+        : '当前无驻留空闲进程，已清空引擎缓存'
+    )
+    const refreshNotes: string[] = []
+    if (shouldRefreshAuth && authRefreshedCount > 0) {
+      refreshNotes.push('登录态')
+    }
+    if (quotaExpectedCount > 0 && quotaRefreshedCount > 0) {
+      refreshNotes.push('配额')
+    }
+    if (shouldRefreshModels && items.some((i) => i.modelsRefreshed)) {
+      refreshNotes.push('模型列表')
+    }
+    if (refreshNotes.length > 0) {
+      parts.push(`已刷新${refreshNotes.join('与')}`)
+    }
+    if (quotaExpectedCount > 0 && quotaRefreshedCount === 0) {
+      parts.push('配额暂未获取到最新数据')
+    }
+    if (totalSkipped > 0) {
+      parts.push(`${totalSkipped} 个运行中会话已保留未打断`)
+    }
+
+    return {
+      reloadedAt: this.nowFn(),
+      items,
+      summary: `${parts.join('，')}。`
+    }
+  }
+
   exportUsageReport(query: UsageAnalyticsQuery, format: UsageExportFormat): UsageExportResult {
     return this.analytics.exportReport(query, format)
   }
@@ -1656,15 +1891,11 @@ export class PatchbayCore {
   getRuntimeDiagnostics(): {
     agy: { liveSessions: number; activeTurns: number; liveClients: number }
     codex: { liveSessions: number; activeTurns: number; liveClients: number }
+    workbuddy: { liveSessions: number; activeTurns: number; liveClients: number }
   } {
     const empty = { liveSessions: 0, activeTurns: 0, liveClients: 0 }
-    const agyAdapter = this.adapters.agy as { getRuntimeStats?: () => typeof empty }
-    const codexAdapter = this.adapters.codex as { getRuntimeStats?: () => typeof empty }
-    return {
-      agy: typeof agyAdapter.getRuntimeStats === 'function' ? agyAdapter.getRuntimeStats() : empty,
-      codex:
-        typeof codexAdapter.getRuntimeStats === 'function' ? codexAdapter.getRuntimeStats() : empty
-    }
+    const stats = (a: IAgentAdapter) => (a as { getRuntimeStats?: () => typeof empty }).getRuntimeStats?.() ?? empty
+    return { agy: stats(this.adapters.agy), codex: stats(this.adapters.codex), workbuddy: stats(this.adapters.workbuddy) }
   }
 
   dispose(): Promise<void> {
@@ -1683,8 +1914,10 @@ export class PatchbayCore {
           [
             () => this.gateway.stop(), () => this.hostMcp.stop(),
             () => this.modelDiscovery?.dispose?.(), () => this.codexQuota?.dispose?.(),
+            () => this.engineAuth?.dispose?.(),
             () => this.terminals.disposeAllAsync(), () => this.adapters.agy.disposeAll(),
-            () => this.adapters.codex.disposeAll(), () => this.backup.waitForIdle(),
+            () => this.adapters.codex.disposeAll(), () => this.adapters.workbuddy.disposeAll(),
+            () => this.backup.waitForIdle(),
             () => this.messageStore.waitForIdle(), () => this.ttl.waitForIdle(), () => this.runbooks.waitForIdle(3_500)
           ].map((fn) => Promise.resolve().then(fn))
         )
@@ -1710,6 +1943,7 @@ export class PatchbayCore {
     this.tunnelProbe?.disposeSync?.(); this.tailscaleServe?.disposeSync?.()
     this.modelDiscovery?.disposeSync?.()
     this.codexQuota?.disposeSync?.()
+    this.engineAuth?.disposeSync?.()
     this.gateway.forceStopSync()
     this.hostMcp.forceStopSync()
     const cleanups = [

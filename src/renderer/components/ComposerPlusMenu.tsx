@@ -116,7 +116,9 @@ export const ComposerPlusMenu: React.FC<ComposerPlusMenuProps> = ({
         group: 'context',
         icon: <Terminal size={14} />,
         label: '斜杠命令与快捷操作',
-        description: `搜索 ${engine === 'agy' ? 'Antigravity' : 'Codex'} 原生命令、工作台指令与提示词`,
+        description: `搜索 ${
+          engine === 'agy' ? 'Antigravity' : engine === 'codex' ? 'Codex' : 'WorkBuddy'
+        } 原生命令、工作台指令与提示词`,
         hint: '/',
         onSelect: () => {
           onClose()
@@ -239,7 +241,7 @@ export const ComposerPlusMenu: React.FC<ComposerPlusMenuProps> = ({
         group: 'actions',
         icon: <ArrowLeftRight size={14} />,
         label: '切换引擎续接',
-        description: `生成交接包切换至 ${engine === 'agy' ? 'Codex' : 'Antigravity'}`,
+        description: '生成交接包切换至其他引擎',
         hint: '/switch',
         disabled: switchDisabled,
         onSelect: () => {

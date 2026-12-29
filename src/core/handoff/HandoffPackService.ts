@@ -1,6 +1,6 @@
 import crypto from 'node:crypto'
 import path from 'node:path'
-import type { EngineId } from '@shared/events'
+import { formatEngineLabel, isEngineId, type EngineId } from '@shared/events'
 import type {
   ChatMessage,
   EngineSwitchPreview,
@@ -28,7 +28,7 @@ const MAX_TURN_SNIPPET_CHARS = 1200
 const MAX_VCS_LIST_ITEMS = 25
 
 function engineLabel(engine: EngineId): string {
-  return engine === 'agy' ? 'AGY' : 'Codex'
+  return formatEngineLabel(engine)
 }
 
 function formatCompactTimestamp(ts: number): string {
@@ -177,7 +177,7 @@ export class HandoffPackService {
   constructor(private readonly deps: HandoffPackServiceDeps) {}
 
   private assertValidSwitchTarget(sourceEngine: EngineId, targetEngine: EngineId): void {
-    if (targetEngine !== 'agy' && targetEngine !== 'codex') {
+    if (!isEngineId(targetEngine)) {
       throw new Error(`不支持的目标引擎：${String(targetEngine)}`)
     }
     if (sourceEngine === targetEngine) {
@@ -332,7 +332,7 @@ export class HandoffPackService {
     if (!project) throw new Error(`Project not found: ${sourceSession.projectId}`)
 
     const targetEngine = input.targetEngine ?? sourceSession.engine
-    if (targetEngine !== 'agy' && targetEngine !== 'codex') {
+    if (!isEngineId(targetEngine)) {
       throw new Error(`不支持的目标引擎：${String(targetEngine)}`)
     }
     const sameEngine = targetEngine === sourceSession.engine

@@ -182,7 +182,8 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
   )
 
   const hasDiscoveredModels = models.length > 0
-  const engineName = engine === 'agy' ? 'Antigravity' : 'Codex'
+  const engineName =
+    engine === 'agy' ? 'Antigravity' : engine === 'codex' ? 'Codex' : 'WorkBuddy'
   const { tiers: availableServiceTiers, defaultServiceTier } = useMemo(
     () => (engine === 'codex' ? resolveModelServiceTiers(selectedModelId, models) : { tiers: [] }),
     [engine, selectedModelId, models]

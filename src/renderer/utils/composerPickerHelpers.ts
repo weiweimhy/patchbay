@@ -5,6 +5,7 @@ import type {
   ReasoningSummaryLevel,
   UnifiedMode
 } from '@shared/events'
+import { getEngineShortLabel } from './engineLabels'
 import { formatEffortLabel, formatModelEffortSpec, parseModelEffortSpec } from '@shared/modelSpec'
 
 export interface ComposerModeMeta {
@@ -113,7 +114,7 @@ export function resolveModelDisplay(
     }
     return {
       primary: '默认模型',
-      secondary: engine === 'agy' ? 'AGY' : 'Codex',
+      secondary: getEngineShortLabel(engine),
       isDefault: true,
       isCustom: false
     }
@@ -188,7 +189,7 @@ export function buildModelPickerEntries(
 ): ModelPickerEntry[] {
   const query = rawQuery.trim()
   const q = query.toLowerCase()
-  const engineName = engine === 'agy' ? 'AGY' : 'Codex'
+  const engineName = getEngineShortLabel(engine)
   const entries: ModelPickerEntry[] = []
 
   const defaultOpt = resolveDefaultModelOption(models)
@@ -295,7 +296,7 @@ export function detectModelBrand(
   ) {
     return 'openai'
   }
-  return engine === 'agy' ? 'gemini' : 'openai'
+  return engine === 'agy' ? 'gemini' : 'default'
 }
 
 export interface ModelPickerVariant {
@@ -363,7 +364,7 @@ export function buildModelPickerGroups(
 ): ModelPickerGroup[] {
   const query = rawQuery.trim()
   const q = query.toLowerCase()
-  const engineName = engine === 'agy' ? 'AGY' : 'Codex'
+  const engineName = getEngineShortLabel(engine)
   const parsedSelected = parseModelEffortSpec(selectedModelId)
 
   interface MutableFamily {

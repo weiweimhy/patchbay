@@ -25,7 +25,7 @@ export interface SessionBackgroundTask {
   id: string
   callId: string
   taskId?: string
-  engineHint?: 'agy' | 'codex'
+  engineHint?: 'agy' | 'codex' | 'workbuddy'
   kind: SessionBackgroundTaskKind
   status: SessionBackgroundTaskStatus
   title: string

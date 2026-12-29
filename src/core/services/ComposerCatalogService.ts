@@ -699,7 +699,12 @@ export class ComposerCatalogService {
     rules: ComposerRuleEntry[]
   ): ComposerCatalogResult {
     // Engine built-in slash commands + live ACP available_commands_update merge
-    const builtins = engine === 'agy' ? AGY_BUILTIN_COMMANDS : CODEX_BUILTIN_COMMANDS
+    const builtins =
+      engine === 'agy'
+        ? AGY_BUILTIN_COMMANDS
+        : engine === 'codex'
+          ? CODEX_BUILTIN_COMMANDS
+          : []
     const builtinByName = new Map<string, ComposerCommandEntry>(
       builtins.map((cmd) => [cmd.name.toLowerCase(), cmd])
     )
@@ -782,6 +787,8 @@ export class ComposerCatalogService {
       scanSkillDirectory(path.join(projectRoot, '.agents', 'skills'), 'project', skillPrefix, skillsMap)
       scanSkillDirectory(path.join(projectRoot, '.agent', 'skills'), 'project', skillPrefix, skillsMap)
       scanSkillDirectory(path.join(projectRoot, '.codex', 'skills'), 'project', skillPrefix, skillsMap)
+      scanSkillDirectory(path.join(projectRoot, '.codebuddy', 'skills'), 'project', skillPrefix, skillsMap)
+      scanSkillDirectory(path.join(projectRoot, '.workbuddy', 'skills'), 'project', skillPrefix, skillsMap)
       scanSkillDirectory(path.join(projectRoot, '.claude', 'skills'), 'project', skillPrefix, skillsMap)
       scanWorkflowDirectory(path.join(projectRoot, '.agent', 'workflows'), 'project', workflowsMap)
       scanWorkflowDirectory(path.join(projectRoot, '.agents', 'workflows'), 'project', workflowsMap)
@@ -806,6 +813,10 @@ export class ComposerCatalogService {
         '/',
         skillsMap
       )
+    } else if (input.engine === 'workbuddy') {
+      scanSkillDirectory(path.join(this.homeDir, '.codebuddy', 'skills'), 'user', '/', skillsMap)
+      scanSkillDirectory(path.join(this.homeDir, '.workbuddy', 'skills'), 'user', '/', skillsMap)
+      scanSkillDirectory(path.join(this.homeDir, '.agents', 'skills'), 'user', '/', skillsMap)
     } else {
       scanSkillDirectory(path.join(this.homeDir, '.agents', 'skills'), 'user', skillPrefix, skillsMap)
       if (this.codexHomeDir) {
@@ -848,6 +859,8 @@ export class ComposerCatalogService {
           await scanSkillDirectoryAsync(path.join(projectRoot, '.agents', 'skills'), 'project', skillPrefix, skillsMap)
           await scanSkillDirectoryAsync(path.join(projectRoot, '.agent', 'skills'), 'project', skillPrefix, skillsMap)
           await scanSkillDirectoryAsync(path.join(projectRoot, '.codex', 'skills'), 'project', skillPrefix, skillsMap)
+          await scanSkillDirectoryAsync(path.join(projectRoot, '.codebuddy', 'skills'), 'project', skillPrefix, skillsMap)
+          await scanSkillDirectoryAsync(path.join(projectRoot, '.workbuddy', 'skills'), 'project', skillPrefix, skillsMap)
           await scanSkillDirectoryAsync(path.join(projectRoot, '.claude', 'skills'), 'project', skillPrefix, skillsMap)
           await scanWorkflowDirectoryAsync(path.join(projectRoot, '.agent', 'workflows'), 'project', workflowsMap)
           await scanWorkflowDirectoryAsync(path.join(projectRoot, '.agents', 'workflows'), 'project', workflowsMap)
@@ -869,6 +882,10 @@ export class ComposerCatalogService {
             '/',
             skillsMap
           )
+        } else if (input.engine === 'workbuddy') {
+          await scanSkillDirectoryAsync(path.join(this.homeDir, '.codebuddy', 'skills'), 'user', '/', skillsMap)
+          await scanSkillDirectoryAsync(path.join(this.homeDir, '.workbuddy', 'skills'), 'user', '/', skillsMap)
+          await scanSkillDirectoryAsync(path.join(this.homeDir, '.agents', 'skills'), 'user', '/', skillsMap)
         } else {
           await scanSkillDirectoryAsync(path.join(this.homeDir, '.agents', 'skills'), 'user', skillPrefix, skillsMap)
           if (this.codexHomeDir) {

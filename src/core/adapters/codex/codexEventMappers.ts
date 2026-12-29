@@ -1312,3 +1312,76 @@ export function classifyCodexSteerError(
   }
   return 'error'
 }
+
+export function buildCodexApprovalResponse(
+  method: string,
+  decision: 'allow' | 'deny',
+  requestedPermissions?: GrantedPermissionProfile,
+  denyReason = '审批已拒绝或处于只读模式锁'
+): unknown {
+  if (method === 'item/permissions/requestApproval') {
+    return { permissions: decision === 'allow' ? (requestedPermissions ?? {}) : {}, scope: 'turn' }
+  }
+  if (method === 'execCommandApproval' || method === 'applyPatchApproval') {
+    return {
+      decision: decision === 'allow' ? 'approved' : { denied: { rejection: denyReason } }
+    }
+  }
+  return { decision: decision === 'allow' ? 'accept' : 'decline' }
+}
+
+export function buildCodexUserInputResponse(
+  questionIds: readonly string[],
+  optionLabelMap: ReadonlyMap<string, string>,
+  rawAnswers?: Record<string, string[]>
+): { answers: Record<string, { answers: string[] }> } {
+  const safeAnswers = rawAnswers && typeof rawAnswers === 'object' ? rawAnswers : {}
+  const formatted: { answers: Record<string, { answers: string[] }> } = { answers: {} }
+  for (const qId of questionIds) {
+    const rawVals = Array.isArray(safeAnswers[qId]) ? safeAnswers[qId] : []
+    formatted.answers[qId] = {
+      answers: rawVals
+        .filter((v): v is string => typeof v === 'string')
+        .map((v) => optionLabelMap.get(`${qId}::${v}`) ?? v)
+        .map((v) => v.trim())
+        .filter(Boolean)
+    }
+  }
+  for (const [qId, vals] of Object.entries(safeAnswers)) {
+    if (!(qId in formatted.answers) && Array.isArray(vals)) {
+      formatted.answers[qId] = {
+        answers: vals
+          .filter((v): v is string => typeof v === 'string')
+          .map((v) => v.trim())
+          .filter(Boolean)
+      }
+    }
+  }
+  return formatted
+}
+
+export function buildAbortedCodexServerResponse(
+  method: string,
+  rawParams: unknown
+): { handled: boolean; response?: unknown } {
+  if (
+    method === 'item/permissions/requestApproval' ||
+    method === 'item/commandExecution/requestApproval' ||
+    method === 'item/fileChange/requestApproval' ||
+    method === 'execCommandApproval' ||
+    method === 'applyPatchApproval'
+  ) {
+    return {
+      handled: true,
+      response: buildCodexApprovalResponse(method, 'deny', undefined, '回合已中止，自动拒绝权限请求')
+    }
+  }
+  if (method === 'item/tool/requestUserInput') {
+    const extracted = extractCodexUserInputQuestions(rawParams)
+    return {
+      handled: true,
+      response: buildCodexUserInputResponse(extracted.questionIds, new Map())
+    }
+  }
+  return { handled: false }
+}

@@ -13,10 +13,12 @@ export interface ParsedSemver {
  * Recommended minimum CLI versions aligned with Patchbay's verified protocol baselines:
  * - agy >= 1.5.21: verified `agy acp --sandbox --process-per-session` baseline
  * - codex >= 0.172.0: verified `codex app-server` v2 stable protocol subset baseline
+ * - workbuddy >= 2.180.0: verified CodeBuddy Code / WorkBuddy `--acp` baseline
  */
 export const CLI_VERSION_BASELINES = {
   agy: '1.5.21',
-  codex: '0.172.0'
+  codex: '0.172.0',
+  workbuddy: '2.180.0'
 } as const
 
 const SEMVER_EXTRACT_RE =

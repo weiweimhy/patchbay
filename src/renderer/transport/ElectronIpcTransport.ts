@@ -601,6 +601,27 @@ export class ElectronIpcTransport implements IPatchbayTransport {
     )
   getEngineQuotas = (options?: Parameters<IPatchbayTransport['getEngineQuotas']>[0]) =>
     invoke<ReturnType<IPatchbayTransport['getEngineQuotas']>>('getEngineQuotas', options)
+  getEngineAuthStatus = (options?: Parameters<IPatchbayTransport['getEngineAuthStatus']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['getEngineAuthStatus']>>('getEngineAuthStatus', options)
+  startEngineLogin = (input: Parameters<IPatchbayTransport['startEngineLogin']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['startEngineLogin']>>('startEngineLogin', input)
+  getEngineLoginAttempt = (attemptId: string) =>
+    invoke<ReturnType<IPatchbayTransport['getEngineLoginAttempt']>>(
+      'getEngineLoginAttempt',
+      attemptId
+    )
+  submitEngineLoginCode = (attemptId: string, code: string) =>
+    invoke<ReturnType<IPatchbayTransport['submitEngineLoginCode']>>(
+      'submitEngineLoginCode',
+      attemptId,
+      code
+    )
+  cancelEngineLogin = (attemptId: string) =>
+    invoke<ReturnType<IPatchbayTransport['cancelEngineLogin']>>('cancelEngineLogin', attemptId)
+  logoutEngine = (engine: Parameters<IPatchbayTransport['logoutEngine']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['logoutEngine']>>('logoutEngine', engine)
+  reloadEngineRuntime = (input?: Parameters<IPatchbayTransport['reloadEngineRuntime']>[0]) =>
+    invoke<ReturnType<IPatchbayTransport['reloadEngineRuntime']>>('reloadEngineRuntime', input)
   exportUsageReport = (
     query: Parameters<IPatchbayTransport['exportUsageReport']>[0],
     format: Parameters<IPatchbayTransport['exportUsageReport']>[1],

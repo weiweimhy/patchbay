@@ -189,6 +189,8 @@ export interface JsonRpcStdioClientOptions {
   maxStdoutLineBytes?: number
   maxStderrLineBytes?: number
   exitDrainTimeoutMs?: number
+  /** Optional predicate to drop known non-JSON stdout banner lines before they enter stderrRing. */
+  shouldIgnoreNonJsonStdout?: (line: string) => boolean
 }
 
 export interface StdioAdapterOptions {
@@ -342,7 +344,9 @@ export class JsonRpcStdioClient {
         try {
           rawParsed = JSON.parse(trimmed)
         } catch {
-          this.pushStderr(`[non-json stdout] ${trimmed}`)
+          if (!this.options.shouldIgnoreNonJsonStdout?.(trimmed)) {
+            this.pushStderr(`[non-json stdout] ${trimmed}`)
+          }
           return
         }
         if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {

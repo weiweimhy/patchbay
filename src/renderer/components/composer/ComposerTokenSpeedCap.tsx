@@ -502,7 +502,8 @@ export const ComposerTokenSpeedCap: React.FC<ComposerTokenSpeedCapProps> = React
 
     const quotaTooltip = useMemo(() => {
       if (quotaWindows.length === 0 && !hasSpendControlAlert) return ''
-      const engineLabel = engine === 'codex' ? 'Codex' : 'Antigravity'
+      const engineLabel =
+        engine === 'codex' ? 'Codex' : engine === 'workbuddy' ? 'WorkBuddy' : 'Antigravity'
       const details = quotaWindows.map((w) => {
         const resetPart =
           w.resetsAt > 0
@@ -1040,7 +1041,8 @@ export const ComposerContextCap: React.FC<ComposerContextCapProps> = ({
                 rateLimit.groups && rateLimit.groups.length > 1
                   ? buildQuotaGroupSummaryLines(rateLimit)
                   : []
-              const engineLabel = engine === 'codex' ? 'Codex' : 'Antigravity'
+              const engineLabel =
+        engine === 'codex' ? 'Codex' : engine === 'workbuddy' ? 'WorkBuddy' : 'Antigravity'
               const tipParts = emptyWins.map(
                 (w) =>
                   `${w.label} 剩余 ${w.remainingPct}%（已用 ${w.usedPct}%${

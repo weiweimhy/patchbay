@@ -1254,7 +1254,11 @@ export const MobileChatTab: React.FC<MobileChatTabProps> = ({
             [{activeProject?.name ?? '项目'}]
           </span>
           <span className={`badge ${activeSession.engine}`}>
-            {activeSession.engine === 'agy' ? 'AGY' : 'CDX'}
+            {activeSession.engine === 'agy'
+              ? 'AGY'
+              : activeSession.engine === 'codex'
+                ? 'CDX'
+                : 'WB'}
           </span>
           <span className="ellipsis mobile-chat-title">{activeSession.title}</span>
           <button

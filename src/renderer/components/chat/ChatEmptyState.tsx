@@ -44,7 +44,13 @@ export const ChatEmptyState: React.FC<ChatEmptyStateProps> = memo(
             <div className="chat-empty-icon">
               <Bot size={22} strokeWidth={1.8} />
             </div>
-            <h2>{engine === 'agy' ? 'Antigravity 已就绪' : 'Codex 已就绪'}</h2>
+            <h2>
+              {engine === 'agy'
+                ? 'Antigravity 已就绪'
+                : engine === 'codex'
+                  ? 'Codex 已就绪'
+                  : 'WorkBuddy 已就绪'}
+            </h2>
             <p>
               {projectName ? `当前工作区：${projectName}` : '准备就绪'} · 输入 <code>@</code>{' '}
               可模糊引用文件，输入 <code>/</code> 可调用快捷命令。

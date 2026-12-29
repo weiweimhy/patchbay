@@ -359,13 +359,13 @@ export interface ApprovalAuditEntry {
 export type CliCompatibilityStatus = 'compatible' | 'outdated' | 'unknown' | 'missing'
 
 export interface CliProbeItem {
-  name: 'agy' | 'codex' | 'git' | 'svn'
+  name: 'agy' | 'codex' | 'workbuddy' | 'git' | 'svn'
   available: boolean
   version: string | null
   executablePath: string | null
   message: string
   details?: Record<string, unknown>
-  /** Recommended minimum version baseline for protocol compatibility (agy / codex). */
+  /** Recommended minimum version baseline for protocol compatibility (agy / codex / workbuddy). */
   minRecommendedVersion?: string | null
   /** Local compatibility status against Patchbay's recommended baseline. */
   compatibility?: CliCompatibilityStatus
@@ -377,6 +377,7 @@ export interface EnvironmentProbeResult {
   checkedAt: number
   agy: CliProbeItem
   codex: CliProbeItem
+  workbuddy?: CliProbeItem
   git: CliProbeItem
   svn: CliProbeItem
 }
@@ -384,7 +385,7 @@ export interface EnvironmentProbeResult {
 export type DoctorCheckSeverity = 'ok' | 'warn' | 'error'
 
 export interface DoctorCliCheckItem {
-  name: 'agy' | 'codex' | 'git' | 'svn'
+  name: 'agy' | 'codex' | 'workbuddy' | 'git' | 'svn'
   available: boolean
   severity: DoctorCheckSeverity
   version: string | null
@@ -471,7 +472,7 @@ export interface AppUpdateInstallResult {
 export type CliRemoteUpdateStatus = 'up-to-date' | 'update-available' | 'unsupported' | 'error'
 
 export interface CliRemoteUpdateItem {
-  name: 'codex' | 'agy'
+  name: 'codex' | 'agy' | 'workbuddy'
   availableLocally: boolean
   currentVersion: string | null
   minRecommendedVersion: string | null
@@ -489,6 +490,7 @@ export interface CliUpdatesCheckResult {
   checkedAt: number
   codex: CliRemoteUpdateItem
   agy: CliRemoteUpdateItem
+  workbuddy?: CliRemoteUpdateItem
 }
 
 export interface DoctorSettingsCheckResult {
@@ -541,6 +543,7 @@ export interface DoctorDiagnosticsReport {
   cli: {
     agy: DoctorCliCheckItem
     codex: DoctorCliCheckItem
+    workbuddy?: DoctorCliCheckItem
     git: DoctorCliCheckItem
     svn: DoctorCliCheckItem
   }
@@ -734,6 +737,8 @@ export interface UpdateCheckSettings {
 
 export interface PatchbaySettings {
   svnPath: string | null
+  /** Optional custom executable or entry script path for WorkBuddy / CodeBuddy CLI (`codebuddy` / `cbc`). */
+  workbuddyPath?: string | null
   defaultEngine: EngineId
   defaultModel?: string | null
   defaultMode: UnifiedMode
@@ -970,7 +975,14 @@ export interface ComposerCommandEntry {
   label?: string
   description: string
   category: ComposerCommandCategory
-  source: 'acp-live' | 'agy-builtin' | 'codex-builtin' | 'project' | 'user' | 'builtin'
+  source:
+    | 'acp-live'
+    | 'agy-builtin'
+    | 'codex-builtin'
+    | 'workbuddy-builtin'
+    | 'project'
+    | 'user'
+    | 'builtin'
   insertPrefix: '/' | '$'
   filePath?: string
   keywords?: string[]
@@ -1367,7 +1379,7 @@ export interface SessionLineage {
   handoffFileName: string | null
 }
 
-export type UsageTimeGranularity = 'day' | 'week'
+export type UsageTimeGranularity = 'hour' | 'day' | 'week'
 export type UsageExportFormat = 'csv' | 'json'
 
 export interface UsageAnalyticsQuery {
@@ -1429,6 +1441,12 @@ export interface UsageSessionBreakdown extends UsageTotals {
 export interface UsageEngineModelBreakdown extends UsageTotals {
   engine: EngineId
   model: string
+  /** Optional human-readable display name (e.g. "Gemini 4 Neon (High)"). */
+  displayName?: string
+  /** Optional distinct session/conversation count using this model. */
+  sessionCount?: number
+  /** Optional share percentage (0..100) of total tokens. */
+  sharePercent?: number
 }
 
 export interface UsageTrendBucket extends UsageTotals {
@@ -1457,6 +1475,12 @@ export interface LocalGlobalUsageQuery {
   sources?: LocalUsageSourceId[]
   granularity?: UsageTimeGranularity
   tzOffsetMinutes?: number | null
+  /** Optional workspace/project key filter (normalized path or '__none__'). */
+  projectKey?: string | null
+  /** Optional canonical model ID filter. */
+  model?: string | null
+  /** Optional engine filter ('agy' | 'codex'). */
+  engine?: EngineId | null
   forceRescan?: boolean
 }
 
@@ -1473,6 +1497,28 @@ export interface LocalGlobalUsageSourceSummary {
   totals: UsageTotals
 }
 
+export interface LocalUsageProjectBreakdown extends UsageTotals {
+  projectKey: string
+  projectName: string
+  projectPath: string
+  sessionCount: number
+  sharePercent: number
+  lastActiveAt: number | null
+}
+
+export interface LocalUsageCatalogProjectOption {
+  projectKey: string
+  projectName: string
+  projectPath: string
+  sessionCount: number
+}
+
+export interface LocalUsageCatalogModelOption {
+  engine: EngineId
+  model: string
+  displayName: string
+}
+
 export interface LocalGlobalUsageResult {
   query: LocalGlobalUsageQuery
   scannedAt: number
@@ -1480,8 +1526,19 @@ export interface LocalGlobalUsageResult {
   totals: UsageTotals
   deduplicatedEvents: number
   sources: LocalGlobalUsageSourceSummary[]
+  byProject: LocalUsageProjectBreakdown[]
   byModel: UsageEngineModelBreakdown[]
   trend: UsageTrendBucket[]
+  /** Number of distinct active local calendar days in the filtered result. */
+  activeDays: number
+  /** Average total tokens per active day in the filtered result. */
+  avgTokensPerActiveDay: number
+  /** Total distinct matched sessions/conversations across selected sources. */
+  totalSessions: number
+  /** Unfiltered project/workspace options discovered in the current scan for dropdown filtering. */
+  availableProjects: LocalUsageCatalogProjectOption[]
+  /** Unfiltered engine+model options discovered in the current scan for dropdown filtering. */
+  availableModels: LocalUsageCatalogModelOption[]
 }
 
 export interface EngineQuotaQueryOptions {
@@ -2080,4 +2137,94 @@ export interface StartRunbookRunInput {
   worktreeBranch?: string | null
   maxDurationMs?: number
   maxTotalTokens?: number | null
+}
+
+// ---------------- Official Engine Auth & Idle Runtime Hot-Reload ----------------
+
+export type EngineAuthState = 'authenticated' | 'unauthenticated' | 'unknown' | 'unavailable'
+
+export type EngineAuthMethod = 'oauth' | 'device-code' | 'api-key' | 'cli-interactive' | 'unknown'
+
+export interface EngineAuthQueryOptions {
+  engines?: EngineId[]
+  forceRefresh?: boolean
+  /**
+   * Local-host-only opt-in to attach any in-progress login attempt snapshot so the desktop UI
+   * can resume showing an active OAuth URL / device code after closing & reopening Settings.
+   * Stripped on remote transports by RemotePolicyGuard.
+   */
+  includePendingAttempt?: boolean
+}
+
+export interface EngineAuthStatusItem {
+  engine: EngineId
+  available: boolean
+  state: EngineAuthState
+  authMethod?: EngineAuthMethod
+  /** Non-secret display label such as email or "API Key". Never contains tokens or secrets. */
+  accountLabel?: string | null
+  planType?: string | null
+  workspaceName?: string | null
+  supportsOfficialLogin: boolean
+  supportsDeviceCodeLogin?: boolean
+  supportsNoBrowserLogin?: boolean
+  supportsLogout: boolean
+  message: string
+  checkedAt: number
+  /** Present only on local host queries with `includePendingAttempt: true` when a login is pending. */
+  pendingAttempt?: EngineLoginAttemptSnapshot | null
+}
+
+export type EngineLoginFlowMethod = 'browser' | 'device-code' | 'no-browser' | 'api-key'
+
+export interface EngineLoginStartInput {
+  engine: EngineId
+  method?: EngineLoginFlowMethod
+  /** Passed strictly in-memory to official `codex app-server` `account/login/start`; never logged or persisted. */
+  apiKey?: string
+}
+
+export type EngineLoginAttemptStatus = 'pending' | 'completed' | 'failed' | 'cancelled'
+
+export interface EngineLoginAttemptSnapshot {
+  attemptId: string
+  engine: EngineId
+  method: EngineLoginFlowMethod
+  status: EngineLoginAttemptStatus
+  authUrl?: string | null
+  verificationUrl?: string | null
+  userCode?: string | null
+  awaitingCodeInput?: boolean
+  message?: string | null
+  error?: string | null
+  startedAt: number
+  updatedAt: number
+}
+
+export interface EngineLogoutResult {
+  engine: EngineId
+  ok: boolean
+  message: string
+}
+
+export interface ReloadEngineRuntimeInput {
+  engines?: EngineId[]
+  refreshAuth?: boolean
+  refreshQuotas?: boolean
+  refreshModels?: boolean
+}
+
+export interface ReloadEngineRuntimeItem {
+  engine: EngineId
+  closedIdleSessionCount: number
+  skippedActiveSessionIds: string[]
+  quotaRefreshed: boolean
+  modelsRefreshed: boolean
+  authStatus?: EngineAuthStatusItem | null
+}
+
+export interface ReloadEngineRuntimeResult {
+  reloadedAt: number
+  items: ReloadEngineRuntimeItem[]
+  summary: string
 }

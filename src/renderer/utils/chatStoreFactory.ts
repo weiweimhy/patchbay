@@ -313,6 +313,7 @@ export function createChatStore(deps: ChatStoreDeps) {
   const approvalVersions = new Map<string, number>()
   const messageVersions = new Map<string, number>()
   const loadSeqBySession = new Map<string, number>()
+  const abortVersions = new Map<string, number>()
   const messageCacheOrder = new Set<string>()
   const engineModelRequests = new Map<EngineId, Promise<ModelOption[]>>()
   const localSendErrorBySession = new Set<string>()
@@ -370,6 +371,10 @@ export function createChatStore(deps: ChatStoreDeps) {
     messageVersions.set(sessionId, (messageVersions.get(sessionId) ?? 0) + 1)
   }
 
+  const bumpAbortVersion = (sessionId: string) => {
+    abortVersions.set(sessionId, (abortVersions.get(sessionId) ?? 0) + 1)
+  }
+
   const removeSessionKeys = <T,>(
     record: Record<string, T>,
     toRemove: ReadonlySet<string>
@@ -393,6 +398,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       approvalVersions.delete(id)
       messageVersions.delete(id)
       loadSeqBySession.delete(id)
+      abortVersions.delete(id)
       messageCacheOrder.delete(id)
       localSendErrorBySession.delete(id)
       toolTimingBySession.delete(id)
@@ -620,6 +626,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       for (const key of approvalVersions.keys()) if (!validSessionIds.has(key)) candidates.add(key)
       for (const key of messageVersions.keys()) if (!validSessionIds.has(key)) candidates.add(key)
       for (const key of loadSeqBySession.keys()) if (!validSessionIds.has(key)) candidates.add(key)
+      for (const key of abortVersions.keys()) if (!validSessionIds.has(key)) candidates.add(key)
       for (const key of messageCacheOrder) if (!validSessionIds.has(key)) candidates.add(key)
       for (const key of localSendErrorBySession) if (!validSessionIds.has(key)) candidates.add(key)
       for (const key of toolTimingBySession.keys()) if (!validSessionIds.has(key)) candidates.add(key)
@@ -635,6 +642,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       approvalVersions.clear()
       messageVersions.clear()
       loadSeqBySession.clear()
+      abortVersions.clear()
       messageCacheOrder.clear()
       engineModelRequests.clear()
       localSendErrorBySession.clear()
@@ -724,6 +732,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       const version = snapshotVersions.get(sessionId)
       const approvalVer = approvalVersions.get(sessionId) ?? 0
       const msgVer = messageVersions.get(sessionId) ?? 0
+      const abortVer = abortVersions.get(sessionId) ?? 0
       const [messages, runtime, usageSummary] = await Promise.all([
         transport.getSessionMessages(sessionId),
         transport.getSessionRuntime(sessionId),
@@ -740,8 +749,10 @@ export function createChatStore(deps: ChatStoreDeps) {
       set((state) => {
         const approvalsStale = (approvalVersions.get(sessionId) ?? 0) !== approvalVer
         const messagesStale = (messageVersions.get(sessionId) ?? 0) !== msgVer
+        const abortedDuringLoad = (abortVersions.get(sessionId) ?? 0) !== abortVer
+        const effectiveHasActiveTurn = !abortedDuringLoad && runtime.hasActiveTurn === true
         const nextSendingForSession =
-          runtime.hasActiveTurn === true ? true : Boolean(state.sendingBySession[sessionId])
+          effectiveHasActiveTurn ? true : Boolean(state.sendingBySession[sessionId])
         const nextMessages = nextSendingForSession
           ? mergeUnpersistedOptimisticMessages(state.messagesBySession[sessionId] ?? [], messages)
           : messages
@@ -778,7 +789,7 @@ export function createChatStore(deps: ChatStoreDeps) {
           )
         )
         const patch: Partial<ChatState> = {
-          ...(runtime.hasActiveTurn === true && !state.sendingBySession[sessionId]
+          ...(effectiveHasActiveTurn && !state.sendingBySession[sessionId]
             ? {
                 sendingBySession: { ...state.sendingBySession, [sessionId]: true },
                 turnStartedAtBySession: {
@@ -1862,6 +1873,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       })
       const request = generation
       const loadSeqBeforeSend = loadSeqBySession.get(input.sessionId) ?? 0
+      const abortVerAtSend = abortVersions.get(input.sessionId) ?? 0
       try {
         const { referencedSessions: _optimisticRefs, ...transportInput } = input
         await transport.sendPrompt(
@@ -1934,7 +1946,47 @@ export function createChatStore(deps: ChatStoreDeps) {
         })
         return false
       }
-      if (generation === request) await Promise.allSettled([get().loadSession(input.sessionId), refreshWorkspace()])
+      if (generation === request) {
+        if ((abortVersions.get(input.sessionId) ?? 0) !== abortVerAtSend) {
+          // User requested abort while sendPrompt was still in transit; if the backend received
+          // abortTurn before executePrompt registered activeTurns, abort the newly-started turn now.
+          const rt = await transport.getSessionRuntime(input.sessionId).catch(() => null)
+          if (generation !== request) return true
+          if (rt?.hasActiveTurn === true) {
+            bumpAbortVersion(input.sessionId)
+            await transport.abortTurn(input.sessionId).catch(() => undefined)
+            if (generation !== request) return true
+            bumpApprovalVersion(input.sessionId)
+            set((state) => ({
+              sendingBySession: { ...state.sendingBySession, [input.sessionId]: false },
+              turnStartedAtBySession: {
+                ...state.turnStartedAtBySession,
+                [input.sessionId]: undefined
+              },
+              streamingBySession: { ...state.streamingBySession, [input.sessionId]: undefined },
+              liveSpeedBySession: { ...state.liveSpeedBySession, [input.sessionId]: undefined },
+              stalledBySession: { ...state.stalledBySession, [input.sessionId]: null },
+              approvalsBySession: { ...state.approvalsBySession, [input.sessionId]: [] },
+              pendingQuestionBySession: updatePendingQuestionMap(
+                state.pendingQuestionBySession,
+                input.sessionId,
+                computeSessionPendingQuestion(state.messagesBySession[input.sessionId], undefined, false)
+              ),
+              backgroundTasksBySession: updateBackgroundTasksMap(
+                state.backgroundTasksBySession,
+                input.sessionId,
+                recomputeSessionBackgroundTasks(
+                  input.sessionId,
+                  state.messagesBySession[input.sessionId],
+                  undefined,
+                  false
+                )
+              )
+            }))
+          }
+        }
+        await Promise.allSettled([get().loadSession(input.sessionId), refreshWorkspace()])
+      }
       return true
     },
 
@@ -2020,8 +2072,10 @@ export function createChatStore(deps: ChatStoreDeps) {
 
     async abortTurn(sessionId) {
       const request = generation
+      bumpAbortVersion(sessionId)
       await transport.abortTurn(sessionId)
       if (request !== generation) return
+      bumpAbortVersion(sessionId)
       bumpApprovalVersion(sessionId)
       set((state) => ({
         sendingBySession: { ...state.sendingBySession, [sessionId]: false },
@@ -2051,12 +2105,14 @@ export function createChatStore(deps: ChatStoreDeps) {
 
     async forceStopSession(sessionId) {
       const request = generation
+      bumpAbortVersion(sessionId)
       if (typeof transport.forceStopSession === 'function') {
         await transport.forceStopSession(sessionId)
       } else {
         await transport.abortTurn(sessionId)
       }
       if (request !== generation) return
+      bumpAbortVersion(sessionId)
       bumpApprovalVersion(sessionId)
       set((state) => ({
         sendingBySession: { ...state.sendingBySession, [sessionId]: false },

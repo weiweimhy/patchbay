@@ -1,12 +1,13 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type {
-  EngineId,
-  EventEnvelope,
-  ReasoningSummaryLevel,
-  UnifiedEvent,
-  UnifiedMode
+import {
+  isEngineId,
+  type EngineId,
+  type EventEnvelope,
+  type ReasoningSummaryLevel,
+  type UnifiedEvent,
+  type UnifiedMode
 } from '@shared/events'
 import { parseModelEffortSpec } from '@shared/modelSpec'
 import { normalizeModelId, resolveProjectSessionDefaults } from '@shared/sessionDefaults'
@@ -1308,7 +1309,7 @@ export class SessionLifecycleService {
       targetEngine: input.engine
     })
     const engine = input.engine ?? resolved.engine
-    if (engine !== 'agy' && engine !== 'codex') {
+    if (!isEngineId(engine)) {
       throw new Error(`不支持的目标引擎: ${String(engine)}`)
     }
     const model = input.model !== undefined ? normalizeModelId(input.model) : resolved.model
@@ -1382,7 +1383,7 @@ export class SessionLifecycleService {
     if (this.switchingEngineSessions.has(sessionId)) {
       throw new Error('当前会话正在切换引擎，请稍候。')
     }
-    if (targetEngine !== 'agy' && targetEngine !== 'codex') {
+    if (!isEngineId(targetEngine)) {
       throw new Error(`不支持的目标引擎: ${String(targetEngine)}`)
     }
     const existing = this.deps.repo.getSession(sessionId)
@@ -1561,10 +1562,9 @@ export class SessionLifecycleService {
 
       const session = this.deps.repo.getSession(id)
       if (session) {
-        const adapter =
-          session.engine === 'agy' || session.engine === 'codex'
-            ? this.deps.adapters[session.engine]
-            : undefined
+        const adapter = isEngineId(session.engine)
+          ? this.deps.adapters[session.engine]
+          : undefined
         if (adapter) {
           try {
             if (hadActiveTurn) await adapter.abortTurn(id)
@@ -1574,7 +1574,7 @@ export class SessionLifecycleService {
         }
       }
       const waitedCompacting = await this.deps.turnExecution.waitForCompactingForDelete(id)
-      if (waitedCompacting && session && (session.engine === 'agy' || session.engine === 'codex')) {
+      if (waitedCompacting && session && isEngineId(session.engine)) {
         await this.deps.adapters[session.engine].closeSession(id)
       }
       this.deps.events.clearSession(id)
@@ -1667,7 +1667,7 @@ export class SessionLifecycleService {
     }
 
     const targetEngine = input.targetEngine ?? sourceSession.engine
-    if (targetEngine !== 'agy' && targetEngine !== 'codex') {
+    if (!isEngineId(targetEngine)) {
       throw new Error(`不支持的目标引擎: ${String(targetEngine)}`)
     }
 
@@ -1804,8 +1804,7 @@ export class SessionLifecycleService {
       const key = `${s.engine}:${s.id}`
       if (seenEngineSessions.has(key)) continue
       seenEngineSessions.add(key)
-      const adapter =
-        s.engine === 'agy' || s.engine === 'codex' ? this.deps.adapters[s.engine] : undefined
+      const adapter = isEngineId(s.engine) ? this.deps.adapters[s.engine] : undefined
       if (!adapter) continue
       sessionCloseTasks.push(
         adapter.closeSession(s.id).catch(() => {

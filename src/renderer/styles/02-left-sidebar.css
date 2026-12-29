@@ -1279,7 +1279,15 @@
 }
 
 .sidebar-count-badge {
-  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
 
@@ -1403,6 +1411,56 @@
   min-width: 0;
 }
 
+.sidebar-project-row .sidebar-count-badge {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+.sidebar-project-row .pill-vcs {
+  height: 22px;
+  min-width: 44px;
+  padding: 0 7px;
+  justify-content: center;
+  font-size: 11px;
+  line-height: 1;
+}
+
+/* Swap VCS pill in place for row actions on hover so WT button & count badge stay 100% unobstructed with zero shift */
+.left-sidebar .sidebar-project-row:has(.pill-vcs) .row-actions {
+  display: none;
+  position: static;
+  top: auto;
+  right: auto;
+  transform: none;
+  height: 22px;
+  padding: 0;
+  background: none;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.left-sidebar .sidebar-project-row:has(.pill-vcs) .row-actions .icon-btn-sm {
+  width: 21px;
+  height: 22px;
+}
+
+.left-sidebar .sidebar-project-row:has(.pill-vcs):hover .pill-vcs,
+.left-sidebar .sidebar-project-row:has(.pill-vcs):has(.row-actions:focus-within) .pill-vcs {
+  display: none;
+}
+
+.left-sidebar .sidebar-project-row:has(.pill-vcs):hover .row-actions,
+.left-sidebar .sidebar-project-row:has(.pill-vcs) .row-actions:focus-within {
+  display: inline-flex;
+}
+
+.left-sidebar .sidebar-project-row:has(.pill-vcs):hover .sidebar-collapsed-status-group,
+.left-sidebar .sidebar-project-row:has(.pill-vcs):has(.row-actions:focus-within) .sidebar-collapsed-status-group {
+  opacity: 1;
+}
+
 .sidebar-project-toggle-btn {
   width: 18px;
   height: 18px;
@@ -1514,6 +1572,11 @@
   color: var(--sidebar-pill-codex);
 }
 
+.sidebar-session-row .pill-engine.workbuddy {
+  background: transparent;
+  color: var(--sidebar-pill-workbuddy);
+}
+
 .sidebar-session-row.active .pill-engine.agy,
 .sidebar-session-row.is-completed-unread .pill-engine.agy {
   color: var(--sidebar-pill-agy-active);
@@ -1522,6 +1585,11 @@
 .sidebar-session-row.active .pill-engine.codex,
 .sidebar-session-row.is-completed-unread .pill-engine.codex {
   color: var(--sidebar-pill-codex-active);
+}
+
+.sidebar-session-row.active .pill-engine.workbuddy,
+.sidebar-session-row.is-completed-unread .pill-engine.workbuddy {
+  color: var(--sidebar-pill-workbuddy-active);
 }
 
 .sidebar-session-row.is-archived {
@@ -1902,41 +1970,44 @@
 .sidebar-wt-badge {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  justify-content: center;
+  gap: 4px;
   flex-shrink: 0;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 4px;
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 
 .sidebar-wt-badge:hover {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 58%, var(--border));
 }
 
 .sidebar-session-wt-badge {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
   flex-shrink: 0;
-  max-width: 92px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 3px;
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border-subtle));
+  max-width: 108px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border-subtle));
   background: color-mix(in srgb, var(--accent) 8%, transparent);
   color: var(--text-1);
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 10.5px;
   line-height: 1;
 }
 

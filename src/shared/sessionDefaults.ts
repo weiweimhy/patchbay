@@ -1,4 +1,4 @@
-import type { EngineId, UnifiedMode } from './events'
+import { isEngineId, type EngineId, type UnifiedMode } from './events'
 import type { PatchbaySettings, Project } from './types'
 
 export interface EffectiveProjectSessionDefaults {
@@ -40,9 +40,9 @@ export function resolveProjectSessionDefaults(
     canUseTurboMode?: boolean
   }
 ): EffectiveProjectSessionDefaults {
-  const globalEngine: EngineId = settings?.defaultEngine === 'codex' ? 'codex' : 'agy'
-  const projectEngine: EngineId = project?.defaultEngine ?? globalEngine
-  const engine: EngineId = opts?.targetEngine ?? projectEngine
+  const globalEngine: EngineId = isEngineId(settings?.defaultEngine) ? settings.defaultEngine : 'agy'
+  const projectEngine: EngineId = isEngineId(project?.defaultEngine) ? project.defaultEngine : globalEngine
+  const engine: EngineId = isEngineId(opts?.targetEngine) ? opts.targetEngine : projectEngine
 
   const projectModel = normalizeModelId(project?.defaultModel)
   const globalModel = normalizeModelId(settings?.defaultModel)

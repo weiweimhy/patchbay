@@ -169,9 +169,15 @@ const OnboardingWizardModalContent: React.FC = () => {
   if (!onboardingOpen || !settings) return null
 
   const currentPresetInfo = idePresets.find((p) => p.id === idePreset) ?? null
-  const probeItems = probe ? [probe.agy, probe.codex, probe.git, probe.svn] : []
+  const probeItems = probe
+    ? [probe.agy, probe.codex, ...(probe.workbuddy ? [probe.workbuddy] : []), probe.git, probe.svn]
+    : []
   const selectedEngineAvailable =
-    defaultEngine === 'agy' ? Boolean(probe?.agy.available) : Boolean(probe?.codex.available)
+    defaultEngine === 'agy'
+      ? Boolean(probe?.agy.available)
+      : defaultEngine === 'codex'
+        ? Boolean(probe?.codex.available)
+        : Boolean(probe?.workbuddy?.available)
 
   const handleCopyCommand = async (command: string) => {
     const ok = await copyToClipboard(command)
@@ -459,7 +465,7 @@ const OnboardingWizardModalContent: React.FC = () => {
                 <div style={{ fontSize: 12, opacity: 0.92, marginTop: 2 }}>
                   {readiness.hasAnyAgent
                     ? '已检测到可用的 Coding Agent CLI，可立即发起跨项目会话、内联 Diff 审阅与 VCS 视图。'
-                    : '暂未检测到 agy 或 codex CLI；仍可独立使用右侧文件树、VCS 与持久化终端，安装任一 CLI 后点击重新探测即可。'}
+                    : '暂未检测到 agy、codex 或 workbuddy CLI；仍可独立使用右侧文件树、VCS 与持久化终端，安装任一 CLI 后点击重新探测即可。'}
                 </div>
               </div>
               <button type="button" disabled={probing} onClick={() => void handleRefreshProbe()}>
@@ -613,6 +619,9 @@ const OnboardingWizardModalContent: React.FC = () => {
                     <option value="codex">
                       OpenAI Codex (codex) {probe?.codex.available ? '· 已就绪' : '· 未检测到'}
                     </option>
+                    <option value="workbuddy">
+                      WorkBuddy (codebuddy) {probe?.workbuddy?.available ? '· 已就绪' : '· 未检测到'}
+                    </option>
                   </select>
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -630,7 +639,7 @@ const OnboardingWizardModalContent: React.FC = () => {
               </div>
               {probe && !selectedEngineAvailable && (
                 <div className="onboarding-inline-feedback warn" role="status">
-                  当前所选引擎（{defaultEngine === 'agy' ? 'Antigravity CLI' : 'OpenAI Codex CLI'}）尚未在本地探测到；你仍可先保存偏好，后续安装并完成登录即可无缝使用。
+                  当前所选引擎（{defaultEngine === 'agy' ? 'Antigravity CLI' : defaultEngine === 'codex' ? 'OpenAI Codex CLI' : 'WorkBuddy / CodeBuddy CLI'}）尚未在本地探测到；你仍可先保存偏好，后续安装并完成登录即可无缝使用。
                 </div>
               )}
             </div>

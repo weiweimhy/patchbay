@@ -530,6 +530,12 @@ export const ComposerToolbarPopovers: React.FC<ComposerToolbarPopoversProps> = (
                   primary: 'OpenAI Codex',
                   secondary: 'Codex',
                   description: 'Codex CLI (codex app-server)'
+                },
+                {
+                  id: 'workbuddy' as EngineId,
+                  primary: 'WorkBuddy',
+                  secondary: 'WB',
+                  description: 'WorkBuddy / CodeBuddy CLI (codebuddy --acp)'
                 }
               ] as const
             ).map((item) => {
@@ -1060,14 +1066,30 @@ export const ComposerToolbar: React.FC<ComposerToolbarProps> = ({
                 disabled={isSending || isCompacting}
                 title={
                   canSwitchEngineDirectly
-                    ? `切换引擎（当前：${session.engine === 'agy' ? 'Antigravity' : 'Codex'}，首条消息前可直接更改）`
-                    : `当前引擎：${session.engine === 'agy' ? 'Antigravity' : 'Codex'}（点击通过交接包切换引擎）`
+                    ? `切换引擎（当前：${
+                        session.engine === 'agy'
+                          ? 'Antigravity'
+                          : session.engine === 'codex'
+                            ? 'Codex'
+                            : 'WorkBuddy'
+                      }，首条消息前可直接更改）`
+                    : `当前引擎：${
+                        session.engine === 'agy'
+                          ? 'Antigravity'
+                          : session.engine === 'codex'
+                            ? 'Codex'
+                            : 'WorkBuddy'
+                      }（点击通过交接包切换引擎）`
                 }
                 onClick={onToggleEnginePopover}
               >
                 <span className="composer-engine-dot" aria-hidden="true" />
                 <span className="composer-picker-primary composer-engine-name">
-                  {session.engine === 'agy' ? 'AGY' : 'Codex'}
+                  {session.engine === 'agy'
+                    ? 'AGY'
+                    : session.engine === 'codex'
+                      ? 'Codex'
+                      : 'WorkBuddy'}
                 </span>
                 {canSwitchEngineDirectly ? (
                   <ChevronDown

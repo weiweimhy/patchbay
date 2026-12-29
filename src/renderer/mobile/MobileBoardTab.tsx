@@ -299,6 +299,7 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
               <select value={newEngine} onChange={(e) => setNewEngine(e.target.value as EngineId)}>
                 <option value="agy">AGY</option>
                 <option value="codex">Codex</option>
+                <option value="workbuddy">WorkBuddy</option>
               </select>
             </label>
             <label className="mobile-field">
@@ -402,7 +403,9 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
                     <span className="project-badge" title={proj?.name ?? '未知项目'}>
                       [{proj?.name ?? '未知项目'}]
                     </span>
-                    <span className={`badge ${s.engine}`}>{s.engine === 'agy' ? 'AGY' : 'CDX'}</span>
+                    <span className={`badge ${s.engine}`}>
+                      {s.engine === 'agy' ? 'AGY' : s.engine === 'codex' ? 'CDX' : 'WB'}
+                    </span>
                     <span className={`mobile-status-chip ${statusToneCls}`}>{effectiveStatusLabel}</span>
                     {pendingCount > 0 && (
                       <span className="mobile-approval-pill">待审批 {pendingCount}</span>
@@ -522,7 +525,9 @@ export const MobileBoardTab: React.FC<MobileBoardTabProps> = ({
                     <span className="project-badge" title={proj?.name ?? '未知项目'}>
                       [{proj?.name ?? '未知项目'}]
                     </span>
-                    <span className={`badge ${s.engine}`}>{s.engine === 'agy' ? 'AGY' : 'CDX'}</span>
+                    <span className={`badge ${s.engine}`}>
+                      {s.engine === 'agy' ? 'AGY' : s.engine === 'codex' ? 'CDX' : 'WB'}
+                    </span>
                     <span className={`mobile-status-chip ${statusToneCls}`}>
                       {isWaiting ? '等审批' : isRunning ? '运行中' : isUnread ? '已完成未读' : STATUS_LABEL[s.status]}
                     </span>

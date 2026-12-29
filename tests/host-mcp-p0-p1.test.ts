@@ -688,7 +688,7 @@ describe('Patchbay Host MCP P0 + P1 capabilities, audit fixes & security', () =>
     const status = await callTool(callerEp, 'get_engine_status', { sessionId: parent.id })
     expect(status.isError).toBe(false)
     const engines = status.payload.engines as Array<{ engine: string; models: unknown[]; quota: unknown }>
-    expect(engines.map((e) => e.engine)).toEqual(['agy', 'codex'])
+    expect(engines.map((e) => e.engine)).toEqual(['agy', 'codex', 'workbuddy'])
     const usage = status.payload.sessionUsage as Record<string, unknown>
     expect(usage.inputTokens).toBe(1200)
     expect(usage.outputTokens).toBe(400)

@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3'
-import type { EngineId } from '@shared/events'
+import { isEngineId, type EngineId } from '@shared/events'
 import { mapUsageRecord, pad2, type UsageRecordRow } from '@shared/runtimeGuards'
 import type {
   UsageAnalyticsQuery,
@@ -99,6 +99,16 @@ export function resolveTrendBucket(
     const y = shifted.getUTCFullYear()
     const m = shifted.getUTCMonth()
     const day = shifted.getUTCDate()
+
+    if (granularity === 'hour') {
+      const hour = shifted.getUTCHours()
+      const shiftedHourUtcMs = Date.UTC(y, m, day, hour, 0, 0, 0)
+      return {
+        bucketKey: `${y}-${pad2(m + 1)}-${pad2(day)} ${pad2(hour)}:00`,
+        bucketStartTs: shiftedHourUtcMs + offsetMs
+      }
+    }
+
     const shiftedMidnightUtcMs = Date.UTC(y, m, day, 0, 0, 0, 0)
 
     if (granularity === 'day') {
@@ -124,6 +134,15 @@ export function resolveTrendBucket(
   }
 
   const d = new Date(timestampMs)
+
+  if (granularity === 'hour') {
+    const localHour = new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), 0, 0, 0)
+    return {
+      bucketKey: `${localHour.getFullYear()}-${pad2(localHour.getMonth() + 1)}-${pad2(localHour.getDate())} ${pad2(localHour.getHours())}:00`,
+      bucketStartTs: localHour.getTime()
+    }
+  }
+
   const localMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0)
 
   if (granularity === 'day') {
@@ -163,6 +182,87 @@ export function resolveTrendBucket(
     bucketKey: `${isoYear}-W${pad2(weekNum)}`,
     bucketStartTs: monday.getTime()
   }
+}
+
+const MAX_CONTINUOUS_FILL_BUCKETS = 400
+
+function createZeroTrendBucket(bucketKey: string, bucketStartTs: number): UsageTrendBucket {
+  return {
+    bucketKey,
+    bucketStartTs,
+    turnCount: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedReadTokens: 0,
+    cachedWriteTokens: 0,
+    reasoningTokens: 0,
+    totalTokens: 0,
+    cacheHitRate: 0,
+    avgDurationMs: null
+  }
+}
+
+/**
+ * Zero-fills continuous time buckets across `[fromTs, toTs]` (up to 400 buckets) so
+ * single-day hourly curves always span `00:00..23:00` and multi-day curves never skip quiet days.
+ */
+export function fillContinuousTrendBuckets(
+  buckets: ReadonlyArray<UsageTrendBucket>,
+  options: {
+    fromTs: number | null
+    toTs: number | null
+    granularity: UsageTimeGranularity
+    tzOffsetMinutes?: number | null
+  }
+): UsageTrendBucket[] {
+  const { fromTs, toTs, granularity, tzOffsetMinutes } = options
+  if (fromTs === null || toTs === null || fromTs > toTs) {
+    return [...buckets].sort((a, b) => a.bucketStartTs - b.bucketStartTs)
+  }
+
+  const byKey = new Map<string, UsageTrendBucket>()
+  for (const b of buckets) {
+    byKey.set(b.bucketKey, b)
+  }
+
+  const startBucket = resolveTrendBucket(fromTs, granularity, tzOffsetMinutes)
+  const endBucket = resolveTrendBucket(toTs, granularity, tzOffsetMinutes)
+  const stepMs =
+    granularity === 'hour' ? 3_600_000 : granularity === 'week' ? 604_800_000 : 86_400_000
+  const approxCount = Math.floor((endBucket.bucketStartTs - startBucket.bucketStartTs) / stepMs) + 1
+  if (approxCount <= 0 || approxCount > MAX_CONTINUOUS_FILL_BUCKETS) {
+    return [...buckets].sort((a, b) => a.bucketStartTs - b.bucketStartTs)
+  }
+
+  const seeded = new Map<string, UsageTrendBucket>()
+  // Step using noon/mid-bucket probe so DST transitions never duplicate or skip a local calendar day
+  const probeOffsetMs = granularity === 'hour' ? 1_800_000 : 43_200_000
+  let cursorTs = startBucket.bucketStartTs
+  let guard = 0
+  while (cursorTs <= endBucket.bucketStartTs && guard < MAX_CONTINUOUS_FILL_BUCKETS) {
+    guard += 1
+    const resolved = resolveTrendBucket(cursorTs, granularity, tzOffsetMinutes)
+    if (!seeded.has(resolved.bucketKey)) {
+      seeded.set(
+        resolved.bucketKey,
+        byKey.get(resolved.bucketKey) ??
+          createZeroTrendBucket(resolved.bucketKey, resolved.bucketStartTs)
+      )
+    }
+    const nextProbe = resolveTrendBucket(
+      resolved.bucketStartTs + stepMs + (granularity === 'hour' ? 0 : probeOffsetMs),
+      granularity,
+      tzOffsetMinutes
+    )
+    if (nextProbe.bucketStartTs <= resolved.bucketStartTs) break
+    cursorTs = nextProbe.bucketStartTs
+  }
+  // Ensure any existing buckets outside/on boundary are preserved
+  for (const [k, b] of byKey.entries()) {
+    if (!seeded.has(k)) seeded.set(k, b)
+  }
+
+  return [...seeded.values()].sort((a, b) => a.bucketStartTs - b.bucketStartTs)
 }
 
 export function escapeCsvCell(value: unknown): string {
@@ -216,10 +316,11 @@ function normalizeQuery(query?: UsageAnalyticsQuery): NormalizedUsageQuery {
   const sessionId =
     typeof query?.sessionId === 'string' && query.sessionId.trim() ? query.sessionId.trim() : null
   const engine: EngineId | null =
-    query?.engine === 'agy' || query?.engine === 'codex' ? query.engine : null
+    isEngineId(query?.engine) ? query.engine : null
   const model =
     typeof query?.model === 'string' && query.model.trim() ? query.model.trim() : null
-  const granularity: UsageTimeGranularity = query?.granularity === 'week' ? 'week' : 'day'
+  const granularity: UsageTimeGranularity =
+    query?.granularity === 'hour' || query?.granularity === 'week' ? query.granularity : 'day'
   const tzOffsetMinutes =
     typeof query?.tzOffsetMinutes === 'number' &&
     Number.isFinite(query.tzOffsetMinutes) &&
@@ -418,11 +519,20 @@ export class UsageAnalyticsService {
       )
       .all(...params) as TrendSourceRow[]
 
-    const trend = this.buildTrendBuckets(
+    const rawTrend = this.buildTrendBuckets(
       trendRows,
       normalized.granularity,
       normalized.tzOffsetMinutes
     )
+    const trend =
+      normalized.fromTs !== null && normalized.toTs !== null && rawTrend.length > 0
+        ? fillContinuousTrendBuckets(rawTrend, {
+            fromTs: normalized.fromTs,
+            toTs: normalized.toTs,
+            granularity: normalized.granularity,
+            tzOffsetMinutes: normalized.tzOffsetMinutes
+          })
+        : rawTrend
 
     const offset = (normalized.page - 1) * normalized.pageSize
     const recordRows = this.db

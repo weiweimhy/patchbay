@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import type { EventEnvelope } from '@shared/events'
+import { isEngineId, type EventEnvelope } from '@shared/events'
+import { getEngineShortLabel } from './engineLabels'
 import type { ChatSessionReference, StagedAttachment } from '@shared/types'
 import { resolveBrowserStorage } from './browserStorage'
 import {
@@ -213,7 +214,7 @@ function sanitizeQueueSessionRefs(
     const rec = entry as Record<string, unknown>
     const sessionId = typeof rec.sessionId === 'string' ? rec.sessionId.trim() : ''
     const title = typeof rec.title === 'string' ? rec.title.trim() : ''
-    const engine = rec.engine === 'agy' || rec.engine === 'codex' ? rec.engine : null
+    const engine = isEngineId(rec.engine) ? rec.engine : null
     const projectId = typeof rec.projectId === 'string' ? rec.projectId.trim() : ''
     const projectName =
       typeof rec.projectName === 'string' && rec.projectName.trim()
@@ -225,7 +226,7 @@ function sanitizeQueueSessionRefs(
     seen.add(sessionId)
     out.push({
       sessionId,
-      title: (title || (engine === 'agy' ? 'AGY 会话' : 'Codex 会话')).slice(0, 200),
+      title: (title || `${getEngineShortLabel(engine)} 会话`).slice(0, 200),
       engine,
       projectId,
       ...(projectName ? { projectName } : {})

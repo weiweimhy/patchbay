@@ -1,3 +1,4 @@
+import { getEngineDisplayName, getEngineShortLabel } from './engineLabels'
 import type { EngineId } from '@shared/events'
 import { SIDE_CHAT_INTERNAL_TAG } from '@shared/sessionTags'
 import {
@@ -375,7 +376,7 @@ export function buildAtMentionItems(input: BuildAtMentionItemsInput): AtMentionI
       if (!q && (!isSameProject || isArchived)) continue
       const projectName = projectNameById?.get(s.projectId)
       const visibleTags = tags.filter((t) => t !== SIDE_CHAT_INTERNAL_TAG)
-      const engLabel = s.engine === 'agy' ? 'AGY' : 'Codex'
+      const engLabel = getEngineShortLabel(s.engine)
       const title = s.title?.trim() || `${engLabel} 会话`
       const keywords = [
         'chat',
@@ -584,7 +585,7 @@ export function buildSlashPaletteItems(input: {
   promptTemplates?: readonly PromptTemplate[]
 }): SlashPaletteItem[] {
   const q = input.query.trim().toLowerCase()
-  const engineSectionLabel = input.engine === 'agy' ? 'Antigravity 命令' : 'Codex 命令'
+  const engineSectionLabel = `${getEngineDisplayName(input.engine)} 命令`
 
   interface ScoredBucket {
     sectionId: SlashPaletteItem['sectionId']

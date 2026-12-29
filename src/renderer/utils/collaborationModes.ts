@@ -121,7 +121,22 @@ export function getCollaborationModesForEngine(
   engine: EngineId,
   availableCommands?: readonly EngineCommandOption[] | null
 ): CollaborationModeOption[] {
-  const baseModes = engine === 'agy' ? AGY_NATIVE_MODES : CODEX_NATIVE_MODES
+  const baseModes =
+    engine === 'agy'
+      ? AGY_NATIVE_MODES
+      : engine === 'codex'
+        ? CODEX_NATIVE_MODES
+        : [
+            {
+              id: 'plan',
+              command: '/plan',
+              label: '规划',
+              title: '先规划再执行',
+              description: '只读分析代码并输出实施计划，确认后再改动文件',
+              badge: '/plan',
+              icon: 'plan' as const
+            }
+          ]
   const liveByName = new Map<string, EngineCommandOption>()
   for (const cmd of availableCommands ?? []) {
     const normalized = cmd.name.trim().replace(/^\/+/, '').toLowerCase()

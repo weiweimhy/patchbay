@@ -13,7 +13,7 @@ export interface ProbeReadinessSummary {
   hasAnyAgent: boolean
   hasVcs: boolean
   recommendedEngine: EngineId
-  missingAgents: Array<'agy' | 'codex'>
+  missingAgents: EngineId[]
   missingOptional: Array<'git' | 'svn'>
 }
 
@@ -53,20 +53,24 @@ export function summarizeProbeReadiness(probe: EnvironmentProbeResult | null): P
   if (!probe) {
     return {
       readyCount: 0,
-      totalCount: 4,
+      totalCount: 5,
       hasAnyAgent: false,
       hasVcs: false,
       recommendedEngine: 'agy',
-      missingAgents: ['agy', 'codex'],
+      missingAgents: ['agy', 'codex', 'workbuddy'],
       missingOptional: ['git', 'svn']
     }
   }
 
-  const items = [probe.agy, probe.codex, probe.git, probe.svn]
+  const wbProbe = probe.workbuddy
+  const items = wbProbe
+    ? [probe.agy, probe.codex, wbProbe, probe.git, probe.svn]
+    : [probe.agy, probe.codex, probe.git, probe.svn]
   const readyCount = items.filter((item) => item.available).length
-  const missingAgents: Array<'agy' | 'codex'> = []
+  const missingAgents: EngineId[] = []
   if (!probe.agy.available) missingAgents.push('agy')
   if (!probe.codex.available) missingAgents.push('codex')
+  if (wbProbe && !wbProbe.available) missingAgents.push('workbuddy')
 
   const missingOptional: Array<'git' | 'svn'> = []
   if (!probe.git.available) missingOptional.push('git')
@@ -76,12 +80,14 @@ export function summarizeProbeReadiness(probe: EnvironmentProbeResult | null): P
     ? 'agy'
     : probe.codex.available
       ? 'codex'
-      : 'agy'
+      : wbProbe?.available
+        ? 'workbuddy'
+        : 'agy'
 
   return {
     readyCount,
     totalCount: items.length,
-    hasAnyAgent: probe.agy.available || probe.codex.available,
+    hasAnyAgent: probe.agy.available || probe.codex.available || Boolean(wbProbe?.available),
     hasVcs: probe.git.available || probe.svn.available,
     recommendedEngine,
     missingAgents,
@@ -111,6 +117,16 @@ export function getCliInstallHint(name: CliProbeItem['name']): CliInstallHint {
           { label: '登录认证', command: 'codex login' }
         ]
       }
+    case 'workbuddy':
+      return {
+        title: 'WorkBuddy / CodeBuddy CLI (codebuddy)',
+        required: false,
+        hint: '安装官方 @tencent-ai/codebuddy-code 并在终端运行 codebuddy 完成登录，即可通过原生 ACP 接入 WorkBuddy 会话（亦兼容 WorkBuddy 桌面端内置 CLI）。',
+        commands: [
+          { label: '全局安装', command: 'npm install -g @tencent-ai/codebuddy-code' },
+          { label: '交互登录', command: 'codebuddy' }
+        ]
+      }
     case 'git':
       return {
         title: 'Git CLI (git)',
@@ -136,6 +152,7 @@ export function resolveOnboardingDefaultEngine(
 ): EngineId {
   if (!probe) return preferred
   if (preferred === 'codex' && probe.codex.available) return 'codex'
+  if (preferred === 'workbuddy' && probe.workbuddy?.available) return 'workbuddy'
   if (preferred === 'agy' && probe.agy.available) return 'agy'
   return summarizeProbeReadiness(probe).recommendedEngine
 }

@@ -504,7 +504,8 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
             {msg.referencedSessions && msg.referencedSessions.length > 0 && (
               <div className="msg-user-session-refs" aria-label="引用的历史对话">
                 {msg.referencedSessions.map((ref) => {
-                  const engLabel = ref.engine === 'agy' ? 'AGY' : 'Codex'
+                  const engLabel =
+                    ref.engine === 'agy' ? 'AGY' : ref.engine === 'codex' ? 'Codex' : 'WorkBuddy'
                   const tip = ref.projectName
                     ? `点击跳转至引用对话：${ref.title}（${ref.projectName} · ${engLabel}）`
                     : `点击跳转至引用对话：${ref.title}（${engLabel}）`
@@ -630,7 +631,11 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = memo(
                 <Bot size={12} />
               </span>
               <strong style={{ color: 'var(--text-0)', fontSize: 12 }}>
-                {engine === 'agy' ? 'Antigravity' : 'Codex'}
+                {engine === 'agy'
+                  ? 'Antigravity'
+                  : engine === 'codex'
+                    ? 'Codex'
+                    : 'WorkBuddy'}
               </strong>
               <span>{timeLabel}</span>
               {typeof msg.durationMs === 'number' && msg.durationMs > 0 && (

@@ -273,6 +273,11 @@ export class AgyQuotaService {
     this.dispose()
   }
 
+  clearCache(): void {
+    this.cached = null
+    this.probeSeq += 1
+  }
+
   getCached(): RateLimitInfo | null {
     const hit = this.getCachedWithMeta()
     return hit ? cloneRateLimitInfo(hit.rateLimit) : null

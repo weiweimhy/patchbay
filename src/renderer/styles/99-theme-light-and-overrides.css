@@ -203,6 +203,12 @@ body.app-window-hidden *::after {
   color: var(--tone-success-text);
 }
 
+:root[data-theme='light'] .pill-engine.workbuddy,
+:root[data-theme='light'] .badge.workbuddy {
+  background: rgba(2, 132, 199, 0.12);
+  color: #0284c7;
+}
+
 :root[data-theme='light'] .badge.danger {
   background: var(--tone-danger-bg);
   color: var(--tone-danger-text);

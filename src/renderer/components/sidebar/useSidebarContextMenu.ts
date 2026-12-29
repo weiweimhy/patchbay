@@ -150,7 +150,7 @@ export interface UseSidebarContextMenuParams {
     id: string,
     patch: {
       name?: string
-      defaultEngine?: 'agy' | 'codex'
+      defaultEngine?: 'agy' | 'codex' | 'workbuddy'
       defaultMode?: UnifiedMode | null
     }
   ) => Promise<void>
@@ -581,6 +581,22 @@ export function useSidebarContextMenu(params: UseSidebarContextMenuParams) {
               cur.reportActionError('更新默认引擎失败', err)
             }
           }
+        },
+        {
+          id: 'proj-engine-workbuddy',
+          label: 'WorkBuddy (codebuddy)',
+          checked: project.defaultEngine === 'workbuddy',
+          disabled: !caps.canManageHostProjects,
+          disabledReason: caps.hostProjectsReason ?? undefined,
+          onSelect: async () => {
+            try {
+              cur.clearLocalError()
+              await cur.updateProject(project.id, { defaultEngine: 'workbuddy' })
+              pushToast({ tone: 'success', message: `已将「${project.name}」默认引擎设为 WorkBuddy` })
+            } catch (err) {
+              cur.reportActionError('更新默认引擎失败', err)
+            }
+          }
         }
       ]
 
@@ -718,7 +734,12 @@ export function useSidebarContextMenu(params: UseSidebarContextMenuParams) {
           id: 'proj-default-engine',
           label: '更改默认引擎',
           icon: menuIcon(Sparkles),
-          hint: project.defaultEngine === 'agy' ? 'AGY' : 'CDX',
+          hint:
+            project.defaultEngine === 'agy'
+              ? 'AGY'
+              : project.defaultEngine === 'codex'
+                ? 'CDX'
+                : 'WB',
           disabled: !caps.canManageHostProjects,
           disabledReason: caps.hostProjectsReason ?? undefined,
           children: engineChildren

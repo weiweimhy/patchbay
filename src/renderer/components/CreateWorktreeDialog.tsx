@@ -497,6 +497,7 @@ export const CreateWorktreeDialog: React.FC<CreateWorktreeDialogProps> = ({
                 >
                   <option value="agy">Antigravity (AGY)</option>
                   <option value="codex">Codex (app-server)</option>
+                  <option value="workbuddy">WorkBuddy (codebuddy --acp)</option>
                 </select>
               </label>
             </div>

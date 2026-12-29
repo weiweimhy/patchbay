@@ -90,7 +90,11 @@ export function resolveInitialQuickLaunchPrefs(input: {
   let engine: EngineId = preferredEngine
   if (input.probe) {
     const preferredAvailable =
-      preferredEngine === 'agy' ? input.probe.agy.available : input.probe.codex.available
+      preferredEngine === 'agy'
+        ? input.probe.agy.available
+        : preferredEngine === 'codex'
+          ? input.probe.codex.available
+          : Boolean(input.probe.workbuddy?.available)
     if (!preferredAvailable) {
       const readiness = summarizeProbeReadiness(input.probe)
       if (readiness.hasAnyAgent) {
