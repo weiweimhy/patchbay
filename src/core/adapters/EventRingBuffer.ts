@@ -171,14 +171,14 @@ export class EventRingBuffer {
     const oldestSeq = this.bufferBySession.get(sessionId)?.entries[0]?.envelope.seq ?? null
     const latestSeq = this.getLastSeq(sessionId)
     const restoreWatermark = this.clearAllWatermarkBySession.get(sessionId) ?? 0
+    const crossedRestoreBoundary = restoreWatermark > 0 && afterSeq <= restoreWatermark
     return {
       events: this.replayAfter(sessionId, afterSeq),
       oldestSeq,
       latestSeq,
       truncated:
-        oldestSeq === null
-          ? latestSeq > 0 && (afterSeq < latestSeq || afterSeq <= restoreWatermark)
-          : afterSeq < oldestSeq - 1
+        crossedRestoreBoundary ||
+        (oldestSeq === null ? latestSeq > 0 && afterSeq < latestSeq : afterSeq < oldestSeq - 1)
     }
   }
 

@@ -142,6 +142,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
   private readonly ensuringSessions = new Map<string, Promise<string>>()
   private readonly compactingSessions = new Set<string>()
   private readonly compactingPromises = new Map<string, Promise<unknown>>()
+  private readonly inFlightOps = new Map<string, number>()
   private readonly closedGenerations = new Map<string, number>()
   private readonly abortRequested = new Set<string>()
   private readonly promptSeq = new Map<string, number>()
@@ -161,20 +162,37 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
       now: options.idleClock,
       sharedPool: options.sharedIdlePool,
       listSessionIds: () => this.sessions.keys(),
-      isProtected: (sessionId) => {
-        if (this.ensuringSessions.has(sessionId) || this.compactingSessions.has(sessionId)) {
-          return true
-        }
-        const rt = this.sessions.get(sessionId)
-        return Boolean(rt && (rt.hasActiveTurn || rt.approvals.size > 0))
-      },
+      isProtected: (sessionId) => this.isSessionProtectedFromEviction(sessionId),
       onEvict: (sessionId) => {
-        if (this.ensuringSessions.has(sessionId) || this.compactingSessions.has(sessionId)) return
-        const rt = this.sessions.get(sessionId)
-        if (!rt || rt.hasActiveTurn || rt.approvals.size > 0) return
+        if (this.isSessionProtectedFromEviction(sessionId)) return
         void this.closeSessionInternal(sessionId, true).catch(() => {})
       }
     })
+  }
+
+  private beginInFlightOp(sessionId: string): () => void {
+    this.inFlightOps.set(sessionId, (this.inFlightOps.get(sessionId) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const next = (this.inFlightOps.get(sessionId) ?? 1) - 1
+      if (next <= 0) this.inFlightOps.delete(sessionId)
+      else this.inFlightOps.set(sessionId, next)
+    }
+  }
+
+  private isSessionProtectedFromEviction(sessionId: string): boolean {
+    if (
+      this.ensuringSessions.has(sessionId) ||
+      this.startingClients.has(sessionId) ||
+      this.compactingSessions.has(sessionId) ||
+      (this.inFlightOps.get(sessionId) ?? 0) > 0
+    ) {
+      return true
+    }
+    const rt = this.sessions.get(sessionId)
+    return Boolean(rt && (rt.hasActiveTurn || rt.approvals.size > 0))
   }
 
   getRuntimeStats(): { liveSessions: number; activeTurns: number; liveClients: number } {
@@ -262,6 +280,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     params: AgentStartSessionParams & { requireResume?: boolean }
   ): boolean {
     if (!existing || !existing.client.isRunning()) return false
+    if (existing.hasActiveTurn || existing.abortTimer) return false
     const wantTurbo = params.mode === 'turbo'
     if (existing.turboProcess !== wantTurbo) return false
     if (normalizeWorktreePathKey(existing.cwd) !== normalizeWorktreePathKey(params.cwd)) {
@@ -336,6 +355,7 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
           this.idleReaper.sweep(params.sessionId)
         }
       })
+    initPromise.catch(() => {})
     this.ensuringSessions.set(params.sessionId, initPromise)
     return initPromise
   }
@@ -997,91 +1017,107 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     const effectiveMode: UnifiedMode =
       forceApprovalRequested && params.mode === 'turbo' ? 'approve-edits' : params.mode
 
-    // Strict single-turn isolation: if a prior turn is still stuck on an existing runtime,
+    // Strict single-turn isolation: if a prior turn is still stuck or awaiting abort grace-kill,
     // terminate that process before starting the new turn so stale callbacks/events cannot bleed in.
-    const existingBefore = this.sessions.get(params.sessionId)
-    if (existingBefore && existingBefore.hasActiveTurn) {
-      await this.closeSessionInternal(params.sessionId, true)
+    const { model: resolvedModel, thoughtLevel: resolvedThoughtLevel } =
+      resolveAdapterModelAndEffort(params.model, params.thoughtLevel)
+    const endPrepOp = this.beginInFlightOp(params.sessionId)
+    let runtime: WorkBuddySessionRuntime | undefined
+    try {
+      const existingBefore = this.sessions.get(params.sessionId)
+      if (existingBefore && (existingBefore.hasActiveTurn || existingBefore.abortTimer)) {
+        await this.closeSessionInternal(params.sessionId, true)
+        if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
+          return
+        }
+      }
+
+      try {
+        await this.ensureSession(
+          {
+            sessionId: params.sessionId,
+            cwd: params.cwd,
+            mode: effectiveMode,
+            model: params.model,
+            thoughtLevel: params.thoughtLevel,
+            externalSessionId: params.externalSessionId
+          },
+          callbacks
+        )
+      } catch (err) {
+        if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
+          return
+        }
+        throw err
+      }
+
       if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
         return
       }
-    }
 
-    await this.ensureSession(
-      {
-        sessionId: params.sessionId,
-        cwd: params.cwd,
-        mode: effectiveMode,
-        model: params.model,
-        thoughtLevel: params.thoughtLevel,
-        externalSessionId: params.externalSessionId
-      },
-      callbacks
-    )
-
-    if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
-      return
-    }
-
-    let runtime = this.sessions.get(params.sessionId)
-    if (!runtime || !runtime.client.isRunning()) {
-      throw new Error('WorkBuddy session is not running')
-    }
-
-    if (runtime.hasActiveTurn) {
-      await this.closeSessionInternal(params.sessionId, true)
-      if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) return
-      await this.ensureSession(
-        {
-          sessionId: params.sessionId,
-          cwd: params.cwd,
-          mode: effectiveMode,
-          model: params.model,
-          thoughtLevel: params.thoughtLevel,
-          externalSessionId: params.externalSessionId
-        },
-        callbacks
-      )
-      if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) return
       runtime = this.sessions.get(params.sessionId)
       if (!runtime || !runtime.client.isRunning()) {
         throw new Error('WorkBuddy session is not running')
       }
-    }
 
-    if (runtime.mode !== effectiveMode || runtime.turboProcess !== (effectiveMode === 'turbo')) {
-      runtime = await this.ensureRuntimeModeEnforced(params.sessionId, effectiveMode, callbacks)
+      if (runtime.hasActiveTurn || runtime.abortTimer) {
+        await this.closeSessionInternal(params.sessionId, true)
+        if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) return
+        await this.ensureSession(
+          {
+            sessionId: params.sessionId,
+            cwd: params.cwd,
+            mode: effectiveMode,
+            model: params.model,
+            thoughtLevel: params.thoughtLevel,
+            externalSessionId: params.externalSessionId
+          },
+          callbacks
+        )
+        if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) return
+        runtime = this.sessions.get(params.sessionId)
+        if (!runtime || !runtime.client.isRunning()) {
+          throw new Error('WorkBuddy session is not running')
+        }
+      }
+
+      if (runtime.mode !== effectiveMode || runtime.turboProcess !== (effectiveMode === 'turbo')) {
+        runtime = await this.ensureRuntimeModeEnforced(params.sessionId, effectiveMode, callbacks)
+        if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
+          return
+        }
+      }
+
+      if (resolvedModel && resolvedModel !== runtime.confirmedModel) {
+        await this.applyModelToRuntime(runtime, resolvedModel)
+        if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
+          return
+        }
+      }
+      if (resolvedThoughtLevel && resolvedThoughtLevel !== runtime.confirmedThoughtLevel) {
+        await this.applyThoughtLevelToRuntime(runtime, resolvedThoughtLevel)
+        if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
+          return
+        }
+      }
+
       if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
         return
       }
-    }
-
-    const { model: resolvedModel, thoughtLevel: resolvedThoughtLevel } =
-      resolveAdapterModelAndEffort(params.model, params.thoughtLevel)
-    if (resolvedModel && resolvedModel !== runtime.confirmedModel) {
-      await this.applyModelToRuntime(runtime, resolvedModel)
-      if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
-        return
+      if (!runtime.client.isRunning()) {
+        throw new Error('WorkBuddy session exited before prompt dispatch')
       }
-    }
-    if (resolvedThoughtLevel && resolvedThoughtLevel !== runtime.confirmedThoughtLevel) {
-      await this.applyThoughtLevelToRuntime(runtime, resolvedThoughtLevel)
-      if (this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
-        return
-      }
-    }
 
-    if (!runtime.client.isRunning() || this.isPromptAbortedOrSuperseded(params.sessionId, mySeq)) {
-      return
+      runtime.callbacks = callbacks
+      runtime.terminalErrorEmitted = false
+      runtime.hasActiveTurn = true
+      runtime.activeTurnSeq = mySeq
+      runtime.activeTurnForceApproval = params.forceApproval === true
+      runtime.toolMutations.clear()
+      this.idleReaper.touch(params.sessionId)
+    } finally {
+      endPrepOp()
     }
-
-    runtime.callbacks = callbacks
-    runtime.terminalErrorEmitted = false
-    runtime.hasActiveTurn = true
-    runtime.activeTurnSeq = mySeq
-    runtime.activeTurnForceApproval = params.forceApproval === true
-    runtime.toolMutations.clear()
-    this.idleReaper.touch(params.sessionId)
 
     const turnId = `wb-turn-${crypto.randomUUID()}`
     callbacks.onEvent(params.sessionId, { type: 'turn.started', turnId })
@@ -1625,7 +1661,23 @@ export class WorkBuddyAcpAdapter implements IAgentAdapter {
     this.abortedUpToSeq.set(sessionId, Math.max(this.abortedUpToSeq.get(sessionId) ?? 0, curSeq))
 
     const runtime = this.sessions.get(sessionId)
-    if (!runtime) return
+    if (!runtime) {
+      const starting = this.startingClients.get(sessionId)
+      const inFlightEnsure = this.ensuringSessions.get(sessionId)
+      if (starting || inFlightEnsure) {
+        this.closedGenerations.set(sessionId, (this.closedGenerations.get(sessionId) ?? 0) + 1)
+        if (inFlightEnsure) {
+          inFlightEnsure.catch(() => {})
+          this.ensuringSessions.delete(sessionId)
+        }
+        if (starting) {
+          this.startingClients.delete(sessionId)
+          this.clients.delete(starting)
+          await starting.kill().catch(() => {})
+        }
+      }
+      return
+    }
     this.cancelPendingApprovals(runtime)
     if (!runtime.client.isRunning()) return
 

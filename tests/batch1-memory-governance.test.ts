@@ -603,8 +603,8 @@ describe('Batch 1 Memory Governance', () => {
       // 2. Aborted turn: payload cleared AND late billable usage within deadline is still recorded
       mode = 'abort'
       const p2 = core.sendPrompt({ sessionId: session.id, text: 'second prompt' })
-      // Wait for fakeAdapter to start streaming
-      await new Promise((r) => setTimeout(r, 20))
+      // Wait deterministically until fakeAdapter starts streaming Turn 2 and registers abortResolve
+      await vi.waitFor(() => expect(abortResolve).not.toBeNull())
       await core.abortTurn(session.id)
       await p2
 

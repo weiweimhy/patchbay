@@ -95,10 +95,13 @@ describe('G4.1 PatchbayCore collaborator split (TurnExecutionService & ApprovalP
     expect(fs.existsSync(approvalFile)).toBe(true)
 
     const publicMethods = collectPublicMethodNames(coreFile, 'PatchbayCore')
-    expect(publicMethods).toHaveLength(163)
+    expect(publicMethods).toHaveLength(171)
     expect(publicMethods).toContain('writeProjectFile')
     expect(publicMethods).toContain('getOrchestrationTree')
     expect(publicMethods).toContain('startRunbookRun')
+    expect(publicMethods).toContain('diagnoseRemoteConnectivity')
+    expect(publicMethods).toContain('getEngineAuthStatus')
+    expect(publicMethods).toContain('reloadEngineRuntime')
 
     // Verify all delegated turn & approval facade methods remain public on PatchbayCore
     for (const required of [

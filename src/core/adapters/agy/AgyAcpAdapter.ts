@@ -274,6 +274,19 @@ export class AgyAcpAdapter implements IAgentAdapter {
     return cfg && cfg.options.length > 0 ? [...cfg.options] : undefined
   }
 
+  private canReuseRuntime(
+    existing: AgySessionRuntime | undefined,
+    wantTurbo: boolean
+  ): boolean {
+    return Boolean(
+      existing &&
+        existing.client.isRunning() &&
+        existing.turboProcess === wantTurbo &&
+        !existing.hasActiveTurn &&
+        !existing.abortTimer
+    )
+  }
+
   async ensureSession(
     params: AgentStartSessionParams & { requireResume?: boolean },
     callbacks: AgentAdapterCallbacks
@@ -283,7 +296,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
     }
     const wantTurbo = params.mode === 'turbo'
     const existing = this.sessions.get(params.sessionId)
-    if (existing && existing.client.isRunning() && existing.turboProcess === wantTurbo) {
+    if (existing && this.canReuseRuntime(existing, wantTurbo)) {
       existing.callbacks = callbacks
       this.idleReaper.touch(params.sessionId)
       return existing.externalSessionId
@@ -306,6 +319,9 @@ export class AgyAcpAdapter implements IAgentAdapter {
         this.idleReaper.sweep(params.sessionId)
       }
     })
+    // Observe rejection internally so cancelling/detaching an in-flight startup never surfaces
+    // as an unhandled rejection while still propagating the rejection to direct awaiters.
+    initPromise.catch(() => {})
     this.ensuringSessions.set(params.sessionId, initPromise)
     return initPromise
   }
@@ -325,7 +341,7 @@ export class AgyAcpAdapter implements IAgentAdapter {
       throw new Error('AgyAcpAdapter closed or disposed before session start')
     }
     if (existing && existing.client.isRunning()) {
-      if (existing.turboProcess === wantTurbo) {
+      if (this.canReuseRuntime(existing, wantTurbo)) {
         existing.callbacks = callbacks
         return existing.externalSessionId
       }
@@ -689,30 +705,46 @@ export class AgyAcpAdapter implements IAgentAdapter {
     const modeSeqBeforeEnsure = this.modeUpdateSeq.get(params.sessionId) ?? 0
     const { model: resolvedModel, thoughtLevel: resolvedThoughtLevel } =
       resolveAdapterModelAndEffort(params.model, params.thoughtLevel)
-    const preExistingRuntime = this.sessions.get(params.sessionId)
-    try {
-      await this.ensureSession(
-        {
-          sessionId: params.sessionId,
-          cwd: params.cwd,
-          mode: params.mode,
-          model: resolvedModel,
-          thoughtLevel: resolvedThoughtLevel,
-          externalSessionId: params.externalSessionId
-        },
-        callbacks
-      )
-    } catch (err) {
-      if (this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)) return
-      throw err
+    const endPrepOp = this.beginInFlightOp(params.sessionId)
+    let prepReleased = false
+    const releasePrepOp = (): void => {
+      if (!prepReleased) {
+        prepReleased = true
+        endPrepOp()
+      }
     }
-    if (this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)) return
-    this.assertPromptNotClosed(params.sessionId, myPromptSeq)
-    let runtime = this.sessions.get(params.sessionId)
-    if (!runtime) throw new Error('agy session runtime missing after initialization')
-    this.clearAbortTimer(runtime)
-    runtime.callbacks = callbacks
-    let reusedExistingRuntime = Boolean(preExistingRuntime && runtime === preExistingRuntime)
+    let runtime: AgySessionRuntime | undefined
+    let reusedExistingRuntime = false
+    try {
+      const preExistingRuntime = this.sessions.get(params.sessionId)
+      try {
+        await this.ensureSession(
+          {
+            sessionId: params.sessionId,
+            cwd: params.cwd,
+            mode: params.mode,
+            model: resolvedModel,
+            thoughtLevel: resolvedThoughtLevel,
+            externalSessionId: params.externalSessionId
+          },
+          callbacks
+        )
+      } catch (err) {
+        if (this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)) return
+        throw err
+      }
+      if (this.isPromptAbortedOrSuperseded(params.sessionId, myPromptSeq)) return
+      this.assertPromptNotClosed(params.sessionId, myPromptSeq)
+      runtime = this.sessions.get(params.sessionId)
+      if (!runtime) throw new Error('agy session runtime missing after initialization')
+      this.clearAbortTimer(runtime)
+      runtime.callbacks = callbacks
+      runtime.hasActiveTurn = true
+      runtime.activeTurnSeq = myPromptSeq
+      reusedExistingRuntime = Boolean(preExistingRuntime && runtime === preExistingRuntime)
+    } finally {
+      releasePrepOp()
+    }
     const turnId = crypto.randomUUID()
     let turnStartedEmitted = false
     let pendingRecoveryWarning: string | null = null
@@ -1076,11 +1108,18 @@ export class AgyAcpAdapter implements IAgentAdapter {
     const runtime = this.sessions.get(sessionId)
     if (!runtime) {
       const starting = this.startingClients.get(sessionId)
-      if (starting) {
+      const inFlightEnsure = this.ensuringSessions.get(sessionId)
+      if (starting || inFlightEnsure) {
         this.closedGenerations.set(sessionId, (this.closedGenerations.get(sessionId) ?? 0) + 1)
-        this.startingClients.delete(sessionId)
-        this.clients.delete(starting)
-        await starting.kill().catch(() => {})
+        if (inFlightEnsure) {
+          inFlightEnsure.catch(() => {})
+          this.ensuringSessions.delete(sessionId)
+        }
+        if (starting) {
+          this.startingClients.delete(sessionId)
+          this.clients.delete(starting)
+          await starting.kill().catch(() => {})
+        }
       }
       return
     }

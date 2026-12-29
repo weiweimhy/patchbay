@@ -759,4 +759,55 @@ describe('PatchbayCore reloadEngineRuntime, RemotePolicyGuard & settings catalog
       true
     )
   })
+
+  it('skips sessions currently executing compactSession during reloadEngineRuntime', async () => {
+    const dataRoot = makeTempDir('patchbay-reload-compact-')
+    const repoDir = makeTempDir('patchbay-reload-compact-repo-')
+    let releaseCompact: (() => void) | undefined
+    const closeSpy = vi.fn(async () => {})
+
+    const fakeAgy: IAgentAdapter & { getTrackedSessionIds: () => string[] } = {
+      engine: 'agy',
+      getTrackedSessionIds: () => [session.id],
+      ensureSession: async () => 'ext-compact',
+      sendPrompt: async () => {},
+      respondApproval: async () => {},
+      setMode: async () => {},
+      abortTurn: async () => {},
+      compactSession: async () => {
+        await new Promise<void>((resolve) => {
+          releaseCompact = resolve
+        })
+        return { method: 'agy:/compact' }
+      },
+      closeSession: closeSpy,
+      disposeAll: async () => {}
+    }
+
+    const core = new PatchbayCore({
+      dataRoot,
+      inMemoryDb: true,
+      adapters: { agy: fakeAgy, codex: fakeAgy, workbuddy: fakeAgy }
+    })
+    const project = core.createProject({ name: 'CompactProj', rootPath: repoDir })
+    const session = core.createSession({ projectId: project.id, engine: 'agy', title: 'Compacting' })
+    try {
+      const compactPromise = core.triggerCompact(session.id)
+      // Wait deterministically until compactSession enters in-flight state
+      await vi.waitFor(() => expect(releaseCompact).toBeDefined())
+      const reloadRes = await core.reloadEngineRuntime({
+        engines: ['agy'],
+        refreshAuth: false,
+        refreshQuotas: false,
+        refreshModels: false
+      })
+      expect(closeSpy).not.toHaveBeenCalled()
+      expect(reloadRes.items[0]?.skippedActiveSessionIds).toContain(session.id)
+      releaseCompact?.()
+      await compactPromise
+    } finally {
+      releaseCompact?.()
+      await core.dispose()
+    }
+  })
 })

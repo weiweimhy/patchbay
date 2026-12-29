@@ -3,11 +3,16 @@ import type {
   ChatToolCallItem,
   EngineQuotaQueryOptions,
   EngineQuotaSnapshot,
+  PatchbaySettings,
+  RestoreBackupResult,
+  RestoreBackupSource,
+  Session,
   SessionSubagentsSnapshot,
   SubagentWorkItem
 } from '@shared/types'
 import type { IAgentAdapter } from '../adapters/types'
 import type { PatchbayRepository } from '../db/repositories'
+import { formatDiagnosticError, type DiagnosticLogger } from '../utils/DiagnosticLogger'
 import type { AgyQuotaService } from './AgyQuotaService'
 import { cloneRateLimitInfo } from './AgyQuotaService'
 import type { CodexQuotaService } from './CodexQuotaService'
@@ -197,4 +202,47 @@ export async function fetchEngineQuotasFromCore(deps: {
       rateLimit: snap.rateLimit ? cloneRateLimitInfo(snap.rateLimit) : null
     }
   })
+}
+
+export async function executeBackupRestoreFromCore(deps: {
+  source?: RestoreBackupSource
+  hasActiveWork: () => boolean
+  waitBackgroundIdle: () => Promise<void>
+  hasActiveRunbooks: () => boolean
+  listSessions: () => Session[]
+  restoreFromArchive: (source: RestoreBackupSource) => Promise<RestoreBackupResult>
+  onHotReloaded: (preRestoreSessions: Session[]) => Promise<void>
+  getSettings: () => PatchbaySettings
+  settingsListeners: ReadonlySet<(settings: PatchbaySettings) => void>
+  diagnostics: DiagnosticLogger
+}): Promise<RestoreBackupResult> {
+  const { source } = deps
+  if (!source || (!source.fileName && !source.filePath)) {
+    throw new Error('未指定待还原的备份文件。')
+  }
+  if (deps.hasActiveWork()) {
+    throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
+  }
+  await deps.waitBackgroundIdle()
+  if (deps.hasActiveRunbooks()) {
+    throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
+  }
+  const preRestoreSessions = deps.listSessions()
+  const result = await deps.restoreFromArchive(source)
+  if (result.hotReloaded) {
+    await deps.onHotReloaded(preRestoreSessions)
+    const refreshedSettings = deps.getSettings()
+    for (const listener of deps.settingsListeners) {
+      try {
+        listener(refreshedSettings)
+      } catch (err) {
+        deps.diagnostics.debugThrottled(
+          'core.settings-listener.error',
+          { phase: 'restore-backup', ...formatDiagnosticError(err) },
+          'core.settings-listener.error'
+        )
+      }
+    }
+  }
+  return result
 }

@@ -69,6 +69,7 @@ interface ActiveLoginHandle {
   child?: ChildProcess
   timeoutTimer?: NodeJS.Timeout
   urlQuietTimer?: NodeJS.Timeout
+  exitDrainTimer?: NodeJS.Timeout
   pendingUrlCandidate?: string | null
   authUrlLocked?: boolean
   outputBuffer: string
@@ -968,8 +969,14 @@ export class EngineAuthService {
       })
     })
 
-    child.once('exit', (code) => {
-      if (handle.settled) return
+    let exitFinalized = false
+    const settleFromExitCode = (code: number | null) => {
+      if (exitFinalized || handle.settled) return
+      exitFinalized = true
+      if (handle.exitDrainTimer) {
+        clearTimeout(handle.exitDrainTimer)
+        handle.exitDrainTimer = undefined
+      }
       if (code === 0) {
         this.clearCache('agy')
         this.onAuthChanged?.('agy')
@@ -984,6 +991,21 @@ export class EngineAuthService {
           )
         })
       }
+    }
+
+    child.once('close', (code) => {
+      settleFromExitCode(code)
+    })
+
+    child.once('exit', (code) => {
+      if (exitFinalized || handle.settled) return
+      // Allow stdout/stderr pipe buffers to drain before finalizing when 'close' arrives shortly
+      // after 'exit', while still settling promptly if stdio is inherited or mocked without 'close'.
+      handle.exitDrainTimer = setTimeout(() => {
+        handle.exitDrainTimer = undefined
+        settleFromExitCode(code)
+      }, 40)
+      handle.exitDrainTimer.unref?.()
     })
 
     // Give `agy login --no-browser` a brief window to print the official URL before returning
@@ -1034,6 +1056,10 @@ export class EngineAuthService {
     if (handle.urlQuietTimer) {
       clearTimeout(handle.urlQuietTimer)
       handle.urlQuietTimer = undefined
+    }
+    if (handle.exitDrainTimer) {
+      clearTimeout(handle.exitDrainTimer)
+      handle.exitDrainTimer = undefined
     }
     handle.pendingUrlCandidate = null
     handle.snapshot.status = status
@@ -1187,6 +1213,10 @@ export class EngineAuthService {
       if (handle.urlQuietTimer) {
         clearTimeout(handle.urlQuietTimer)
         handle.urlQuietTimer = undefined
+      }
+      if (handle.exitDrainTimer) {
+        clearTimeout(handle.exitDrainTimer)
+        handle.exitDrainTimer = undefined
       }
       handle.settled = true
       if (handle.codexClient) {

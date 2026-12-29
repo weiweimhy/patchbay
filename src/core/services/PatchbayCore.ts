@@ -1,15 +1,14 @@
 import crypto from 'node:crypto'
 import path from 'node:path'
-import {
-  isEngineId,
-  type EngineId,
-  type EventEnvelope,
-  type EventReplayResult,
-  type ModelOption,
-  type RateLimitInfo,
-  type TerminalEvent,
-  type UnifiedEvent,
-  type UnifiedMode
+import type {
+  EngineId,
+  EventEnvelope,
+  EventReplayResult,
+  ModelOption,
+  RateLimitInfo,
+  TerminalEvent,
+  UnifiedEvent,
+  UnifiedMode
 } from '@shared/events'
 import type { WorkspaceSnapshot } from '@shared/transport'
 import type {
@@ -47,7 +46,7 @@ import type {
   ForkSessionInput, ForkSessionResult, GlobalPlugin, GlobalPluginState, HandoffFileContent, HandoffFileMeta,
   InterruptedSessionRecoveryItem, ListOrchestrationTreesOptions, MarkdownExportOptions, MarkdownExportResult, OpenInExternalIdeInput,
   OpenInExternalIdeResult, OrchestrationTreeSnapshot, OrchestrationTreeSummary, PatchbaySettings, PinnedSkillBinding, Project, ProjectGroup, PruneWorktreesResult,
-  RebuildSearchIndexResult, ReloadEngineRuntimeInput, ReloadEngineRuntimeItem, ReloadEngineRuntimeResult,
+  RebuildSearchIndexResult, ReloadEngineRuntimeInput, ReloadEngineRuntimeResult,
   RelocateProjectOptions, RelocateProjectResult, RemoveApprovalRuleInput,
   RemoveWorktreeInput, RemoveWorktreeResult, RestoreBackupResult, RestoreBackupSource, RunbookRunRecord,
   RunbookTemplate, SaveRunbookInput, Session, SessionBatchAction,
@@ -102,6 +101,7 @@ import { createWorktreeRootResolver, GitWorktreeService, type WorktreeRootResolv
 import { VcsService } from '../vcs/VcsService'
 import { AgyQuotaService } from './AgyQuotaService'
 import {
+  executeBackupRestoreFromCore,
   fetchEngineQuotasFromCore,
   inspectSessionSubagentsFromCore,
   mergeModelOptionsWithThoughtLevels
@@ -110,6 +110,7 @@ import { mergeEngineQuotaRateLimit } from './engineQuotaMerge'
 import { ApprovalPolicyService } from './ApprovalPolicyService'
 import { CodexQuotaService } from './CodexQuotaService'
 import { EngineAuthService } from './EngineAuthService'
+import { EngineRuntimeReloadService } from './EngineRuntimeReloadService'
 import { AppUpdateService, type UpdateFetchFn } from './AppUpdateService'
 import type { AppInstallEnvironment, UpdateDownloadFetchFn } from './AppUpdateInstallerService'
 import { ComposerCatalogService } from './ComposerCatalogService'
@@ -231,6 +232,7 @@ export class PatchbayCore {
   private readonly turnExecution: TurnExecutionService
   private readonly sessionDiffCoordinator: SessionDiffCoordinator
   private readonly sessionLifecycle: SessionLifecycleService
+  private readonly engineReload: EngineRuntimeReloadService
   private readonly sessionListeners = new Set<(env: EventEnvelope) => void>()
   private readonly settingsListeners = new Set<(settings: PatchbaySettings) => void>()
   private readonly gatewayStatusListeners = new Set<(status: RemoteGatewayStatus) => void>()
@@ -616,6 +618,22 @@ export class PatchbayCore {
     this.sessionLifecycle.reconcileColdStartInterruptedSessions()
     this.sessionLifecycle.bootstrapSnoozeTimers()
 
+    this.engineReload = new EngineRuntimeReloadService({
+      adapters: this.adapters,
+      engineAuth: this.engineAuth,
+      listSessions: () => (this.dbClosed ? [] : this.repo.listSessions()),
+      isSessionBusy: (sid) => this.turnExecution.hasInFlightSessionWork(sid),
+      hasPendingApprovals: (sid) => this.approvalPolicy.getPendingApprovals(sid).length > 0,
+      clearSessionRuntimeCaches: (sid) => {
+        this.modelsBySession.delete(sid)
+        this.rateLimitBySession.delete(sid)
+      },
+      invalidateEngineCaches: (engine) => this.invalidateEngineCaches(engine),
+      getEngineQuotas: (opts) => this.getEngineQuotas(opts),
+      listEngineModels: (engine, opts) => this.listEngineModels(engine, opts),
+      now: this.nowFn
+    })
+
     this.orchestration = new OrchestrationTopologyService({
       repo: this.repo,
       messageStore: this.messageStore,
@@ -663,79 +681,35 @@ export class PatchbayCore {
 
   // ---------------- Event Subscriptions ----------------
 
-  subscribeSessionEvents(listener: (envelope: EventEnvelope) => void): () => void {
-    this.sessionListeners.add(listener)
-    return () => { this.sessionListeners.delete(listener) }
-  }
-
-  subscribeSettingsChanged(listener: (settings: PatchbaySettings) => void): () => void {
-    this.settingsListeners.add(listener)
-    return () => { this.settingsListeners.delete(listener) }
-  }
-
-  subscribeGatewayStatusChanged(listener: (status: RemoteGatewayStatus) => void): () => void {
-    this.gatewayStatusListeners.add(listener)
-    return () => { this.gatewayStatusListeners.delete(listener) }
-  }
-
-  subscribeRemoteSecurityEvents(listener: (event: RemoteDeviceSecurityEvent) => void): () => void {
-    this.remoteSecurityListeners.add(listener)
-    return () => { this.remoteSecurityListeners.delete(listener) }
-  }
-
-  subscribeProjectRelocated(listener: (e: { projectId: string; previousRootPath: string; nextRootPath: string }) => void): () => void {
-    return this.sessionLifecycle.subscribeProjectRelocated(listener)
-  }
-
-  setPowerAwakeStateProvider(provider: (() => boolean) | null): void {
-    this.powerAwakeStateProvider = provider
-  }
+  private subscribeListener<T>(set: Set<T>, listener: T): () => void { set.add(listener); return () => { set.delete(listener) } }
+  subscribeSessionEvents(listener: (envelope: EventEnvelope) => void): () => void { return this.subscribeListener(this.sessionListeners, listener) }
+  subscribeSettingsChanged(listener: (settings: PatchbaySettings) => void): () => void { return this.subscribeListener(this.settingsListeners, listener) }
+  subscribeGatewayStatusChanged(listener: (status: RemoteGatewayStatus) => void): () => void { return this.subscribeListener(this.gatewayStatusListeners, listener) }
+  subscribeRemoteSecurityEvents(listener: (event: RemoteDeviceSecurityEvent) => void): () => void { return this.subscribeListener(this.remoteSecurityListeners, listener) }
+  subscribeProjectRelocated(listener: (e: { projectId: string; previousRootPath: string; nextRootPath: string }) => void): () => void { return this.sessionLifecycle.subscribeProjectRelocated(listener) }
+  setPowerAwakeStateProvider(provider: (() => boolean) | null): void { this.powerAwakeStateProvider = provider }
 
   private enrichGatewayStatus(status: RemoteGatewayStatus): RemoteGatewayStatus {
     if (!this.powerAwakeStateProvider) return status
     let keepAwakeActive = false
-    try {
-      keepAwakeActive = this.powerAwakeStateProvider() === true
-    } catch (err) {
-      keepAwakeActive = false
-      this.diagnostics.debugThrottled(
-        'core.power-awake-provider.error',
-        formatDiagnosticError(err),
-        'core.power-awake-provider.error'
-      )
+    try { keepAwakeActive = this.powerAwakeStateProvider() === true } catch (err) {
+      this.diagnostics.debugThrottled('core.power-awake-provider.error', formatDiagnosticError(err), 'core.power-awake-provider.error')
     }
     return { ...status, keepAwakeActive }
   }
 
-  getActiveTaskSummary(): {
-    runningCount: number
-    waitingApprovalCount: number
-    totalActiveCount: number
-  } {
+  getActiveTaskSummary(): { runningCount: number; waitingApprovalCount: number; totalActiveCount: number } {
     const waitingSessionIds = this.approvalPolicy.getWaitingApprovalSessionIds()
     const runningSessionIds = this.turnExecution.getRunningSessionIds(waitingSessionIds)
     const counted = new Set<string>([...waitingSessionIds, ...runningSessionIds])
-    const extraRunbookCount = this.runbooks?.countActiveRunsWithoutTurn(counted) ?? 0
-    const runningCount = runningSessionIds.size + extraRunbookCount
+    const runningCount = runningSessionIds.size + (this.runbooks?.countActiveRunsWithoutTurn(counted) ?? 0)
     const waitingApprovalCount = waitingSessionIds.size
-    return {
-      runningCount,
-      waitingApprovalCount,
-      totalActiveCount: runningCount + waitingApprovalCount
-    }
+    return { runningCount, waitingApprovalCount, totalActiveCount: runningCount + waitingApprovalCount }
   }
 
-  replaySessionEvents(sessionId: string, afterSeq: number): EventEnvelope[] {
-    return this.events.replayAfter(sessionId, afterSeq)
-  }
-
-  replaySessionEventsWithMeta(sessionId: string, afterSeq: number): EventReplayResult {
-    return this.events.replayWithMeta(sessionId, afterSeq)
-  }
-
-  getGatewayStatus(): RemoteGatewayStatus {
-    return this.enrichGatewayStatus(this.gateway.getStatus())
-  }
+  replaySessionEvents(sessionId: string, afterSeq: number): EventEnvelope[] { return this.events.replayAfter(sessionId, afterSeq) }
+  replaySessionEventsWithMeta(sessionId: string, afterSeq: number): EventReplayResult { return this.events.replayWithMeta(sessionId, afterSeq) }
+  getGatewayStatus(): RemoteGatewayStatus { return this.enrichGatewayStatus(this.gateway.getStatus()) }
 
   probeTunnels(): Promise<TunnelProbeResult> { const s = this.gateway.getStatus(); return this.tunnelProbe.probeAll(s.port ?? this.settings.get().remoteGateway?.port ?? 39281, { expectedHostEpochId: this.hostEpochId, verifyHealth: s.running }) }
   private get tailscaleDeps(): HostTailscaleServeDeps {
@@ -1060,7 +1034,8 @@ export class PatchbayCore {
       serviceTier: normalizeSessionServiceTier(meta?.serviceTier),
       reasoningSummary: normalizeSessionReasoningSummary(meta?.reasoningSummary),
       latestSeq: this.events.getLastSeq(sessionId),
-      hasActiveTurn: this.turnExecution.hasActiveTurn(sessionId)
+      hasActiveTurn: this.turnExecution.hasActiveTurn(sessionId),
+      activeTurnStartedAt: this.turnExecution.getActiveTurnSnapshot(sessionId)?.startedAt ?? null
     }
   }
 
@@ -1541,208 +1516,18 @@ export class PatchbayCore {
     this.modelsByEngine.delete(engine)
     this.modelDiscovery.clearCache(engine)
     this.engineAuth.clearCache(engine)
-    if (engine === 'agy') {
-      this.agyQuota.clearCache()
-    } else if (engine === 'codex') {
-      this.codexQuota.clearCache()
-    }
-    this.engineQuotas.set(engine, {
-      engine,
-      rateLimit: null,
-      updatedAt: null,
-      sourceSessionId: null
-    })
+    if (engine === 'agy') this.agyQuota.clearCache()
+    else if (engine === 'codex') this.codexQuota.clearCache()
+    this.engineQuotas.set(engine, { engine, rateLimit: null, updatedAt: null, sourceSessionId: null })
   }
 
-  getEngineAuthStatus(options?: EngineAuthQueryOptions): Promise<EngineAuthStatusItem[]> {
-    this.assertNotClosing()
-    return this.engineAuth.getStatus(options)
-  }
-
-  startEngineLogin(input: EngineLoginStartInput): Promise<EngineLoginAttemptSnapshot> {
-    this.assertNotClosing()
-    return this.engineAuth.startLogin(input)
-  }
-
-  getEngineLoginAttempt(attemptId: string): EngineLoginAttemptSnapshot | null {
-    this.assertNotClosing()
-    return this.engineAuth.getAttempt(attemptId)
-  }
-
-  submitEngineLoginCode(attemptId: string, code: string): Promise<EngineLoginAttemptSnapshot> {
-    this.assertNotClosing()
-    return this.engineAuth.submitLoginCode(attemptId, code)
-  }
-
-  cancelEngineLogin(attemptId: string): Promise<EngineLoginAttemptSnapshot | null> {
-    this.assertNotClosing()
-    return this.engineAuth.cancelLogin(attemptId)
-  }
-
-  async logoutEngine(engine: EngineId): Promise<EngineLogoutResult> {
-    this.assertNotClosing()
-    const result = await this.engineAuth.logout(engine)
-    if (result.ok) {
-      await this.closeIdleSessionsForEngine(engine)
-      this.invalidateEngineCaches(engine)
-    }
-    return result
-  }
-
-  private async closeIdleSessionsForEngine(engine: EngineId): Promise<{
-    closedIdleSessionCount: number
-    skippedActiveSessionIds: string[]
-  }> {
-    const adapter = this.adapters[engine] as IAgentAdapter & {
-      getTrackedSessionIds?: () => string[]
-    }
-    const trackedIds = new Set<string>(
-      typeof adapter.getTrackedSessionIds === 'function' ? adapter.getTrackedSessionIds() : []
-    )
-    const engineSessions = this.repo.listSessions().filter((s) => s.engine === engine)
-    const activeIds = new Set<string>()
-    for (const session of engineSessions) {
-      const isBusy =
-        session.status === 'running' ||
-        this.turnExecution.hasActiveTurn(session.id) ||
-        this.approvalPolicy.getPendingApprovals(session.id).length > 0
-      if (isBusy) {
-        activeIds.add(session.id)
-      }
-    }
-    for (const sid of trackedIds) {
-      if (
-        this.turnExecution.hasActiveTurn(sid) ||
-        this.approvalPolicy.getPendingApprovals(sid).length > 0
-      ) {
-        activeIds.add(sid)
-      }
-    }
-
-    const idleTrackedIds = [...trackedIds].filter((sid) => !activeIds.has(sid))
-    let closedIdleSessionCount = 0
-    if (idleTrackedIds.length > 0) {
-      const results = await Promise.allSettled(
-        idleTrackedIds.map(async (sid) => {
-          await adapter.closeSession(sid)
-          this.modelsBySession.delete(sid)
-          this.rateLimitBySession.delete(sid)
-        })
-      )
-      closedIdleSessionCount = results.filter((r) => r.status === 'fulfilled').length
-    }
-
-    // Also clear stale per-session rate-limit / model snapshots for non-running sessions of this engine
-    for (const session of engineSessions) {
-      if (!activeIds.has(session.id)) {
-        this.modelsBySession.delete(session.id)
-        this.rateLimitBySession.delete(session.id)
-      }
-    }
-
-    return {
-      closedIdleSessionCount,
-      skippedActiveSessionIds: [...activeIds]
-    }
-  }
-
-  async reloadEngineRuntime(
-    input?: ReloadEngineRuntimeInput
-  ): Promise<ReloadEngineRuntimeResult> {
-    this.assertNotClosing()
-    const requested =
-      Array.isArray(input?.engines) && input.engines.length > 0
-        ? [...new Set(input.engines.filter((e): e is EngineId => isEngineId(e)))]
-        : (['agy', 'codex', 'workbuddy'] as EngineId[])
-    const engines: EngineId[] =
-      requested.length > 0 ? requested : ['agy', 'codex', 'workbuddy']
-    const shouldRefreshAuth = input?.refreshAuth !== false
-    const shouldRefreshQuotas = input?.refreshQuotas !== false
-    const shouldRefreshModels = input?.refreshModels === true
-
-    const items: ReloadEngineRuntimeItem[] = await Promise.all(
-      engines.map(async (engine) => {
-        const { closedIdleSessionCount, skippedActiveSessionIds } =
-          await this.closeIdleSessionsForEngine(engine)
-        this.invalidateEngineCaches(engine)
-
-        const [authRes, quotaRes, modelRes] = await Promise.allSettled([
-          shouldRefreshAuth
-            ? this.engineAuth.getStatus({ engines: [engine], forceRefresh: true })
-            : Promise.resolve(null),
-          shouldRefreshQuotas && (engine === 'agy' || engine === 'codex')
-            ? this.getEngineQuotas({ engines: [engine], forceRefresh: true })
-            : Promise.resolve(null),
-          shouldRefreshModels
-            ? this.listEngineModels(engine, { refresh: true })
-            : Promise.resolve(null)
-        ])
-
-        const authStatus =
-          authRes.status === 'fulfilled' && Array.isArray(authRes.value)
-            ? (authRes.value[0] ?? null)
-            : null
-        const quotaRefreshed =
-          quotaRes.status === 'fulfilled' &&
-          Array.isArray(quotaRes.value) &&
-          Boolean(quotaRes.value.find((q) => q.engine === engine)?.rateLimit)
-        const modelsRefreshed =
-          modelRes.status === 'fulfilled' &&
-          Array.isArray(modelRes.value) &&
-          modelRes.value.length > 0
-
-        return {
-          engine,
-          closedIdleSessionCount,
-          skippedActiveSessionIds,
-          quotaRefreshed,
-          modelsRefreshed,
-          authStatus
-        }
-      })
-    )
-
-    const totalClosed = items.reduce((sum, item) => sum + item.closedIdleSessionCount, 0)
-    const totalSkipped = items.reduce((sum, item) => sum + item.skippedActiveSessionIds.length, 0)
-    const authRefreshedCount = items.filter((item) => item.authStatus !== null && item.authStatus !== undefined).length
-    const quotaExpectedCount = shouldRefreshQuotas
-      ? items.filter((item) => item.engine === 'agy' || item.engine === 'codex').length
-      : 0
-    const quotaRefreshedCount = items.filter((item) => item.quotaRefreshed).length
-
-    const engineLabels = items.map((i) => i.engine.toUpperCase()).join(' / ')
-    const parts: string[] = [`已重载 ${engineLabels}`]
-    parts.push(
-      totalClosed > 0
-        ? `释放 ${totalClosed} 个空闲引擎进程`
-        : '当前无驻留空闲进程，已清空引擎缓存'
-    )
-    const refreshNotes: string[] = []
-    if (shouldRefreshAuth && authRefreshedCount > 0) {
-      refreshNotes.push('登录态')
-    }
-    if (quotaExpectedCount > 0 && quotaRefreshedCount > 0) {
-      refreshNotes.push('配额')
-    }
-    if (shouldRefreshModels && items.some((i) => i.modelsRefreshed)) {
-      refreshNotes.push('模型列表')
-    }
-    if (refreshNotes.length > 0) {
-      parts.push(`已刷新${refreshNotes.join('与')}`)
-    }
-    if (quotaExpectedCount > 0 && quotaRefreshedCount === 0) {
-      parts.push('配额暂未获取到最新数据')
-    }
-    if (totalSkipped > 0) {
-      parts.push(`${totalSkipped} 个运行中会话已保留未打断`)
-    }
-
-    return {
-      reloadedAt: this.nowFn(),
-      items,
-      summary: `${parts.join('，')}。`
-    }
-  }
+  getEngineAuthStatus(options?: EngineAuthQueryOptions): Promise<EngineAuthStatusItem[]> { this.assertNotClosing(); return this.engineAuth.getStatus(options) }
+  startEngineLogin(input: EngineLoginStartInput): Promise<EngineLoginAttemptSnapshot> { this.assertNotClosing(); return this.engineAuth.startLogin(input) }
+  getEngineLoginAttempt(attemptId: string): EngineLoginAttemptSnapshot | null { this.assertNotClosing(); return this.engineAuth.getAttempt(attemptId) }
+  submitEngineLoginCode(attemptId: string, code: string): Promise<EngineLoginAttemptSnapshot> { this.assertNotClosing(); return this.engineAuth.submitLoginCode(attemptId, code) }
+  cancelEngineLogin(attemptId: string): Promise<EngineLoginAttemptSnapshot | null> { this.assertNotClosing(); return this.engineAuth.cancelLogin(attemptId) }
+  logoutEngine(engine: EngineId): Promise<EngineLogoutResult> { this.assertNotClosing(); return this.engineReload.logoutEngine(engine) }
+  reloadEngineRuntime(input?: ReloadEngineRuntimeInput): Promise<ReloadEngineRuntimeResult> { this.assertNotClosing(); return this.engineReload.reloadEngineRuntime(input) }
 
   exportUsageReport(query: UsageAnalyticsQuery, format: UsageExportFormat): UsageExportResult {
     return this.analytics.exportReport(query, format)
@@ -1765,84 +1550,47 @@ export class PatchbayCore {
 
   // ---------------- Local Data Backup, Integrity Check & Safe Restore (P7.6) ----------------
 
-  getBackupStatus(): Promise<BackupStatus> {
-    this.assertNotClosing()
-    return this.backup.getStatus()
-  }
-
-  listBackups(): Promise<BackupArchiveInfo[]> {
-    this.assertNotClosing()
-    return this.backup.listBackups()
-  }
-
-  createBackupNow(): Promise<BackupArchiveInfo> {
-    this.assertNotClosing()
-    return this.backup.createBackupNow()
-  }
-
+  getBackupStatus(): Promise<BackupStatus> { this.assertNotClosing(); return this.backup.getStatus() }
+  listBackups(): Promise<BackupArchiveInfo[]> { this.assertNotClosing(); return this.backup.listBackups() }
+  createBackupNow(): Promise<BackupArchiveInfo> { this.assertNotClosing(); return this.backup.createBackupNow() }
   runAutoBackupIfDue(opts?: { force?: boolean }): Promise<BackupArchiveInfo | null> {
-    if (this.disposePromise || this.dbClosed) return Promise.resolve(null)
-    return this.backup.runAutoBackupIfDue(opts)
+    return this.disposePromise || this.dbClosed ? Promise.resolve(null) : this.backup.runAutoBackupIfDue(opts)
   }
-
   exportBackupArchive(destPath?: string): Promise<BackupExportResult> {
     this.assertNotClosing()
-    const targetPath =
-      destPath && destPath.trim()
-        ? destPath.trim()
-        : path.join(this.paths.backupsDir, this.backup.getDefaultExportFileName())
+    const targetPath = destPath?.trim() || path.join(this.paths.backupsDir, this.backup.getDefaultExportFileName())
     return this.backup.exportArchiveToPath(targetPath)
   }
 
   async restoreBackupArchive(source?: RestoreBackupSource): Promise<RestoreBackupResult> {
     this.assertNotClosing()
-    if (this.restoringBackup) {
-      throw new Error('正在执行备份还原，请勿重复操作。')
-    }
-    if (!source || (!source.fileName && !source.filePath)) {
-      throw new Error('未指定待还原的备份文件。')
-    }
+    if (this.restoringBackup) throw new Error('正在执行备份还原，请勿重复操作。')
     this.restoringBackup = true
     try {
-      if (
-        this.getActiveTaskSummary().totalActiveCount > 0 ||
-        this.sessionLifecycle.hasSwitchingEngineSessions() ||
-        this.turnExecution.hasAnyInFlightLifecycleWork() ||
-        this.runbooks.hasActiveRuns()
-      ) {
-        throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
-      }
-      await this.ttl.waitForIdle()
-      await this.messageStore.waitForIdle()
-      await this.sessionDiffCoordinator.drainAndClearOnDispose(2000)
-      if (this.runbooks.hasActiveRuns()) {
-        throw new Error('当前仍有运行中或待审批的任务，请先停止全部活跃任务后再执行数据还原。')
-      }
-      const preRestoreSessions = this.repo.listSessions()
-      const result = await this.backup.restoreFromArchive(source)
-      if (result.hotReloaded) {
-        // Immediately invalidate pending pairing tickets and terminate active remote gateway sockets
-        // so pre-restore online devices cannot issue RPCs against the newly restored database.
-        this.pairing.clearPendingPairingTicket()
-        await this.gateway.stop().catch(() => {
-          this.gateway.forceStopSync()
-        })
-        await this.sessionLifecycle.resetWorkspaceAfterBackupRestore(preRestoreSessions)
-        const refreshedSettings = this.settings.get()
-        for (const listener of this.settingsListeners) {
-          try {
-            listener(refreshedSettings)
-          } catch (err) {
-            // Ignore individual listener failures
-            this.diagnostics.debugThrottled(
-              'core.settings-listener.error',
-              { phase: 'restore-backup', ...formatDiagnosticError(err) },
-              'core.settings-listener.error'
-            )
-          }
-        }
-      }
-      return result
+      return await executeBackupRestoreFromCore({
+        source,
+        hasActiveWork: () =>
+          this.getActiveTaskSummary().totalActiveCount > 0 ||
+          this.sessionLifecycle.hasSwitchingEngineSessions() ||
+          this.turnExecution.hasAnyInFlightLifecycleWork() ||
+          this.runbooks.hasActiveRuns(),
+        waitBackgroundIdle: async () => {
+          await this.ttl.waitForIdle()
+          await this.messageStore.waitForIdle()
+          await this.sessionDiffCoordinator.drainAndClearOnDispose(2000)
+        },
+        hasActiveRunbooks: () => this.runbooks.hasActiveRuns(),
+        listSessions: () => this.repo.listSessions(),
+        restoreFromArchive: (src) => this.backup.restoreFromArchive(src),
+        onHotReloaded: async (preRestoreSessions) => {
+          this.pairing.clearPendingPairingTicket()
+          await this.gateway.stop().catch(() => this.gateway.forceStopSync())
+          await this.sessionLifecycle.resetWorkspaceAfterBackupRestore(preRestoreSessions)
+        },
+        getSettings: () => this.settings.get(),
+        settingsListeners: this.settingsListeners,
+        diagnostics: this.diagnostics
+      })
     } finally {
       this.restoringBackup = false
     }
@@ -1851,36 +1599,21 @@ export class PatchbayCore {
   startBackupMaintenance(patrolIntervalMs = 30 * 60 * 1000): void {
     if (this.disposePromise || this.dbClosed || this.database.inMemory) return
     const runIfIdle = (): void => {
-      if (this.disposePromise || this.dbClosed) return
-      if (this.getActiveTaskSummary().totalActiveCount > 0) return
+      if (this.disposePromise || this.dbClosed || this.getActiveTaskSummary().totalActiveCount > 0) return
       void this.runAutoBackupIfDue().catch((err) => {
-        // Non-critical background backup failure never interrupts user workflow
-        this.diagnostics.debugThrottled(
-          'core.auto-backup.error',
-          formatDiagnosticError(err),
-          'core.auto-backup.error'
-        )
+        this.diagnostics.debugThrottled('core.auto-backup.error', formatDiagnosticError(err), 'core.auto-backup.error')
       })
     }
     runIfIdle()
-    if (this.backupPatrolTimer) {
-      clearInterval(this.backupPatrolTimer)
-    }
+    if (this.backupPatrolTimer) clearInterval(this.backupPatrolTimer)
     this.backupPatrolTimer = setInterval(runIfIdle, Math.max(60_000, patrolIntervalMs))
     this.backupPatrolTimer.unref?.()
   }
 
   // ---------------- Local CLI History Read-Only Scan & Clean Import (P7.7) ----------------
 
-  scanCliHistory(input?: CliHistoryScanInput): Promise<CliHistoryScanResult> {
-    this.assertNotClosing()
-    return this.cliHistoryImport.scan(input)
-  }
-
-  importCliHistory(input: CliHistoryImportInput): Promise<CliHistoryImportResult> {
-    this.assertNotClosing()
-    return this.cliHistoryImport.importSessions(input)
-  }
+  scanCliHistory(input?: CliHistoryScanInput): Promise<CliHistoryScanResult> { this.assertNotClosing(); return this.cliHistoryImport.scan(input) }
+  importCliHistory(input: CliHistoryImportInput): Promise<CliHistoryImportResult> { this.assertNotClosing(); return this.cliHistoryImport.importSessions(input) }
 
   private recordEngineQuota(
     engine: EngineId,

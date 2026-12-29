@@ -46,6 +46,19 @@ function resolveEnvelopeTimestamp(ts: unknown): number {
   return typeof ts === 'number' && Number.isFinite(ts) && ts > 0 ? ts : Date.now()
 }
 
+const CLOCK_SKEW_TRACK_THRESHOLD_MS = 500
+
+function computeHostClockOffsetMs(envelopeTs: unknown, localNow: number, prevOffset: number): number {
+  if (typeof envelopeTs !== 'number' || !Number.isFinite(envelopeTs) || envelopeTs <= 0) {
+    return prevOffset
+  }
+  const sampleOffset = envelopeTs - localNow
+  if (Math.abs(sampleOffset) < CLOCK_SKEW_TRACK_THRESHOLD_MS) {
+    return 0
+  }
+  return prevOffset === 0 ? sampleOffset : Math.round(prevOffset * 0.7 + sampleOffset * 0.3)
+}
+
 function computeSessionPendingQuestion(
   messages: ChatMessage[] | undefined,
   stream: StreamingTurnState | undefined,
@@ -206,6 +219,8 @@ export interface ChatState {
   turnStartedAtBySession: Record<string, number | undefined>
   liveSpeedBySession: Record<string, LiveTokenSpeedSample | undefined>
   lastTurnSpeedBySession: Record<string, CompletedTurnSpeedRecord | undefined>
+  /** Estimated (hostTime - localClock) offset in ms for remote clients with skewed clocks (0 when aligned). */
+  hostClockOffsetMs: number
   resumingBySession: Record<string, boolean>
   compactingBySession: Record<string, boolean>
   compactedContextStaleBySession: Record<string, boolean>
@@ -321,6 +336,7 @@ export function createChatStore(deps: ChatStoreDeps) {
   const messageVersions = new Map<string, number>()
   const loadSeqBySession = new Map<string, number>()
   const abortVersions = new Map<string, number>()
+  const sendSeqBySession = new Map<string, number>()
   const messageCacheOrder = new Set<string>()
   const engineModelRequests = new Map<EngineId, Promise<ModelOption[]>>()
   const localSendErrorBySession = new Set<string>()
@@ -428,6 +444,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       messageVersions.delete(id)
       loadSeqBySession.delete(id)
       abortVersions.delete(id)
+      sendSeqBySession.delete(id)
       messageCacheOrder.delete(id)
       localSendErrorBySession.delete(id)
       toolTimingBySession.delete(id)
@@ -503,6 +520,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       | 'compactingBySession'
       | 'resumingBySession'
       | 'approvalsBySession'
+      | 'pendingQuestionBySession'
     >
   ): Set<string> | null => {
     messageCacheOrder.delete(sessionId)
@@ -519,6 +537,7 @@ export function createChatStore(deps: ChatStoreDeps) {
           state.streamingBySession[candidateId] ||
           state.compactingBySession[candidateId] ||
           state.resumingBySession[candidateId] ||
+          state.pendingQuestionBySession[candidateId] ||
           (state.approvalsBySession[candidateId]?.length ?? 0) > 0
       )
       if (isBusy) continue
@@ -563,6 +582,7 @@ export function createChatStore(deps: ChatStoreDeps) {
     turnStartedAtBySession: {},
     liveSpeedBySession: {},
     lastTurnSpeedBySession: {},
+    hostClockOffsetMs: 0,
     resumingBySession: {},
     compactingBySession: {},
     compactedContextStaleBySession: {},
@@ -657,6 +677,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       for (const key of messageVersions.keys()) if (!validSessionIds.has(key)) candidates.add(key)
       for (const key of loadSeqBySession.keys()) if (!validSessionIds.has(key)) candidates.add(key)
       for (const key of abortVersions.keys()) if (!validSessionIds.has(key)) candidates.add(key)
+      for (const key of sendSeqBySession.keys()) if (!validSessionIds.has(key)) candidates.add(key)
       for (const key of messageCacheOrder) if (!validSessionIds.has(key)) candidates.add(key)
       for (const key of localSendErrorBySession) if (!validSessionIds.has(key)) candidates.add(key)
       for (const key of toolTimingBySession.keys()) if (!validSessionIds.has(key)) candidates.add(key)
@@ -673,6 +694,7 @@ export function createChatStore(deps: ChatStoreDeps) {
       messageVersions.clear()
       loadSeqBySession.clear()
       abortVersions.clear()
+      sendSeqBySession.clear()
       messageCacheOrder.clear()
       engineModelRequests.clear()
       localSendErrorBySession.clear()
@@ -694,6 +716,7 @@ export function createChatStore(deps: ChatStoreDeps) {
         turnStartedAtBySession: {},
         liveSpeedBySession: {},
         lastTurnSpeedBySession: {},
+        hostClockOffsetMs: 0,
         resumingBySession: {},
         compactingBySession: {},
         compactedContextStaleBySession: {},
@@ -818,16 +841,32 @@ export function createChatStore(deps: ChatStoreDeps) {
             nextSendingForSession
           )
         )
+        const resolvedActiveTurnStart =
+          typeof runtime.activeTurnStartedAt === 'number' &&
+          Number.isFinite(runtime.activeTurnStartedAt) &&
+          runtime.activeTurnStartedAt > 0
+            ? runtime.activeTurnStartedAt
+            : state.turnStartedAtBySession[sessionId] ?? Date.now()
         const patch: Partial<ChatState> = {
           ...(effectiveHasActiveTurn && !state.sendingBySession[sessionId]
             ? {
                 sendingBySession: { ...state.sendingBySession, [sessionId]: true },
                 turnStartedAtBySession: {
                   ...state.turnStartedAtBySession,
-                  [sessionId]: state.turnStartedAtBySession[sessionId] ?? Date.now()
+                  [sessionId]: resolvedActiveTurnStart
                 }
               }
-            : {}),
+            : effectiveHasActiveTurn &&
+                typeof runtime.activeTurnStartedAt === 'number' &&
+                runtime.activeTurnStartedAt > 0 &&
+                state.turnStartedAtBySession[sessionId] !== runtime.activeTurnStartedAt
+              ? {
+                  turnStartedAtBySession: {
+                    ...state.turnStartedAtBySession,
+                    [sessionId]: runtime.activeTurnStartedAt
+                  }
+                }
+              : {}),
           pendingQuestionBySession: nextPendingQuestionBySession,
           backgroundTasksBySession: nextBackgroundTasksBySession,
           modelsBySession: { ...state.modelsBySession, [sessionId]: runtime.models },
@@ -939,6 +978,20 @@ export function createChatStore(deps: ChatStoreDeps) {
             isLiveStreamingTurn
           )
         )
+        const resolvedSyncTurnStart =
+          isLiveStreamingTurn
+            ? (typeof runtime.activeTurnStartedAt === 'number' &&
+              Number.isFinite(runtime.activeTurnStartedAt) &&
+              runtime.activeTurnStartedAt > 0
+                ? runtime.activeTurnStartedAt
+                : state.turnStartedAtBySession[sessionId] ?? Date.now())
+            : undefined
+        const existingLiveSpeed = state.liveSpeedBySession[sessionId]
+        const canPreserveLiveSpeed =
+          isLiveStreamingTurn &&
+          existingLiveSpeed != null &&
+          (resolvedSyncTurnStart == null ||
+            Math.abs(existingLiveSpeed.turnStartedAt - resolvedSyncTurnStart) <= 10_000)
         return withMessageLruEviction(
           state,
           sessionId,
@@ -950,9 +1003,7 @@ export function createChatStore(deps: ChatStoreDeps) {
             compactingBySession: { ...state.compactingBySession, [sessionId]: false },
             turnStartedAtBySession: {
               ...state.turnStartedAtBySession,
-              [sessionId]: isLiveStreamingTurn
-                ? state.turnStartedAtBySession[sessionId] ?? Date.now()
-                : undefined
+              [sessionId]: resolvedSyncTurnStart
             },
             lastSeqBySession: { ...state.lastSeqBySession, [sessionId]: latestSeq },
             modelsBySession: runtime
@@ -1006,7 +1057,9 @@ export function createChatStore(deps: ChatStoreDeps) {
             errorBySession: nextErrorBySession,
             sessionLoadErrorBySession: { ...state.sessionLoadErrorBySession, [sessionId]: null },
             streamingBySession: { ...state.streamingBySession, [sessionId]: preservedWaitingInputStream },
-            liveSpeedBySession: { ...state.liveSpeedBySession, [sessionId]: undefined }
+            liveSpeedBySession: canPreserveLiveSpeed
+              ? state.liveSpeedBySession
+              : { ...state.liveSpeedBySession, [sessionId]: undefined }
           }
         )
       })
@@ -1113,7 +1166,7 @@ export function createChatStore(deps: ChatStoreDeps) {
               },
               liveSpeedBySession: {
                 ...state.liveSpeedBySession,
-                [sessionId]: createLiveTokenSpeedSample(startedAt)
+                [sessionId]: createLiveTokenSpeedSample(startedAt, event.turnId)
               },
               errorBySession: { ...state.errorBySession, [sessionId]: null },
               sessionLoadErrorBySession: { ...state.sessionLoadErrorBySession, [sessionId]: null },
@@ -1447,7 +1500,8 @@ export function createChatStore(deps: ChatStoreDeps) {
             const updatedLiveSpeed = applyReportedUsageToLiveSpeed(
               state.liveSpeedBySession[sessionId],
               event.usage,
-              state.turnStartedAtBySession[sessionId]
+              state.turnStartedAtBySession[sessionId],
+              state.streamingBySession[sessionId]?.turnId
             )
             const prevLive = state.liveUsageBySession[sessionId]
             const nextLiveUsage: UnifiedUsage = event.usage.contextOnly && prevLive && !prevLive.contextOnly
@@ -1818,9 +1872,17 @@ export function createChatStore(deps: ChatStoreDeps) {
         let changed = false
         let pendingQuestionDirtySessions: Set<string> | null = null
         let backgroundTaskDirtySessions: Set<string> | null = null
+        let latestEnvelopeTs: number | undefined
         for (const envelope of envelopes) {
           const prevSeq = state.lastSeqBySession[envelope.sessionId] ?? 0
           if (envelope.seq <= prevSeq) continue
+          if (
+            typeof envelope.timestamp === 'number' &&
+            Number.isFinite(envelope.timestamp) &&
+            envelope.timestamp > 0
+          ) {
+            latestEnvelopeTs = envelope.timestamp
+          }
           const patch = computeEnvelopePatch(state, envelope)
           state = { ...state, ...patch }
           changed = true
@@ -1831,6 +1893,16 @@ export function createChatStore(deps: ChatStoreDeps) {
           if (BACKGROUND_TASK_AFFECTING_EVENTS.has(envelope.event.type)) {
             if (!backgroundTaskDirtySessions) backgroundTaskDirtySessions = new Set()
             backgroundTaskDirtySessions.add(envelope.sessionId)
+          }
+        }
+        if (latestEnvelopeTs !== undefined) {
+          const nextClockOffset = computeHostClockOffsetMs(
+            latestEnvelopeTs,
+            Date.now(),
+            state.hostClockOffsetMs
+          )
+          if (nextClockOffset !== state.hostClockOffsetMs) {
+            state = { ...state, hostClockOffsetMs: nextClockOffset }
           }
         }
         if (pendingQuestionDirtySessions) {
@@ -1974,6 +2046,8 @@ export function createChatStore(deps: ChatStoreDeps) {
       const request = generation
       const loadSeqBeforeSend = loadSeqBySession.get(input.sessionId) ?? 0
       const abortVerAtSend = abortVersions.get(input.sessionId) ?? 0
+      const mySendSeq = (sendSeqBySession.get(input.sessionId) ?? 0) + 1
+      sendSeqBySession.set(input.sessionId, mySendSeq)
       try {
         const { referencedSessions: _optimisticRefs, ...transportInput } = input
         await transport.sendPrompt(
@@ -1984,7 +2058,9 @@ export function createChatStore(deps: ChatStoreDeps) {
               : transportInput
         )
       } catch (err) {
-        if (generation !== request) return false
+        if (generation !== request || sendSeqBySession.get(input.sessionId) !== mySendSeq) {
+          return false
+        }
         const didLoadSessionDuringSend =
           (loadSeqBySession.get(input.sessionId) ?? 0) > loadSeqBeforeSend
         const hasBackendRecoverableError =
@@ -2046,16 +2122,20 @@ export function createChatStore(deps: ChatStoreDeps) {
         })
         return false
       }
-      if (generation === request) {
+      if (generation === request && sendSeqBySession.get(input.sessionId) === mySendSeq) {
         if ((abortVersions.get(input.sessionId) ?? 0) !== abortVerAtSend) {
           // User requested abort while sendPrompt was still in transit; if the backend received
           // abortTurn before executePrompt registered activeTurns, abort the newly-started turn now.
           const rt = await transport.getSessionRuntime(input.sessionId).catch(() => null)
-          if (generation !== request) return true
+          if (generation !== request || sendSeqBySession.get(input.sessionId) !== mySendSeq) {
+            return true
+          }
           if (rt?.hasActiveTurn === true) {
             bumpAbortVersion(input.sessionId)
             await transport.abortTurn(input.sessionId).catch(() => undefined)
-            if (generation !== request) return true
+            if (generation !== request || sendSeqBySession.get(input.sessionId) !== mySendSeq) {
+              return true
+            }
             bumpApprovalVersion(input.sessionId)
             set((state) => ({
               sendingBySession: { ...state.sendingBySession, [input.sessionId]: false },

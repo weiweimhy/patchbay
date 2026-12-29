@@ -98,25 +98,12 @@ import {
 
 export type { CodexModePolicy }
 export {
-  buildCodexHostMcpConfig,
-  buildCodexUserInputs,
-  classifyCodexSteerError,
-  classifyCodexTurnError,
-  extractCodexGuardianAutoReview,
-  extractCodexPatchPaths,
-  extractCodexPatchPreviews,
-  extractCodexPlanSteps,
-  extractCodexStrictReviewNotice,
-  extractCodexTurnDiffPaths,
-  extractCodexUserInputQuestions,
-  formatCodexCommandApprovalSummary,
-  formatCodexModelReroutedWarning,
-  formatCodexPermissionsApprovalSummary,
-  isUnsupportedThreadConfigError,
-  mapModeToCodexPolicy,
-  normalizeCodexReasoningSummary,
-  normalizeCodexServiceTier,
-  toGrantedPermissionProfile
+  buildCodexHostMcpConfig, buildCodexUserInputs, classifyCodexSteerError, classifyCodexTurnError,
+  extractCodexGuardianAutoReview, extractCodexPatchPaths, extractCodexPatchPreviews, extractCodexPlanSteps,
+  extractCodexStrictReviewNotice, extractCodexTurnDiffPaths, extractCodexUserInputQuestions,
+  formatCodexCommandApprovalSummary, formatCodexModelReroutedWarning, formatCodexPermissionsApprovalSummary,
+  isUnsupportedThreadConfigError, mapModeToCodexPolicy, normalizeCodexReasoningSummary,
+  normalizeCodexServiceTier, toGrantedPermissionProfile
 }
 
 interface PendingCodexApproval {
@@ -398,13 +385,10 @@ export class CodexAppServerAdapter implements IAgentAdapter {
 
     const expectedGen = this.closedGenerations.get(params.sessionId) ?? 0
     const initPromise = this.ensureSessionInternal(params, callbacks, expectedGen).finally(() => {
-      if (this.ensuringSessions.get(params.sessionId) === initPromise) {
-        this.ensuringSessions.delete(params.sessionId)
-      }
-      if (!this.disposed && this.sessions.has(params.sessionId)) {
-        this.idleReaper.sweep(params.sessionId)
-      }
+      if (this.ensuringSessions.get(params.sessionId) === initPromise) this.ensuringSessions.delete(params.sessionId)
+      if (!this.disposed && this.sessions.has(params.sessionId)) this.idleReaper.sweep(params.sessionId)
     })
+    initPromise.catch(() => {})
     this.ensuringSessions.set(params.sessionId, initPromise)
     return initPromise
   }
@@ -1043,11 +1027,11 @@ export class CodexAppServerAdapter implements IAgentAdapter {
     const runtime = this.sessions.get(sessionId)
     if (!runtime) {
       const starting = this.startingClients.get(sessionId)
-      if (starting) {
+      const inFlightEnsure = this.ensuringSessions.get(sessionId)
+      if (starting || inFlightEnsure) {
         this.closedGenerations.set(sessionId, (this.closedGenerations.get(sessionId) ?? 0) + 1)
-        this.startingClients.delete(sessionId)
-        this.clients.delete(starting)
-        await starting.kill().catch(() => {})
+        if (inFlightEnsure) { inFlightEnsure.catch(() => {}); this.ensuringSessions.delete(sessionId) }
+        if (starting) { this.startingClients.delete(sessionId); this.clients.delete(starting); await starting.kill().catch(() => {}) }
       }
       return
     }
@@ -1340,13 +1324,7 @@ export class CodexAppServerAdapter implements IAgentAdapter {
   }
 
   getTrackedSessionIds(): string[] {
-    return [
-      ...new Set<string>([
-        ...this.sessions.keys(),
-        ...this.startingClients.keys(),
-        ...this.ensuringSessions.keys()
-      ])
-    ]
+    return [...new Set<string>([...this.sessions.keys(), ...this.startingClients.keys(), ...this.ensuringSessions.keys()])]
   }
 
   async closeSession(sessionId: string): Promise<void> {
@@ -1375,15 +1353,10 @@ export class CodexAppServerAdapter implements IAgentAdapter {
 
   private pruneSessionMetaMaps(keepSessionId: string): void {
     const isProtected = (sid: string) =>
-      sid === keepSessionId ||
-      this.sessions.has(sid) ||
-      this.startingClients.has(sid) ||
-      this.ensuringSessions.has(sid)
-    pruneInactiveMapEntries(this.closedGenerations, isProtected)
-    pruneInactiveMapEntries(this.promptSeq, isProtected)
-    pruneInactiveMapEntries(this.abortedUpToSeq, isProtected)
-    pruneInactiveMapEntries(this.closedUpToSeq, isProtected)
-    pruneInactiveMapEntries(this.modeUpdateSeq, isProtected)
+      sid === keepSessionId || this.sessions.has(sid) || this.startingClients.has(sid) || this.ensuringSessions.has(sid)
+    for (const m of [this.closedGenerations, this.promptSeq, this.abortedUpToSeq, this.closedUpToSeq, this.modeUpdateSeq]) {
+      pruneInactiveMapEntries(m, isProtected)
+    }
   }
 
   /**

@@ -3,11 +3,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { evaluateApproval } from '@shared/approvalRules'
 import type { UnifiedEvent } from '@shared/events'
 import type { ApprovalRule, DoctorDiagnosticsReport, EnvironmentProbeResult } from '@shared/types'
 import type { JsonRpcStdioChildProcess } from '@core/adapters/JsonRpcStdioClient'
+import { SharedIdleRuntimePool } from '@core/adapters/IdleRuntimeReaper'
 import {
   classifyWorkBuddyRpcError,
   normalizeWorkBuddyUsage,
@@ -1960,6 +1961,107 @@ describe('ProbeService, ModelDiscoveryService & SessionSearchService WorkBuddy i
     expect(posixSpec?.command).toBe('/Applications/Patchbay.app/Contents/MacOS/Patchbay')
     expect(posixSpec?.argsPrefix).toEqual([posixPathCli])
     expect(posixSpec?.env.ELECTRON_RUN_AS_NODE).toBe('1')
+  })
+
+  it('protects sendPrompt preparation window from SharedIdleRuntimePool eviction and cancels cold-start on abortTurn', async () => {
+    const sharedPool = new SharedIdleRuntimePool({ maxGlobalIdleSessions: 1 })
+    let holdSetModelReply: (() => void) | null = null
+    let holdColdInit = false
+    let coldInitSeen = false
+    let spawnedCount = 0
+
+    const fakeSpec: WorkBuddyLaunchSpec = {
+      command: 'node',
+      argsPrefix: ['fake-workbuddy.js'],
+      acpArgs: ['--acp'],
+      versionArgs: ['--version'],
+      env: {},
+      displayPath: 'fake-workbuddy.js',
+      variant: 'standalone',
+      source: 'settings'
+    }
+
+    const adapter = new WorkBuddyAcpAdapter({
+      resolveCli: () => fakeSpec,
+      sharedIdlePool: sharedPool,
+      clientOptions: {
+        spawnFn: () => {
+          spawnedCount += 1
+          const idx = spawnedCount
+          return new FakeAcpChild((msg, child) => {
+            const id = msg.id
+            const method = msg.method
+            if (method === 'initialize') {
+              if (holdColdInit) {
+                coldInitSeen = true
+                return
+              }
+              child.sendJson({
+                jsonrpc: '2.0',
+                id,
+                result: { protocolVersion: 1, agentCapabilities: { loadSession: true } }
+              })
+            } else if (method === 'session/new') {
+              child.sendJson({
+                jsonrpc: '2.0',
+                id,
+                result: {
+                  sessionId: `wb-ext-${idx}`,
+                  models: { currentModelId: 'model-a', availableModels: [{ modelId: 'model-a' }, { modelId: 'model-b' }] }
+                }
+              })
+            } else if (method === 'session/set_model') {
+              holdSetModelReply = () => {
+                child.sendJson({ jsonrpc: '2.0', id, result: {} })
+              }
+            } else if (method === 'session/prompt') {
+              child.sendJson({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } })
+            } else if (id !== undefined) {
+              child.sendJson({ jsonrpc: '2.0', id, result: {} })
+            }
+          })
+        }
+      }
+    })
+
+    try {
+      // 1. Warm up s1, then start sendPrompt with a model switch that pauses in preparation window
+      await adapter.ensureSession({ sessionId: 's1', cwd: os.tmpdir(), mode: 'auto' }, { onEvent: () => {} })
+      const events: UnifiedEvent[] = []
+      const promptP = adapter.sendPrompt(
+        { sessionId: 's1', cwd: os.tmpdir(), text: 'hello', mode: 'auto', model: 'model-b' },
+        { onEvent: (_sid, ev) => events.push(ev) }
+      )
+      await vi.waitFor(() => expect(holdSetModelReply).not.toBeNull())
+
+      // Trigger global idle sweep via another session while s1 is inside set_model prep window
+      await adapter.ensureSession({ sessionId: 's2', cwd: os.tmpdir(), mode: 'auto' }, { onEvent: () => {} })
+      sharedPool.sweepGlobal()
+
+      // s1 MUST NOT have been evicted; releasing set_model completes turn cleanly
+      holdSetModelReply!()
+      await promptP
+      expect(events.some((e) => e.type === 'turn.completed')).toBe(true)
+
+      // 2. Cold-start abort kills starting client & clears ensuringSessions so immediate retry spawns fresh child
+      holdColdInit = true
+      const coldP = adapter.sendPrompt(
+        { sessionId: 's3', cwd: os.tmpdir(), text: 'cold', mode: 'auto' },
+        { onEvent: () => {} }
+      )
+      await vi.waitFor(() => expect(coldInitSeen).toBe(true))
+      await adapter.abortTurn('s3')
+      holdColdInit = false
+      const retryEvents: UnifiedEvent[] = []
+      await adapter.sendPrompt(
+        { sessionId: 's3', cwd: os.tmpdir(), text: 'retry', mode: 'auto' },
+        { onEvent: (_sid, ev) => retryEvents.push(ev) }
+      )
+      await coldP
+      expect(retryEvents.some((e) => e.type === 'turn.completed')).toBe(true)
+    } finally {
+      await adapter.disposeAll()
+    }
   })
 
   it.runIf(process.env.PATCHBAY_LIVE_CLI_SMOKE === '1')(

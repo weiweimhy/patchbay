@@ -208,9 +208,14 @@ describe('Batch 2 Memory Governance', () => {
       expect(next.seq).toBe(3)
 
       // clearAll() (hot backup restore) still forces snapshot sync even when afterSeq === latestSeq
+      // AND even after new post-restore events are pushed at seq 4 (restoreWatermark = 3).
       ring.clearAll()
       expect(ring.replayWithMeta('s1', 3).truncated).toBe(true)
       expect(ring.replayWithMeta('s1', 0).truncated).toBe(true)
+      const postRestore = ring.push('s1', { type: 'text.delta', text: 'after-restore' })
+      expect(postRestore.seq).toBe(4)
+      expect(ring.replayWithMeta('s1', 3).truncated).toBe(true)
+      expect(ring.replayWithMeta('s1', 4).truncated).toBe(false)
     })
 
     it('closes idle adapter subprocess and clears event buffer on archive without interrupting active turns', async () => {
@@ -285,7 +290,7 @@ describe('Batch 2 Memory Governance', () => {
       // Active turn session is NOT closed on archive
       closeSessionSpy.mockClear()
       const activePromise = core.sendPrompt({ sessionId: busySession.id, text: 'working' })
-      await new Promise((r) => setTimeout(r, 15))
+      await vi.waitFor(() => expect(releaseActiveTurn).not.toBeNull())
       core.updateSession(busySession.id, { archivedAt: Date.now() })
       expect(closeSessionSpy).not.toHaveBeenCalledWith(busySession.id)
 
@@ -301,7 +306,7 @@ describe('Batch 2 Memory Governance', () => {
       })
       closeSessionSpy.mockClear()
       const compactPromise = core.triggerCompact(compactingSession.id, 'manual')
-      await new Promise((r) => setTimeout(r, 20))
+      await vi.waitFor(() => expect(releaseCompact).not.toBeNull())
       core.updateSession(compactingSession.id, { archivedAt: Date.now() })
       expect(closeSessionSpy).not.toHaveBeenCalledWith(compactingSession.id)
       const finishCompact = releaseCompact as (() => void) | null
