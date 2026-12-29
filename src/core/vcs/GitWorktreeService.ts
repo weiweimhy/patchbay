@@ -18,6 +18,7 @@ import { resolveTrustedExecutableAsync } from '../utils/resolveExecutable'
 import {
   buildGitCommandArgs,
   GIT_NON_INTERACTIVE_ENV,
+  GIT_READ_ONLY_ENV,
   isGitRepo,
   type GitCommandResult,
   type GitRunner
@@ -376,12 +377,13 @@ async function defaultWorktreeGitRunner(
   try {
     const spec = await resolveTrustedExecutableAsync('git')
     const isMutating =
-      args[0] === 'worktree' && (args[1] === 'add' || args[1] === 'remove' || args[1] === 'prune')
+      (args[0] === 'worktree' && (args[1] === 'add' || args[1] === 'remove' || args[1] === 'prune')) ||
+      args[0] === 'branch'
     const res = await runBoundedVcsCommand({
       command: spec.command,
       args: buildGitCommandArgs(args, spec.argsPrefix),
       cwd: repoPath,
-      env: { ...process.env, ...GIT_NON_INTERACTIVE_ENV },
+      env: { ...process.env, ...(isMutating ? GIT_NON_INTERACTIVE_ENV : GIT_READ_ONLY_ENV) },
       timeoutMs: isMutating ? GIT_WORKTREE_MUTATE_TIMEOUT_MS : GIT_WORKTREE_READ_TIMEOUT_MS
     })
     return {

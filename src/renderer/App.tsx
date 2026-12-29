@@ -53,6 +53,14 @@ import {
   dispatchGlobalTerminalEvent,
   terminalBuffers
 } from './utils/terminalEventBus'
+import {
+  createVcsLiveSyncController,
+  type VcsLiveSyncController
+} from './utils/vcsLiveSync'
+import {
+  resolveSessionWorktreeAutoFollow,
+  type SessionWorktreeSyncCursor
+} from './utils/worktreeHelpers'
 
 const CliHistoryImportModal = lazy(() =>
   import('./components/CliHistoryImportModal').then((m) => ({
@@ -234,6 +242,14 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   const dismissedInterruptedIds = useWorkspaceStore((s) => s.dismissedInterruptedIds)
   const dismissInterruptedSessions = useWorkspaceStore((s) => s.dismissInterruptedSessions)
   const activeSessionId = useWorkspaceStore((s) => s.activeSessionId)
+  const selectedProjectId = useWorkspaceStore((s) => s.selectedProjectId)
+  const workspaceSessions = useWorkspaceStore((s) => s.sessions)
+  const selectedProjectWorktrees = useWorkspaceStore((s) =>
+    selectedProjectId ? s.worktreesByProject[selectedProjectId] : undefined
+  )
+  const selectedWorktreePath = useWorkbenchStore((s) =>
+    selectedProjectId ? s.selectedWorktreeByProject[selectedProjectId] ?? null : null
+  )
   const appSettings = useWorkspaceStore((s) => s.settings)
   const workspaceProjects = useWorkspaceStore((s) => s.projects)
   const hasProjects = workspaceProjects.length > 0
@@ -760,6 +776,93 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
   const effectiveConnectionState = isLocalElectron
     ? desktopConnectionState
     : browserConnectionState
+  const isVcsConnectionReady =
+    effectiveMode === 'local-ipc' || effectiveConnectionState?.status === 'connected'
+  const isVcsConnectionReadyRef = useRef(isVcsConnectionReady)
+  isVcsConnectionReadyRef.current = isVcsConnectionReady
+  const vcsLiveSyncRef = useRef<VcsLiveSyncController | null>(null)
+  const collapsedSessionWtCursorRef = useRef<SessionWorktreeSyncCursor | null>(null)
+
+  const selectedScopedSession = useMemo(
+    () =>
+      selectedProjectId && activeSessionId
+        ? workspaceSessions.find(
+            (s) => s.id === activeSessionId && s.projectId === selectedProjectId
+          ) ?? null
+        : null,
+    [workspaceSessions, activeSessionId, selectedProjectId]
+  )
+
+  // Keep selected worktree aligned with the active session even when RightWorkbench is collapsed
+  useEffect(() => {
+    if (hasOpenedRightWorkbench) {
+      collapsedSessionWtCursorRef.current = null
+      return
+    }
+    const decision = resolveSessionWorktreeAutoFollow({
+      projectId: selectedProjectId,
+      scopedSession: selectedScopedSession,
+      projectWorktrees: selectedProjectWorktrees,
+      lastSynced: collapsedSessionWtCursorRef.current
+    })
+    collapsedSessionWtCursorRef.current = decision.nextLastSynced
+    if (decision.shouldSync && selectedProjectId) {
+      useWorkbenchStore.getState().setSelectedWorktree(selectedProjectId, decision.nextWorktreePath)
+    }
+  }, [hasOpenedRightWorkbench, selectedProjectId, selectedScopedSession, selectedProjectWorktrees])
+
+  // Global VCS & Worktree live sync (focus/visibility, agent/terminal events, adaptive visible polling)
+  useEffect(() => {
+    const controller = createVcsLiveSyncController({
+      getSelectedProjectId: () => useWorkspaceStore.getState().selectedProjectId,
+      getProjects: () => useWorkspaceStore.getState().projects,
+      getSessions: () => useWorkspaceStore.getState().sessions,
+      isConnectionReady: () => isVcsConnectionReadyRef.current,
+      isDocumentVisible: () =>
+        typeof document === 'undefined' || document.visibilityState === 'visible',
+      refreshVcsStatus: (projectId) =>
+        useWorkbenchStore.getState().refreshVcsStatusSilently(projectId),
+      refreshProjectWorktrees: (projectId, options) =>
+        useWorkspaceStore.getState().refreshProjectWorktrees(projectId, options)
+    })
+    vcsLiveSyncRef.current = controller
+    controller.start()
+
+    const handleFocus = () => {
+      controller.notifyFocusOrVisible()
+    }
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        controller.notifyFocusOrVisible()
+      } else {
+        controller.notifyVisibilityHidden()
+      }
+    }
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleFocus)
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
+
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleFocus)
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange)
+      }
+      controller.dispose()
+      if (vcsLiveSyncRef.current === controller) {
+        vcsLiveSyncRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    vcsLiveSyncRef.current?.notifyScopeChanged()
+  }, [selectedProjectId, selectedWorktreePath, isVcsConnectionReady, workspaceProjects.length])
 
   const effectiveLayout = useMemo(
     () =>
@@ -955,6 +1058,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
 
     const unsubSession = transport.subscribeSessionEvents((env) => {
       batcher.enqueue(env)
+      vcsLiveSyncRef.current?.notifySessionEvent(env)
     })
 
     let unsubSnapshot: (() => void) | null = null
@@ -1140,6 +1244,7 @@ const WorkspaceRuntimeView: React.FC<WorkspaceRuntimeViewProps> = ({
           terminalBuffers.delete(terminalId)
         }
       })
+      vcsLiveSyncRef.current?.notifyTerminalEvent(evt)
     })
   }, [shouldSubscribeTerminal])
 

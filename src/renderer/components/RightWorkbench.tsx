@@ -659,6 +659,12 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             if (selectedProject.vcsType !== 'none') {
               void refreshVcs(selectedProject.id)
             }
+            if (selectedProject.vcsType === 'git') {
+              void refreshProjectWorktrees(selectedProject.id, {
+                includeStatus: false,
+                silent: true
+              }).catch(() => undefined)
+            }
             if (projectScopedSessionId) {
               refreshSessionDiffs(projectScopedSessionId, { force: true })
             }
@@ -747,6 +753,12 @@ export const RightWorkbench: React.FC<RightWorkbenchProps> = ({ isDetachedWindow
             await refreshDirectoryTree(selectedProject.id)
             if (selectedProject.vcsType !== 'none') {
               void refreshVcs(selectedProject.id)
+            }
+            if (selectedProject.vcsType === 'git') {
+              void refreshProjectWorktrees(selectedProject.id, {
+                includeStatus: false,
+                silent: true
+              }).catch(() => undefined)
             }
             if (projectScopedSessionId) {
               refreshSessionDiffs(projectScopedSessionId)

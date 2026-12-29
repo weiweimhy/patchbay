@@ -76,7 +76,6 @@ export function useRightWorkbenchActions() {
       loadDirectory: actions.loadDirectory,
       refreshDirectoryTree: actions.refreshDirectoryTree,
       refreshVcs: actions.refreshVcs,
-      refreshVcsStatusSilently: actions.refreshVcsStatusSilently,
       refreshSessionDiffs: actions.refreshSessionDiffs,
       refreshDiffTab: actions.refreshDiffTab,
       rehydratePreviewTab: actions.rehydratePreviewTab,

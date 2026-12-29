@@ -46,7 +46,7 @@ const EMPTY_COMMIT_DIFF_CACHE: Record<string, VcsFileDiff[]> = {}
 const EMPTY_VCS_STATUS: VcsFileStatus[] = []
 const EMPTY_VCS_LOG: VcsCommit[] = []
 const EMPTY_DISCARD_BACKUPS: never[] = []
-const VCS_AUTO_REFRESH_TTL_MS = 15_000
+const VCS_AUTO_REFRESH_TTL_MS = 3_000
 const lastVcsAutoRefreshAtByProject = new Map<string, number>()
 
 export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
@@ -193,7 +193,17 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
   const runRefreshVcs = useCallback(async () => {
     setRefreshing(true)
     try {
-      await refreshVcs(projectId)
+      const project = useWorkspaceStore.getState().projects.find((item) => item.id === projectId)
+      const tasks: Array<Promise<unknown>> = [refreshVcs(projectId)]
+      if (project?.vcsType === 'git' && !project.rootPathMissing) {
+        tasks.push(
+          useWorkspaceStore
+            .getState()
+            .refreshProjectWorktrees(projectId, { includeStatus: false, silent: true })
+            .catch(() => undefined)
+        )
+      }
+      await Promise.all(tasks)
       lastVcsAutoRefreshAtByProject.set(vcsRefreshKey, Date.now())
     } finally {
       if (mountedRef.current) {
@@ -201,6 +211,21 @@ export const VcsPanel: React.FC<VcsPanelProps> = ({ projectId }) => {
       }
     }
   }, [projectId, vcsRefreshKey, refreshVcs])
+
+  const prevVcsBranchRef = useRef<{ key: string; branch: string | null } | null>(null)
+  useEffect(() => {
+    const prev = prevVcsBranchRef.current
+    prevVcsBranchRef.current = { key: vcsRefreshKey, branch: vcsBranch }
+    if (
+      prev &&
+      prev.key === vcsRefreshKey &&
+      prev.branch !== null &&
+      vcsBranch !== null &&
+      prev.branch !== vcsBranch
+    ) {
+      void runRefreshVcs()
+    }
+  }, [vcsRefreshKey, vcsBranch, runRefreshVcs])
 
   useEffect(() => {
     const lastRefreshedAt = lastVcsAutoRefreshAtByProject.get(vcsRefreshKey) ?? 0

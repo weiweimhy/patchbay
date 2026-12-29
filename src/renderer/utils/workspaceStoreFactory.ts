@@ -28,7 +28,103 @@ import type {
 } from '@shared/types'
 import { pruneSelectedSessionIds } from './leftSidebarHelpers'
 import { shouldShowOnboarding } from './onboardingHelpers'
-import type { WorktreeDialogRequest } from './worktreeHelpers'
+import { normalizeWorktreePathForCompare, type WorktreeDialogRequest } from './worktreeHelpers'
+
+function mergeLightweightWorktreeList(
+  prev: readonly WorktreeInfo[] | undefined,
+  next: WorktreeInfo[],
+  includeStatus: boolean
+): WorktreeInfo[] {
+  if (includeStatus || !prev || prev.length === 0) return next
+  const prevByPath = new Map<string, WorktreeInfo>()
+  for (const wt of prev) {
+    const key = normalizeWorktreePathForCompare(wt.path)
+    if (key) prevByPath.set(key, wt)
+  }
+  return next.map((item) => {
+    const prevItem = prevByPath.get(normalizeWorktreePathForCompare(item.path))
+    if (!prevItem) return item
+    const hasRichStatus =
+      prevItem.dirtyCount > 0 ||
+      prevItem.ahead !== null ||
+      prevItem.behind !== null ||
+      prevItem.mergeStatus !== 'unknown'
+    if (!hasRichStatus) return item
+    const sameIdentity =
+      prevItem.head === item.head &&
+      prevItem.branch === item.branch &&
+      prevItem.detached === item.detached &&
+      prevItem.bare === item.bare &&
+      prevItem.isMain === item.isMain &&
+      prevItem.locked === item.locked &&
+      prevItem.lockReason === item.lockReason &&
+      prevItem.prunable === item.prunable &&
+      prevItem.prunableReason === item.prunableReason &&
+      prevItem.missing === item.missing
+    if (!sameIdentity) return item
+    return {
+      ...item,
+      dirtyCount: prevItem.dirtyCount,
+      ahead: prevItem.ahead,
+      behind: prevItem.behind,
+      baseRef: item.baseRef ?? prevItem.baseRef,
+      mergeStatus: prevItem.mergeStatus
+    }
+  })
+}
+
+function areWorktreeListsEqual(
+  a: readonly WorktreeInfo[] | undefined,
+  b: readonly WorktreeInfo[]
+): boolean {
+  if (!a || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i]!
+    const y = b[i]!
+    if (
+      x.path !== y.path ||
+      x.head !== y.head ||
+      x.branch !== y.branch ||
+      x.detached !== y.detached ||
+      x.bare !== y.bare ||
+      x.isMain !== y.isMain ||
+      x.locked !== y.locked ||
+      x.lockReason !== y.lockReason ||
+      x.prunable !== y.prunable ||
+      x.prunableReason !== y.prunableReason ||
+      x.missing !== y.missing ||
+      x.dirtyCount !== y.dirtyCount ||
+      x.ahead !== y.ahead ||
+      x.behind !== y.behind ||
+      x.baseRef !== y.baseRef ||
+      x.mergeStatus !== y.mergeStatus
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function collectSessionWorktreeSignaturesByProject(
+  sessions: readonly Session[]
+): Map<string, string> {
+  const pathsByProject = new Map<string, Set<string>>()
+  for (const s of sessions) {
+    const key = normalizeWorktreePathForCompare(s.worktreePath)
+    if (!key) continue
+    let set = pathsByProject.get(s.projectId)
+    if (!set) {
+      set = new Set<string>()
+      pathsByProject.set(s.projectId, set)
+    }
+    set.add(key)
+  }
+  const sigs = new Map<string, string>()
+  for (const [projectId, set] of pathsByProject) {
+    sigs.set(projectId, [...set].sort().join('\0'))
+  }
+  return sigs
+}
 
 export type { WorktreeDialogRequest }
 
@@ -121,7 +217,7 @@ export interface WorkspaceState {
 
   refreshProjectWorktrees(
     projectId: string,
-    options?: { includeStatus?: boolean }
+    options?: { includeStatus?: boolean; silent?: boolean }
   ): Promise<WorktreeInfo[]>
   createProjectWorktree(projectId: string, input?: CreateWorktreeInput): Promise<WorktreeInfo>
   removeProjectWorktree(
@@ -459,8 +555,11 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
     async refreshWorkspace() {
       const request = generation
       const syncSeq = ++workspaceSyncSeq
+      const prevSessions = get().sessions
       const ws = await deps.transport.getWorkspace()
       if (request !== generation || syncSeq !== workspaceSyncSeq) return
+      const prevWtSigs = collectSessionWorktreeSignaturesByProject(prevSessions)
+      const nextWtSigs = collectSessionWorktreeSignaturesByProject(ws.sessions)
       const currentProjectId = get().selectedProjectId
       const stillHasProject = ws.projects.some((p) => p.id === currentProjectId)
       const currentSessionId = get().activeSessionId
@@ -479,6 +578,14 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
         selectedSessionIds: pruneSelectedSessionIds(get().selectedSessionIds, validSessionIds),
         error: null
       })
+      for (const p of ws.projects) {
+        if (p.vcsType !== 'git' || p.rootPathMissing) continue
+        if ((prevWtSigs.get(p.id) ?? '') !== (nextWtSigs.get(p.id) ?? '')) {
+          void get()
+            .refreshProjectWorktrees(p.id, { includeStatus: false, silent: true })
+            .catch(() => undefined)
+        }
+      }
     },
 
     dismissInterruptedSessions(sessionIds) {
@@ -700,8 +807,14 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
 
     async refreshProjectWorktrees(projectId, options) {
       const request = generation
+      const silent = options?.silent === true
+      const includeStatus = options?.includeStatus !== false
       const project = get().projects.find((p) => p.id === projectId)
       if (!project || project.vcsType !== 'git' || typeof deps.transport.listWorktrees !== 'function') {
+        const prevList = get().worktreesByProject[projectId]
+        if (silent && prevList && prevList.length === 0) {
+          return prevList
+        }
         set((state) => ({
           worktreesByProject: { ...state.worktreesByProject, [projectId]: [] },
           worktreeLoadingByProject: { ...state.worktreeLoadingByProject, [projectId]: false },
@@ -709,33 +822,59 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps) {
         }))
         return []
       }
+      if (silent && get().worktreeLoadingByProject[projectId]) {
+        return get().worktreesByProject[projectId] ?? []
+      }
       const seq = (worktreeFetchSeqByProject.get(projectId) ?? 0) + 1
       worktreeFetchSeqByProject.set(projectId, seq)
-      set((state) => ({
-        worktreeLoadingByProject: { ...state.worktreeLoadingByProject, [projectId]: true },
-        worktreeErrorByProject: { ...state.worktreeErrorByProject, [projectId]: null }
-      }))
+      if (!silent) {
+        set((state) => ({
+          worktreeLoadingByProject: { ...state.worktreeLoadingByProject, [projectId]: true },
+          worktreeErrorByProject: { ...state.worktreeErrorByProject, [projectId]: null }
+        }))
+      }
       try {
-        const list = await deps.transport.listWorktrees(projectId, options)
+        const transportOptions =
+          options?.includeStatus !== undefined ? { includeStatus: options.includeStatus } : undefined
+        const list = await deps.transport.listWorktrees(projectId, transportOptions)
         if (request !== generation || worktreeFetchSeqByProject.get(projectId) !== seq) {
           return list
         }
+        const prevList = get().worktreesByProject[projectId]
+        const merged = mergeLightweightWorktreeList(prevList, list, includeStatus)
+        const unchanged = areWorktreeListsEqual(prevList, merged)
+        if (silent && unchanged) {
+          return prevList ?? merged
+        }
         set((state) => ({
-          worktreesByProject: { ...state.worktreesByProject, [projectId]: list },
-          worktreeLoadingByProject: { ...state.worktreeLoadingByProject, [projectId]: false },
-          worktreeErrorByProject: { ...state.worktreeErrorByProject, [projectId]: null }
+          worktreesByProject: unchanged
+            ? state.worktreesByProject
+            : { ...state.worktreesByProject, [projectId]: merged },
+          ...(silent
+            ? {}
+            : {
+                worktreeLoadingByProject: {
+                  ...state.worktreeLoadingByProject,
+                  [projectId]: false
+                },
+                worktreeErrorByProject: { ...state.worktreeErrorByProject, [projectId]: null }
+              })
         }))
-        deps.onWorktreesRefreshed?.(projectId, list)
-        return list
+        if (!unchanged || prevList === undefined) {
+          deps.onWorktreesRefreshed?.(projectId, merged)
+        }
+        return merged
       } catch (err) {
         if (request !== generation || worktreeFetchSeqByProject.get(projectId) !== seq) {
           throw err
         }
-        const message = err instanceof Error ? err.message : String(err)
-        set((state) => ({
-          worktreeLoadingByProject: { ...state.worktreeLoadingByProject, [projectId]: false },
-          worktreeErrorByProject: { ...state.worktreeErrorByProject, [projectId]: message }
-        }))
+        if (!silent) {
+          const message = err instanceof Error ? err.message : String(err)
+          set((state) => ({
+            worktreeLoadingByProject: { ...state.worktreeLoadingByProject, [projectId]: false },
+            worktreeErrorByProject: { ...state.worktreeErrorByProject, [projectId]: message }
+          }))
+        }
         throw err
       }
     },

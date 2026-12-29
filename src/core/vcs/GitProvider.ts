@@ -22,6 +22,31 @@ export const GIT_NON_INTERACTIVE_ENV = {
   GCM_INTERACTIVE: 'never'
 } as const
 
+export const GIT_READ_ONLY_ENV = {
+  ...GIT_NON_INTERACTIVE_ENV,
+  GIT_OPTIONAL_LOCKS: '0'
+} as const
+
+const GIT_MUTATING_SUBCOMMANDS = new Set([
+  'add',
+  'commit',
+  'restore',
+  'rm',
+  'reset',
+  'checkout',
+  'update-index',
+  'hash-object'
+])
+
+export function isGitMutatingArgs(args: readonly string[]): boolean {
+  for (const arg of args) {
+    if (arg === '--') break
+    if (arg.startsWith('-')) continue
+    return GIT_MUTATING_SUBCOMMANDS.has(arg)
+  }
+  return false
+}
+
 const GIT_DEFAULT_TIMEOUT_MS = 30_000
 const GIT_COMMIT_TIMEOUT_MS = 120_000
 
@@ -56,12 +81,13 @@ export type GitRunner = (repoPath: string, args: string[]) => Promise<GitCommand
 async function defaultGitRunner(repoPath: string, args: string[]): Promise<GitCommandResult> {
   try {
     const spec = await resolveTrustedExecutableAsync('git')
+    const isMutating = isGitMutatingArgs(args)
     const timeoutMs = args.includes('commit') ? GIT_COMMIT_TIMEOUT_MS : GIT_DEFAULT_TIMEOUT_MS
     const res = await runBoundedVcsCommand({
       command: spec.command,
       args: buildGitCommandArgs(args, spec.argsPrefix),
       cwd: repoPath,
-      env: { ...process.env, ...GIT_NON_INTERACTIVE_ENV },
+      env: { ...process.env, ...(isMutating ? GIT_NON_INTERACTIVE_ENV : GIT_READ_ONLY_ENV) },
       timeoutMs
     })
     return {

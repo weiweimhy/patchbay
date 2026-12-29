@@ -67,7 +67,6 @@ export type WorkbenchSyncStoreActions = Omit<
     | 'loadDirectory'
     | 'refreshDirectoryTree'
     | 'refreshVcs'
-    | 'refreshVcsStatusSilently'
     | 'refreshSessionDiffs'
     | 'refreshDiffTab'
     | 'rehydratePreviewTab'
@@ -187,7 +186,6 @@ export function useWorkbenchSync({
     loadDirectory,
     refreshDirectoryTree,
     refreshVcs,
-    refreshVcsStatusSilently,
     refreshSessionDiffs: refreshStoreSessionDiffs,
     refreshDiffTab,
     rehydratePreviewTab,
@@ -718,20 +716,6 @@ export function useWorkbenchSync({
     vcsInitScopeByProjectRef.current.set(selectedProject.id, scopeKey)
     void refreshVcs(selectedProject.id)
   }, [selectedProject, selectedWorktreePath, refreshVcs])
-
-  // Refresh VCS status & branch silently when the window regains focus (e.g. after switching branches externally)
-  useEffect(() => {
-    if (!selectedProject || selectedProject.vcsType === 'none') return
-    let lastRefreshAt = 0
-    const handleFocus = () => {
-      const now = Date.now()
-      if (now - lastRefreshAt < 2000) return
-      lastRefreshAt = now
-      void refreshVcsStatusSilently(selectedProject.id)
-    }
-    window.addEventListener('focus', handleFocus)
-    return () => window.removeEventListener('focus', handleFocus)
-  }, [selectedProject, refreshVcsStatusSilently])
 
   // Compute targeted readiness booleans so unrelated map mutations never re-trigger or storm rehydration
   const activePreviewCacheKey = activeTab ? resolvePreviewTabCacheKey(activeTab) : null

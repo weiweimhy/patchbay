@@ -3169,16 +3169,36 @@ export function createWorkbenchStore(
             return
           const validPaths = new Set(vcsStatus.map((item) => item.relPath))
           updateProjectState(projectId, (prev) => {
+            const nextBranch = branchResult.ok ? branchResult.value : prev.vcsBranch
             const prunedSelected = prev.vcsSelectedFiles.filter((p) => validPaths.has(p))
+            const selectedUnchanged = prunedSelected.length === prev.vcsSelectedFiles.length
+            const statusUnchanged =
+              prev.vcsStatus.length === vcsStatus.length &&
+              prev.vcsStatus.every((item, idx) => {
+                const next = vcsStatus[idx]
+                return (
+                  next !== undefined &&
+                  item.relPath === next.relPath &&
+                  item.status === next.status &&
+                  item.staged === next.staged &&
+                  item.origPath === next.origPath
+                )
+              })
+            if (
+              prev.vcsKind === kind &&
+              prev.vcsBranch === nextBranch &&
+              prev.vcsError === null &&
+              selectedUnchanged &&
+              statusUnchanged
+            ) {
+              return prev
+            }
             return {
               ...prev,
               vcsKind: kind,
-              vcsBranch: branchResult.ok ? branchResult.value : prev.vcsBranch,
+              vcsBranch: nextBranch,
               vcsStatus,
-              vcsSelectedFiles:
-                prunedSelected.length === prev.vcsSelectedFiles.length
-                  ? prev.vcsSelectedFiles
-                  : prunedSelected,
+              vcsSelectedFiles: selectedUnchanged ? prev.vcsSelectedFiles : prunedSelected,
               vcsError: null
             }
           })
