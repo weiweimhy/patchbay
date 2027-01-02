@@ -129,6 +129,11 @@ export interface GatewayDraftSnapshot {
   lanTlsEnabled?: boolean
   lanTlsPortInput?: string
   lanTlsBindHost?: string
+  voiceTranscribeEnabled?: boolean
+  voiceTranscribeProvider?: 'openai-compatible' | 'gemini'
+  voiceTranscribeBaseUrlInput?: string
+  voiceTranscribeModelInput?: string
+  voiceTranscribeApiKeyInput?: string
 }
 
 export const DEFAULT_REMOTE_GATEWAY_UI_CONFIG: RemoteGatewayConfig = {
@@ -152,6 +157,13 @@ export const DEFAULT_REMOTE_GATEWAY_UI_CONFIG: RemoteGatewayConfig = {
     enabled: false,
     port: 39282,
     bindHost: ''
+  },
+  voiceTranscribe: {
+    enabled: false,
+    provider: 'openai-compatible',
+    baseUrl: 'https://api.openai.com',
+    model: 'whisper-1',
+    apiKey: ''
   }
 }
 
@@ -181,7 +193,19 @@ export function buildGatewayDraftFromConfig(
     notifyOnNewDevice: effective.notifyOnNewDevice !== false,
     lanTlsEnabled: effective.lanTls?.enabled === true,
     lanTlsPortInput: String(effective.lanTls?.port ?? 39282),
-    lanTlsBindHost: effective.lanTls?.bindHost ?? ''
+    lanTlsBindHost: effective.lanTls?.bindHost ?? '',
+    voiceTranscribeEnabled: effective.voiceTranscribe?.enabled === true,
+    voiceTranscribeProvider:
+      effective.voiceTranscribe?.provider === 'gemini' ? 'gemini' : 'openai-compatible',
+    voiceTranscribeBaseUrlInput:
+      effective.voiceTranscribe?.baseUrl ??
+      (effective.voiceTranscribe?.provider === 'gemini'
+        ? 'https://generativelanguage.googleapis.com'
+        : 'https://api.openai.com'),
+    voiceTranscribeModelInput:
+      effective.voiceTranscribe?.model ??
+      (effective.voiceTranscribe?.provider === 'gemini' ? 'gemini-2.5-flash' : 'whisper-1'),
+    voiceTranscribeApiKeyInput: effective.voiceTranscribe?.apiKey ?? ''
   }
 }
 
@@ -993,6 +1017,45 @@ export function countGatewayDraftChanges(
   ) {
     changes += 1
   }
+  const baseVoice = baseline.voiceTranscribe
+  if (
+    draft.voiceTranscribeEnabled !== undefined &&
+    draft.voiceTranscribeEnabled !== (baseVoice?.enabled === true)
+  ) {
+    changes += 1
+  }
+  const baseVoiceProvider = baseVoice?.provider === 'gemini' ? 'gemini' : 'openai-compatible'
+  if (
+    draft.voiceTranscribeProvider !== undefined &&
+    draft.voiceTranscribeProvider !== baseVoiceProvider
+  ) {
+    changes += 1
+  }
+  const baseVoiceUrl =
+    baseVoice?.baseUrl ??
+    (baseVoiceProvider === 'gemini'
+      ? 'https://generativelanguage.googleapis.com'
+      : 'https://api.openai.com')
+  if (
+    draft.voiceTranscribeBaseUrlInput !== undefined &&
+    draft.voiceTranscribeBaseUrlInput.trim() !== baseVoiceUrl.trim()
+  ) {
+    changes += 1
+  }
+  const baseVoiceModel =
+    baseVoice?.model ?? (baseVoiceProvider === 'gemini' ? 'gemini-2.5-flash' : 'whisper-1')
+  if (
+    draft.voiceTranscribeModelInput !== undefined &&
+    draft.voiceTranscribeModelInput.trim() !== baseVoiceModel.trim()
+  ) {
+    changes += 1
+  }
+  if (
+    draft.voiceTranscribeApiKeyInput !== undefined &&
+    draft.voiceTranscribeApiKeyInput.trim() !== (baseVoice?.apiKey ?? '').trim()
+  ) {
+    changes += 1
+  }
   return changes
 }
 
@@ -1013,6 +1076,119 @@ export function isLoopbackUrl(rawUrl: string): boolean {
   } catch {
     return false
   }
+}
+
+const VOICE_TRANSCRIBE_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/
+const VOICE_TRANSCRIBE_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
+
+export interface GatewayVoiceTranscribeValidationResult {
+  valid: boolean
+  isLoopback: boolean
+  baseUrlError: string | null
+  modelError: string | null
+  apiKeyError: string | null
+  error: string | null
+}
+
+export function validateGatewayVoiceTranscribeInput(
+  draft: Pick<
+    GatewayDraftSnapshot,
+    | 'voiceTranscribeEnabled'
+    | 'voiceTranscribeProvider'
+    | 'voiceTranscribeBaseUrlInput'
+    | 'voiceTranscribeModelInput'
+    | 'voiceTranscribeApiKeyInput'
+  >
+): GatewayVoiceTranscribeValidationResult {
+  if (draft.voiceTranscribeEnabled !== true) {
+    return {
+      valid: true,
+      isLoopback: false,
+      baseUrlError: null,
+      modelError: null,
+      apiKeyError: null,
+      error: null
+    }
+  }
+  const provider = draft.voiceTranscribeProvider === 'gemini' ? 'gemini' : 'openai-compatible'
+  const rawUrl = (draft.voiceTranscribeBaseUrlInput ?? '').trim()
+  let baseUrlError: string | null = null
+  let isLoopback = false
+
+  if (!rawUrl) {
+    baseUrlError = '请输入语音转写服务地址'
+  } else if (rawUrl.length > 512 || /\s/.test(rawUrl) || VOICE_TRANSCRIBE_CONTROL_CHAR_RE.test(rawUrl)) {
+    baseUrlError = '语音转写服务地址格式无效'
+  } else if (rawUrl.includes('?') || rawUrl.includes('#')) {
+    baseUrlError = '语音转写服务地址不能包含查询参数或片段标识'
+  } else {
+    try {
+      const parsed = new URL(rawUrl)
+      if (parsed.username || parsed.password) {
+        baseUrlError = '语音转写服务地址不能内嵌账号密码'
+      } else {
+        const host = parsed.hostname.toLowerCase()
+        isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]'
+        if (provider === 'gemini') {
+          if (parsed.protocol !== 'https:') {
+            baseUrlError = 'Gemini 服务地址必须使用 https://'
+          }
+        } else if (!(parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLoopback))) {
+          baseUrlError = '非本机地址必须使用 https://（仅本机 127.0.0.1 / localhost 允许 http://）'
+        }
+      }
+    } catch {
+      baseUrlError = '语音转写服务地址格式无效'
+    }
+  }
+
+  const rawModel = (draft.voiceTranscribeModelInput ?? '').trim()
+  const modelCandidate =
+    provider === 'gemini' && rawModel.startsWith('models/')
+      ? rawModel.slice('models/'.length)
+      : rawModel
+  let modelError: string | null = null
+  if (!rawModel) {
+    modelError = '请输入语音转写模型名称'
+  } else if (
+    rawModel.length > 128 ||
+    !modelCandidate ||
+    modelCandidate.includes('..') ||
+    !VOICE_TRANSCRIBE_MODEL_RE.test(modelCandidate)
+  ) {
+    modelError = '模型名称仅支持字母、数字及 . _ / -，且不能包含 ..'
+  }
+
+  const rawApiKey = (draft.voiceTranscribeApiKeyInput ?? '').trim()
+  let apiKeyError: string | null = null
+  if (VOICE_TRANSCRIBE_CONTROL_CHAR_RE.test(rawApiKey)) {
+    apiKeyError = 'API Key 不能包含控制字符或换行'
+  } else if (!(provider === 'openai-compatible' && isLoopback) && rawApiKey.length === 0) {
+    apiKeyError = '非本机服务必须填写 API Key（仅存本机，永不下发给手机）'
+  }
+
+  const error = baseUrlError ?? modelError ?? apiKeyError
+  return {
+    valid: error === null,
+    isLoopback,
+    baseUrlError,
+    modelError,
+    apiKeyError,
+    error
+  }
+}
+
+export function isGatewayVoiceTranscribeReady(
+  cfg?: RemoteGatewayConfig['voiceTranscribe'] | null
+): boolean {
+  if (!cfg || cfg.enabled !== true) return false
+  return validateGatewayVoiceTranscribeInput({
+    voiceTranscribeEnabled: true,
+    voiceTranscribeProvider: cfg.provider,
+    voiceTranscribeBaseUrlInput: cfg.baseUrl,
+    voiceTranscribeModelInput: cfg.model,
+    voiceTranscribeApiKeyInput: cfg.apiKey ?? ''
+  }).valid
 }
 
 export function rewriteTunnelCommandPort(

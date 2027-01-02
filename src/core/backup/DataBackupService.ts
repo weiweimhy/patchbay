@@ -118,6 +118,13 @@ export function sanitizeSettingsForBackupArchive(settings: PatchbaySettings): Pa
         enabled: false,
         port: DEFAULT_REMOTE_GATEWAY.lanTls?.port ?? 39282,
         bindHost: ''
+      },
+      voiceTranscribe: {
+        enabled: false,
+        provider: gw.voiceTranscribe?.provider === 'gemini' ? 'gemini' : 'openai-compatible',
+        baseUrl: gw.voiceTranscribe?.baseUrl ?? 'https://api.openai.com',
+        model: gw.voiceTranscribe?.model ?? 'whisper-1',
+        apiKey: ''
       }
     }
   }

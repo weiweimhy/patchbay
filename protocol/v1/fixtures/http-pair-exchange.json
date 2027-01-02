@@ -23,6 +23,7 @@
           "allowRemoteQuickEdit": false,
           "allowRemoteWorktree": false,
           "allowRemoteExternalIde": false,
+          "allowRemoteVoiceTranscribe": false,
           "deviceKind": "mobile-android"
         }
       }
@@ -46,6 +47,7 @@
           "allowRemoteQuickEdit": false,
           "allowRemoteWorktree": false,
           "allowRemoteExternalIde": false,
+          "allowRemoteVoiceTranscribe": false,
           "deviceKind": "mobile-pwa"
         }
       }
@@ -70,6 +72,7 @@
           "allowRemoteQuickEdit": false,
           "allowRemoteWorktree": false,
           "allowRemoteExternalIde": false,
+          "allowRemoteVoiceTranscribe": false,
           "deviceKind": "remote-desktop"
         }
       }

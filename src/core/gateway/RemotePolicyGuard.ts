@@ -4,6 +4,10 @@ import { formatDiagnosticError, type DiagnosticLogger } from '../utils/Diagnosti
 import { asRecordOrNull } from '@shared/runtimeGuards'
 import type { CliProbeItem, EnvironmentProbeResult, PatchbaySettings } from '@shared/types'
 import { isEngineId, type UnifiedMode } from '@shared/events'
+import {
+  isHostVoiceTranscribeReady,
+  MAX_REMOTE_VOICE_BASE64_CHARS
+} from './HostVoiceTranscriptionService'
 import type {
   RemoteAuditEntry,
   RemoteAuditEventType,
@@ -59,7 +63,8 @@ const hostOnly = new Set([
 ])
 const quickEditMethods = new Set(['writeProjectFile'])
 const worktreeCreateMethods = new Set(['createWorktree'])
-const knownMethods = new Set([...readOnly, ...controlled, ...discard, ...terminals, ...ide, ...quickEditMethods, ...worktreeCreateMethods, ...hostWrites, ...hostOnly, 'sub.terminal', 'sub.sessions'])
+const voiceTranscribeMethods = new Set(['transcribeAudio'])
+const knownMethods = new Set([...readOnly, ...controlled, ...discard, ...terminals, ...ide, ...quickEditMethods, ...worktreeCreateMethods, ...voiceTranscribeMethods, ...hostWrites, ...hostOnly, 'sub.terminal', 'sub.sessions'])
 const sessionPatch = new Set([
   'title',
   'groupId',
@@ -271,6 +276,10 @@ export class RemotePolicyGuard {
     return config.forceApprovalForRemote !== true && config.allowRemoteTurbo === true
   }
 
+  isRemoteVoiceTranscribeEnabled(config: RemoteGatewayConfig): boolean {
+    return isHostVoiceTranscribeReady(config.voiceTranscribe)
+  }
+
   canSubscribeTerminal(config: RemoteGatewayConfig, deviceKind: RemoteDeviceKind): boolean {
     if (deviceKind === 'remote-desktop') {
       return config.allowRemoteTerminal === true
@@ -289,6 +298,7 @@ export class RemotePolicyGuard {
       allowRemoteQuickEdit: config.allowRemoteQuickEdit === true,
       allowRemoteWorktree: config.allowRemoteWorktree === true,
       allowRemoteExternalIde,
+      allowRemoteVoiceTranscribe: this.isRemoteVoiceTranscribeEnabled(config),
       deviceKind
     }
   }
@@ -677,6 +687,38 @@ export class RemotePolicyGuard {
         }
       }
       return allow('L2', [args[0], sanitizedCreateOpts])
+    }
+    if (voiceTranscribeMethods.has(method)) {
+      if (!this.isRemoteVoiceTranscribeEnabled(config)) return deny('L1')
+      if (!record(input)) return deny('L1')
+      const allowedKeys = new Set(['audioBase64', 'mimeType', 'language'])
+      if (Object.keys(input).some((k) => !allowedKeys.has(k))) return deny('L1')
+      if (input.mimeType !== 'audio/wav') return deny('L1')
+      if (
+        typeof input.audioBase64 !== 'string' ||
+        !input.audioBase64.trim() ||
+        input.audioBase64.length > MAX_REMOTE_VOICE_BASE64_CHARS
+      ) {
+        return deny('L1')
+      }
+      if (
+        input.language !== undefined &&
+        input.language !== null &&
+        (typeof input.language !== 'string' ||
+          input.language.length > 32 ||
+          REMOTE_CONTROL_OR_NEWLINE_RE.test(input.language))
+      ) {
+        return deny('L1')
+      }
+      const normalizedLanguage =
+        typeof input.language === 'string' ? input.language.trim() : ''
+      return allow('L1', [
+        {
+          audioBase64: input.audioBase64.trim(),
+          mimeType: 'audio/wav',
+          ...(normalizedLanguage ? { language: normalizedLanguage } : {})
+        }
+      ])
     }
     if (hostWrites.has(method)) return deny('L2')
     if (!controlled.has(method)) return deny('L3')
@@ -1222,6 +1264,15 @@ export class RemotePolicyGuard {
     }
     if ('recentProjects' in copy) {
       copy.recentProjects = []
+    }
+    if (copy.remoteGateway?.voiceTranscribe) {
+      copy.remoteGateway = {
+        ...copy.remoteGateway,
+        voiceTranscribe: {
+          ...copy.remoteGateway.voiceTranscribe,
+          apiKey: copy.remoteGateway.voiceTranscribe.apiKey ? '[configured]' : ''
+        }
+      }
     }
     return copy
   }

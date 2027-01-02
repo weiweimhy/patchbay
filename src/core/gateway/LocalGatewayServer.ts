@@ -8,7 +8,7 @@ import WebSocket, { WebSocketServer } from 'ws'
 import { isEngineId, type UnifiedMode } from '@shared/events'
 import type {
   GatewayAuthErrorCode, GatewayClientFrame, GatewayServerFrame, PairedDeviceInfo,
-  RemoteAuditEntry, RemoteDeviceSecurityEvent, RemoteGatewayStatus
+  RemoteAuditEntry, RemoteDeviceSecurityEvent, RemoteGatewayStatus, TranscribeAudioInput
 } from '@shared/gateway'
 import type { FileTransferTicketRequest, FileTransferTicketResult, ListOrchestrationTreesOptions, Project, Session, SwitchSessionEngineInput, VcsFileDiff } from '@shared/types'
 import { validateGatewayPublicBaseUrl } from '@shared/gatewayUrl'
@@ -30,6 +30,10 @@ import {
 import type { PatchbayCore } from '../services/PatchbayCore'
 import { formatDiagnosticError, type DiagnosticLogger } from '../utils/DiagnosticLogger'
 import type { DevicePairingService } from './DevicePairingService'
+import {
+  HostVoiceTranscriptionError,
+  HostVoiceTranscriptionService
+} from './HostVoiceTranscriptionService'
 import {
   isAllowedLanBindHost,
   isPrivateIpv4,
@@ -126,6 +130,7 @@ interface GatewayOptions {
   policyGuard: RemotePolicyGuard
   settings: SettingsStore
   lanTlsCert?: LanTlsCertService
+  voiceTranscriptionService?: HostVoiceTranscriptionService
   hostEpochId: string
   version?: string
   staticDir?: string | null
@@ -171,6 +176,7 @@ const SAFE_REMOTE_DIFF_ERRORS = new Set([
 const SAFE_REMOTE_HUNK_INDEX_RE = /^hunkIndex 越界：\d+（当前共 \d+ 块）$/
 
 export function resolveSafeRemoteRpcErrorMessage(method: string, err: unknown): string {
+  if (err instanceof HostVoiceTranscriptionError) return err.safeRemoteMessage
   if (!(err instanceof Error)) return '主机执行此操作失败'
   if (method === 'respondApproval' && /^(该审批已由|只读模式锁)/.test(err.message)) {
     return err.message
@@ -254,10 +260,14 @@ export class LocalGatewayServer {
   private readonly devices = new Map<string, Set<Connection>>()
   private readonly fileTickets = new Map<string, FileTransferTicketRecord>()
   private readonly activeFileStreamsByDevice = new Map<string, Set<fs.ReadStream>>()
+  private readonly voiceTranscriptionService: HostVoiceTranscriptionService
   private startedAt: number | null = null
   private lastError: string | null = null
 
-  constructor(private readonly options: GatewayOptions) {}
+  constructor(private readonly options: GatewayOptions) {
+    this.voiceTranscriptionService =
+      options.voiceTranscriptionService ?? new HostVoiceTranscriptionService()
+  }
 
   private get config() { return this.options.settings.get().remoteGateway ?? DEFAULT_REMOTE_GATEWAY }
 
@@ -1114,6 +1124,11 @@ export class LocalGatewayServer {
           data = await this.issueFileTransferTicket(
             conn.device!.id,
             args[0] as FileTransferTicketRequest
+          )
+        } else if (method === 'transcribeAudio') {
+          data = await this.voiceTranscriptionService.transcribe(
+            this.config.voiceTranscribe,
+            args[0] as TranscribeAudioInput
           )
         } else if (method === 'searchSessionMessages') {
           data = await searchSessionMessagesAsync(

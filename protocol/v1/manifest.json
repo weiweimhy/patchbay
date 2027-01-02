@@ -3,16 +3,16 @@
   "generatorVersion": "1.2.0",
   "packageName": "patchbay",
   "version": "0.4.0",
-  "gitCommit": "c29674a119940db34bf6231613a93a9fd745f55c",
-  "dirty": false,
+  "gitCommit": "48fd9560aed87d9b3413574d632a33bbbf6a55d1",
+  "dirty": true,
   "contractHash": {
     "algorithm": "sha256",
-    "sha256": "770159a74c4dc1c85eccbcc935b19917492a99f96ca0f4476d13437af9d3e290"
+    "sha256": "1e503f4f16da3f91cf1603f0a3b0fc3689e9c0ece7b208282352ba2e96d39550"
   },
   "sourceFiles": {
     "src/shared/gateway.ts": {
-      "sha256": "f799c5665d96707486643116e0c6d900a7108a029df40406ae189a97eb4a4756",
-      "bytes": 10587
+      "sha256": "7241e31e4e27aeacf463abe8e5e9c154bfb4ead3a08922731680809e260abbe8",
+      "bytes": 11469
     },
     "src/shared/gatewayUrl.ts": {
       "sha256": "6ba1d660f931044bd21f3886ab38b02cadfb68c03df1ec209f91b363f587d1e4",

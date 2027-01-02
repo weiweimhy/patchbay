@@ -34,6 +34,10 @@ import {
   MAX_GATEWAY_EXTRA_ALLOWED_ORIGINS,
   validateGatewayPublicBaseUrl
 } from '@shared/gatewayUrl'
+import {
+  DEFAULT_REMOTE_VOICE_TRANSCRIBE,
+  sanitizeRemoteVoiceTranscribeConfig
+} from '../gateway/HostVoiceTranscriptionService'
 import { DEFAULT_SHORTCUT_SETTINGS, sanitizeShortcutSettings } from '@shared/shortcuts'
 import { sanitizePromptTemplates } from '@shared/promptTemplates'
 
@@ -62,7 +66,8 @@ export const DEFAULT_REMOTE_GATEWAY: RemoteGatewayConfig = {
   maxActiveConnections: 8,
   keepAwakeWhileRunning: false,
   notifyOnNewDevice: true,
-  lanTls: { ...DEFAULT_LAN_TLS }
+  lanTls: { ...DEFAULT_LAN_TLS },
+  voiceTranscribe: { ...DEFAULT_REMOTE_VOICE_TRANSCRIBE }
 }
 
 function gatewayConfig(raw: Partial<RemoteGatewayConfig> = {}): RemoteGatewayConfig {
@@ -153,7 +158,8 @@ function gatewayConfig(raw: Partial<RemoteGatewayConfig> = {}): RemoteGatewayCon
       enabled: rawLan?.enabled === true,
       port: resolvedLanPort,
       bindHost: resolvedBindHost
-    }
+    },
+    voiceTranscribe: sanitizeRemoteVoiceTranscribeConfig(raw.voiceTranscribe)
   }
 }
 

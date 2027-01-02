@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Copy,
   KeyRound,
+  Mic,
   Network,
   Power,
   RefreshCw,
@@ -44,12 +45,14 @@ import {
   DEFAULT_REMOTE_GATEWAY_UI_CONFIG,
   filterAuditLogs,
   isGatewayDraftDirty,
+  isGatewayVoiceTranscribeReady,
   isLoopbackUrl,
   MAX_GATEWAY_PORT,
   MIN_GATEWAY_PORT,
   validateGatewayExtraAllowedOriginsInput,
   validateGatewayPortInput,
   validateGatewayPublicUrlInput,
+  validateGatewayVoiceTranscribeInput,
   type AuditLogFilter,
   type GatewayDraftSnapshot
 } from '../utils/settingsHelpers'
@@ -107,6 +110,11 @@ function buildEffectiveCapabilityPills(
   if (cfg.allowRemoteWorktree) pills.push({ label: 'Worktree 创建/绑定', tone: 'ok' })
   if (cfg.allowRemoteDiscard) pills.push({ label: '回滚/Commit', tone: 'warn' })
   if (cfg.allowRemoteExternalIde) pills.push({ label: '外部 IDE', tone: 'ok' })
+  if (isGatewayVoiceTranscribeReady(cfg.voiceTranscribe)) {
+    pills.push({ label: '宿主语音转写', tone: 'ok' })
+  } else if (cfg.voiceTranscribe?.enabled) {
+    pills.push({ label: '语音转写未就绪', tone: 'warn' })
+  }
   return pills
 }
 
@@ -252,6 +260,9 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
   const [lanExpanded, setLanExpanded] = useState<boolean>(
     () => Boolean(currentCfg.lanTls?.enabled) || Boolean(gwDraft.lanTlsEnabled)
   )
+  const [voiceExpanded, setVoiceExpanded] = useState<boolean>(
+    () => Boolean(currentCfg.voiceTranscribe?.enabled) || Boolean(gwDraft.voiceTranscribeEnabled)
+  )
   const [rotatingCert, setRotatingCert] = useState(false)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -312,12 +323,29 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
     return check
   }, [gwDraft.lanTlsPortInput, portValidation.valid, portValidation.port])
 
+  const voiceValidation = useMemo(
+    () => validateGatewayVoiceTranscribeInput(gwDraft),
+    [
+      gwDraft.voiceTranscribeEnabled,
+      gwDraft.voiceTranscribeProvider,
+      gwDraft.voiceTranscribeBaseUrlInput,
+      gwDraft.voiceTranscribeModelInput,
+      gwDraft.voiceTranscribeApiKeyInput
+    ]
+  )
+
   // Auto-expand LAN TLS section if enabled or has validation error / runtime error
   useEffect(() => {
     if (gwDraft.lanTlsEnabled && !lanTlsPortValidation.valid) {
       setLanExpanded(true)
     }
   }, [gwDraft.lanTlsEnabled, lanTlsPortValidation.valid])
+
+  useEffect(() => {
+    if (gwDraft.voiceTranscribeEnabled && !voiceValidation.valid) {
+      setVoiceExpanded(true)
+    }
+  }, [gwDraft.voiceTranscribeEnabled, voiceValidation.valid])
 
   useEffect(() => {
     if (status?.lanTls?.running || status?.lanTls?.lastError) {
@@ -353,7 +381,8 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
     portValidation.valid &&
     publicUrlValidation.valid &&
     extraOriginsValidation.valid &&
-    (!gwDraft.lanTlsEnabled || lanTlsPortValidation.valid)
+    (!gwDraft.lanTlsEnabled || lanTlsPortValidation.valid) &&
+    (!gwDraft.voiceTranscribeEnabled || voiceValidation.valid)
 
   const draftPortDiffersFromRunning = Boolean(
     status?.running &&
@@ -515,6 +544,12 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
       setError(`局域网 TLS 端口不可与主回环端口（${portCheck.port}）相同。`)
       return null
     }
+    const voiceCheck = validateGatewayVoiceTranscribeInput(gwDraft)
+    if (gwDraft.voiceTranscribeEnabled && !voiceCheck.valid) {
+      setVoiceExpanded(true)
+      setError(voiceCheck.error ?? '远端语音转写代理配置无效。')
+      return null
+    }
     const resolvedLanPort =
       lanPortCheck.valid && lanPortCheck.port !== null && lanPortCheck.port !== portCheck.port
         ? lanPortCheck.port
@@ -542,6 +577,13 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
         enabled: gwDraft.lanTlsEnabled,
         port: resolvedLanPort,
         bindHost: gwDraft.lanTlsBindHost.trim()
+      },
+      voiceTranscribe: {
+        enabled: gwDraft.voiceTranscribeEnabled,
+        provider: gwDraft.voiceTranscribeProvider,
+        baseUrl: gwDraft.voiceTranscribeBaseUrlInput.trim(),
+        model: gwDraft.voiceTranscribeModelInput.trim(),
+        apiKey: gwDraft.voiceTranscribeApiKeyInput.trim()
       },
       ...overrides
     }
@@ -1580,6 +1622,187 @@ export const RemoteGatewaySettings: React.FC<RemoteGatewaySettingsProps> = ({ on
               )}
               <div style={{ fontSize: 11, color: 'var(--text-2)', lineHeight: 1.5 }}>
                 提示：首次开启时 Windows 防火墙可能会弹窗，建议仅勾选「专用网络」；如手机开启代理 App（Clash / sing-box 等），请放行局域网网段直连（Bypass LAN）。
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Collapsible Host Voice Transcription Proxy (Zero-Key Mobile Dictation) */}
+        <div className="gateway-lan-tls-box">
+          <div className="gateway-lan-tls-header">
+            <label className="gateway-lan-tls-toggle">
+              <input
+                type="checkbox"
+                checked={gwDraft.voiceTranscribeEnabled}
+                onChange={(e) => {
+                  const checked = e.target.checked
+                  patchGwDraft({ voiceTranscribeEnabled: checked })
+                  if (checked) setVoiceExpanded(true)
+                }}
+              />
+              <Mic size={13} />
+              <span className="gateway-lan-tls-title">远端语音转写代理（手机端零 Key 语音输入）</span>
+            </label>
+            <div className="gateway-lan-tls-header-right">
+              <span
+                className="badge"
+                style={
+                  gwDraft.voiceTranscribeEnabled
+                    ? {
+                        color: voiceValidation.valid
+                          ? 'var(--tone-success-text)'
+                          : 'var(--tone-warn-text, var(--amber))'
+                      }
+                    : undefined
+                }
+              >
+                {!gwDraft.voiceTranscribeEnabled
+                  ? '未启用'
+                  : !voiceValidation.valid
+                    ? '未就绪'
+                    : gwDraft.voiceTranscribeProvider === 'gemini'
+                      ? 'Gemini · 已就绪'
+                      : 'OpenAI 兼容 · 已就绪'}
+              </span>
+              <button
+                type="button"
+                className="ghost"
+                style={{ fontSize: 11.5, padding: '2px 8px' }}
+                aria-expanded={voiceExpanded}
+                onClick={() => setVoiceExpanded((v) => !v)}
+              >
+                {voiceExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                {voiceExpanded ? '收起详情' : '配置详情'}
+              </button>
+            </div>
+          </div>
+
+          {voiceExpanded && (
+            <div className="gateway-lan-tls-body">
+              <div style={{ fontSize: 11.5, color: 'var(--text-2)' }}>
+                手机端麦克风录音通过已加密网关发往本机转写并返回草稿文本，手机无需保存任何 API Key 也不依赖 Google 语音服务。支持本机 Whisper 服务（<code>http://127.0.0.1</code>）或任意 OpenAI 兼容 / Gemini HTTPS 服务。
+              </div>
+              <div className="gateway-form-grid">
+                <label className="gateway-field">
+                  <span className="gateway-field-label">
+                    <span>转写协议</span>
+                  </span>
+                  <select
+                    value={gwDraft.voiceTranscribeProvider}
+                    disabled={!gwDraft.voiceTranscribeEnabled}
+                    onChange={(e) => {
+                      const nextProvider =
+                        e.target.value === 'gemini' ? 'gemini' : 'openai-compatible'
+                      const persistedProvider =
+                        currentCfg.voiceTranscribe?.provider === 'gemini'
+                          ? 'gemini'
+                          : 'openai-compatible'
+                      patchGwDraft({
+                        voiceTranscribeProvider: nextProvider,
+                        voiceTranscribeBaseUrlInput:
+                          nextProvider === 'gemini'
+                            ? 'https://generativelanguage.googleapis.com'
+                            : 'https://api.openai.com',
+                        voiceTranscribeModelInput:
+                          nextProvider === 'gemini' ? 'gemini-2.5-flash' : 'whisper-1',
+                        voiceTranscribeApiKeyInput:
+                          nextProvider === persistedProvider
+                            ? (currentCfg.voiceTranscribe?.apiKey ?? '')
+                            : ''
+                      })
+                    }}
+                  >
+                    <option value="openai-compatible">OpenAI 兼容（Whisper / 硅基流动 / 本机服务）</option>
+                    <option value="gemini">Gemini（generateContent 音频转写）</option>
+                  </select>
+                </label>
+                <label className="gateway-field">
+                  <span className="gateway-field-label">
+                    <span>模型名称</span>
+                    <span className="gateway-field-hint">
+                      {gwDraft.voiceTranscribeProvider === 'gemini'
+                        ? '如 gemini-2.5-flash'
+                        : '如 whisper-1 / FunAudioLLM/SenseVoiceSmall'}
+                    </span>
+                  </span>
+                  <input
+                    type="text"
+                    className={
+                      gwDraft.voiceTranscribeEnabled && voiceValidation.modelError
+                        ? 'input-invalid'
+                        : undefined
+                    }
+                    value={gwDraft.voiceTranscribeModelInput}
+                    disabled={!gwDraft.voiceTranscribeEnabled}
+                    onChange={(e) =>
+                      patchGwDraft({ voiceTranscribeModelInput: e.target.value })
+                    }
+                    placeholder={
+                      gwDraft.voiceTranscribeProvider === 'gemini'
+                        ? 'gemini-2.5-flash'
+                        : 'whisper-1'
+                    }
+                  />
+                  {gwDraft.voiceTranscribeEnabled && voiceValidation.modelError && (
+                    <span className="settings-field-error">{voiceValidation.modelError}</span>
+                  )}
+                </label>
+              </div>
+              <div className="gateway-form-grid">
+                <label className="gateway-field">
+                  <span className="gateway-field-label">
+                    <span>服务地址</span>
+                    <span className="gateway-field-hint">
+                      {gwDraft.voiceTranscribeProvider === 'gemini'
+                        ? '必须 https://'
+                        : 'https:// 或本机 http://127.0.0.1:端口'}
+                    </span>
+                  </span>
+                  <input
+                    type="text"
+                    className={
+                      gwDraft.voiceTranscribeEnabled && voiceValidation.baseUrlError
+                        ? 'input-invalid'
+                        : undefined
+                    }
+                    value={gwDraft.voiceTranscribeBaseUrlInput}
+                    disabled={!gwDraft.voiceTranscribeEnabled}
+                    onChange={(e) =>
+                      patchGwDraft({ voiceTranscribeBaseUrlInput: e.target.value })
+                    }
+                    placeholder={
+                      gwDraft.voiceTranscribeProvider === 'gemini'
+                        ? 'https://generativelanguage.googleapis.com'
+                        : 'https://api.openai.com 或 http://127.0.0.1:8000'
+                    }
+                  />
+                  {gwDraft.voiceTranscribeEnabled && voiceValidation.baseUrlError && (
+                    <span className="settings-field-error">{voiceValidation.baseUrlError}</span>
+                  )}
+                </label>
+                <label className="gateway-field">
+                  <span className="gateway-field-label">
+                    <span>API Key（仅存本机）</span>
+                    <span className="gateway-field-hint">本机 127.0.0.1 服务可留空，永不下发给手机</span>
+                  </span>
+                  <input
+                    type="password"
+                    className={
+                      gwDraft.voiceTranscribeEnabled && voiceValidation.apiKeyError
+                        ? 'input-invalid'
+                        : undefined
+                    }
+                    value={gwDraft.voiceTranscribeApiKeyInput}
+                    disabled={!gwDraft.voiceTranscribeEnabled}
+                    onChange={(e) =>
+                      patchGwDraft({ voiceTranscribeApiKeyInput: e.target.value })
+                    }
+                    placeholder="sk-... / AIza..."
+                  />
+                  {gwDraft.voiceTranscribeEnabled && voiceValidation.apiKeyError && (
+                    <span className="settings-field-error">{voiceValidation.apiKeyError}</span>
+                  )}
+                </label>
               </div>
             </div>
           )}

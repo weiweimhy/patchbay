@@ -65,6 +65,7 @@ const androidPolicy = {
   allowRemoteQuickEdit: false,
   allowRemoteWorktree: false,
   allowRemoteExternalIde: false,
+  allowRemoteVoiceTranscribe: false,
   deviceKind: 'mobile-android'
 }
 
@@ -77,6 +78,7 @@ const pwaPolicy = {
   allowRemoteQuickEdit: false,
   allowRemoteWorktree: false,
   allowRemoteExternalIde: false,
+  allowRemoteVoiceTranscribe: false,
   deviceKind: 'mobile-pwa'
 }
 
@@ -89,6 +91,7 @@ const desktopPolicy = {
   allowRemoteQuickEdit: false,
   allowRemoteWorktree: false,
   allowRemoteExternalIde: false,
+  allowRemoteVoiceTranscribe: false,
   deviceKind: 'remote-desktop'
 }
 
@@ -671,6 +674,31 @@ const fixtures = {
               diskMtimeMs: REF_NOW - 10_000
             },
             undoId: 'undo-0002'
+          }
+        }
+      },
+      {
+        method: 'transcribeAudio',
+        request: {
+          type: 'rpc.req',
+          id: 'rpc-16',
+          method: 'transcribeAudio',
+          args: [
+            {
+              audioBase64: 'UklGRjgAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YRQAAAAAAAAAAAAAAAAAAAAAAAAAAA==',
+              mimeType: 'audio/wav',
+              language: 'zh-CN'
+            }
+          ]
+        },
+        response: {
+          type: 'rpc.res',
+          id: 'rpc-16',
+          ok: true,
+          data: {
+            text: '查看当前改动',
+            provider: 'openai-compatible',
+            model: 'whisper-1'
           }
         }
       }

@@ -35,6 +35,29 @@ export interface LanNetworkInterface {
   cidr: string | null
 }
 
+export type RemoteVoiceTranscribeProvider = 'openai-compatible' | 'gemini'
+
+export interface RemoteVoiceTranscribeConfig {
+  enabled: boolean
+  provider: RemoteVoiceTranscribeProvider
+  baseUrl: string
+  model: string
+  /** Optional API key stored on desktop host (always redacted from remote getSettings / diagnostics). */
+  apiKey?: string
+}
+
+export interface TranscribeAudioInput {
+  audioBase64: string
+  mimeType: 'audio/wav'
+  language?: string
+}
+
+export interface TranscribeAudioResult {
+  text: string
+  provider: RemoteVoiceTranscribeProvider
+  model: string
+}
+
 export interface RemoteGatewayConfig {
   enabled: boolean
   host: '127.0.0.1'
@@ -58,6 +81,8 @@ export interface RemoteGatewayConfig {
   keepAwakeWhileRunning?: boolean
   notifyOnNewDevice?: boolean
   lanTls?: LanTlsConfig
+  /** Host-proxied voice transcription configuration so mobile clients can dictate with zero local API keys. */
+  voiceTranscribe?: RemoteVoiceTranscribeConfig
 }
 
 export interface RemoteEffectivePolicy {
@@ -69,6 +94,8 @@ export interface RemoteEffectivePolicy {
   allowRemoteQuickEdit?: boolean
   allowRemoteWorktree?: boolean
   allowRemoteExternalIde: boolean
+  /** True when the desktop host has a valid, enabled voice transcription proxy ready for `transcribeAudio`. */
+  allowRemoteVoiceTranscribe?: boolean
   deviceKind: RemoteDeviceKind
 }
 

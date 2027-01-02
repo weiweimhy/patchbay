@@ -242,6 +242,13 @@ export function projectRedactedSettingsSummary(
                 port: gw.lanTls.port,
                 bindHost: gw.lanTls.bindHost && gw.lanTls.bindHost.trim() ? '[configured]' : ''
               }
+            : null,
+          voiceTranscribe: gw.voiceTranscribe
+            ? {
+                enabled: gw.voiceTranscribe.enabled === true,
+                provider: gw.voiceTranscribe.provider,
+                hasApiKey: Boolean(gw.voiceTranscribe.apiKey && gw.voiceTranscribe.apiKey.trim())
+              }
             : null
         }
       : null,
